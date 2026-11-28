@@ -360,6 +360,12 @@ pub struct MetricsSnapshot {
     /// Nested requests (Next.js fetching its own server) given a slot
     /// above `max_active_per_isolate` because their parents held the rest.
     pub nested_overdraft: u64,
+    /// Internal-request permits held now: by the fetches that dispatched
+    /// them and by the renders they started (at most
+    /// `MAX_INTERNAL_REQUESTS`).
+    pub internal_requests_in_flight: usize,
+    /// Overdraft slots held now.
+    pub nested_overdraft_in_use: usize,
     pub execution_seconds_total: f64,
     /// Memory reclamations (see `Executor::reclaim_memory`): requested
     /// because the server was idle, and because the container was near its
@@ -536,6 +542,8 @@ impl MetricsSnapshot {
             queue_wait_seconds_total: get(&counters.queue_wait_micros) as f64 / 1e6,
             queue_waits: get(&counters.queue_waits),
             nested_overdraft: get(&counters.nested_overdraft),
+            internal_requests_in_flight: 0,
+            nested_overdraft_in_use: 0,
             execution_seconds_total: get(&counters.execution_micros) as f64 / 1e6,
             memory_reclaims_idle: get(&counters.memory_reclaims[0]),
             memory_reclaims_pressure: get(&counters.memory_reclaims[1]),
@@ -690,6 +698,18 @@ impl MetricsSnapshot {
             "counter",
             "Total time requests spent in the admission queue.",
             format!("{:.6}", self.queue_wait_seconds_total),
+        );
+        metric(
+            "nextrs_executor_internal_requests_in_flight",
+            "gauge",
+            "Internal requests (Next.js fetching its own server) in flight, counting renders that outlive their fetch.",
+            self.internal_requests_in_flight.to_string(),
+        );
+        metric(
+            "nextrs_executor_nested_overdraft_in_use",
+            "gauge",
+            "Overdraft slots nested requests hold now.",
+            self.nested_overdraft_in_use.to_string(),
         );
         metric(
             "nextrs_executor_execution_seconds_total",

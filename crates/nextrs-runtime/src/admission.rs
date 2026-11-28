@@ -58,24 +58,38 @@ use std::time::{Duration, Instant};
 use crate::memory::Cgroup;
 use crate::{Invocation, RenderRequest, RequestBody};
 
+/// One of the `MAX_INTERNAL_REQUESTS` permits, shared by the task that
+/// dispatched an internal request and every executor slot its render takes
+/// (RE-5.1B): it is given back when the last of them is gone, so a render
+/// that outlives its abandoned fetch still counts as an internal request.
+pub(crate) type InternalPermit = Arc<tokio::sync::OwnedSemaphorePermit>;
+
 tokio::task_local! {
     /// Set while Next.js's own requests to its server (`InternalRoute`)
     /// are handled: they belong to a request that was already admitted.
-    static NESTED: ();
+    static NESTED: Option<InternalPermit>;
 }
 
 /// Runs `request` as part of an already-admitted request: its own
 /// executor requests bypass the memory gate. Deferring or refusing them
 /// would leave the parent waiting on a child queued behind it (or fail a
 /// Server Action half way); the concurrency limits and
-/// `MAX_INTERNAL_REQUESTS` still bound them.
-pub(crate) async fn nested<F: std::future::Future>(request: F) -> F::Output {
-    NESTED.scope((), request).await
+/// `MAX_INTERNAL_REQUESTS` (`permit`) still bound them.
+pub(crate) async fn nested<F: std::future::Future>(
+    permit: Option<InternalPermit>,
+    request: F,
+) -> F::Output {
+    NESTED.scope(permit, request).await
 }
 
 /// Whether the current task handles a nested request (see [`nested`]).
 pub(crate) fn is_nested() -> bool {
     NESTED.try_with(|_| ()).is_ok()
+}
+
+/// The internal-request permit the current task runs under, if any.
+pub(crate) fn internal_permit() -> Option<InternalPermit> {
+    NESTED.try_with(Clone::clone).ok().flatten()
 }
 
 /// One memory reading from a [`MemoryProbe`].
@@ -1238,10 +1252,10 @@ mod tests {
             init_url: None,
         };
         assert!(!Ticket::for_request(&request(), MIB).nested);
-        let inside = nested(async { Ticket::for_request(&request(), MIB).nested }).await;
+        let inside = nested(None, async { Ticket::for_request(&request(), MIB).nested }).await;
         assert!(inside);
         // A task spawned from inside does not inherit it.
-        let spawned = nested(async {
+        let spawned = nested(None, async {
             tokio::spawn(async move { Ticket::for_request(&request(), MIB).nested })
                 .await
                 .unwrap()

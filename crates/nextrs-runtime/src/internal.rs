@@ -93,6 +93,12 @@ impl InternalRoute {
         *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(installed);
     }
 
+    /// Internal-request permits held now.
+    pub fn in_flight(&self) -> usize {
+        let installed = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
+        installed.map_or(0, |i| MAX_INTERNAL_REQUESTS - i.permits.available_permits())
+    }
+
     /// Whether `url` is one Next.js addresses its own server with:
     /// `http://localhost`, or the server's own origin.
     pub fn handles(&self, url: &url::Url) -> bool {
@@ -140,9 +146,13 @@ impl InternalRoute {
         let (body_tx, body) = mpsc::channel(1);
         let href = url.to_string();
         let dispatch = installed.dispatch.clone();
+        // Shared with the slots the nested render takes (RE-5.1B): an
+        // abandoned fetch (this task aborted) gives the permit back only
+        // once its render has released its slot too.
+        let permit = Arc::new(permit);
         let task = installed.runtime.spawn(async move {
-            let _permit = permit;
-            let response = crate::admission::nested(dispatch.dispatch(request)).await;
+            let _permit = permit.clone();
+            let response = crate::admission::nested(Some(permit), dispatch.dispatch(request)).await;
             let head = FetchHead {
                 status: response.status,
                 status_text: String::new(),
@@ -204,8 +214,9 @@ impl InternalRoute {
         installed
             .runtime
             .spawn(async move {
-                let _permit = permit;
-                let response = crate::admission::nested(dispatch.dispatch(request)).await;
+                let permit = Arc::new(permit);
+                let response =
+                    crate::admission::nested(Some(permit), dispatch.dispatch(request)).await;
                 let cache = response
                     .headers
                     .iter()

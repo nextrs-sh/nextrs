@@ -19,7 +19,15 @@ exports.handler = async (req, res) => {
     state.children++;
     state.maxChildren = Math.max(state.maxChildren, state.children);
     try {
+      // x-busy: hold the isolate's CPU this many ms first (under the
+      // watchdog's stall timeout): a cancellation is not processed then.
+      const busy = Number(req.headers["x-busy"] ?? 0);
+      for (const end = Date.now() + busy; Date.now() < end; );
       await sleep(Number(req.headers["x-delay"] ?? 0));
+      // x-spin: stall the isolate (the CPU watchdog replaces it).
+      if (req.headers["x-spin"]) {
+        for (;;) {}
+      }
       res.end("child");
     } finally {
       state.children--;
@@ -42,6 +50,33 @@ exports.handler = async (req, res) => {
       res.statusCode = 502;
       res.end(`${depth}!${error.message}`);
     }
+    return;
+  }
+  // RE-5.1B: /abandon?children=N&after=MS starts N children and aborts
+  // their fetches after MS, then answers; the children keep running.
+  // /settled?children=N answers how many children were fetched and how
+  // many fetches failed (beyond MAX_INTERNAL_REQUESTS they fail at once).
+  if (url.pathname === "/abandon" || url.pathname === "/settled") {
+    const children = Number(url.searchParams.get("children") ?? 1);
+    const headers = {};
+    for (const name of ["x-delay", "x-spin", "x-busy"]) {
+      if (req.headers[name]) headers[name] = req.headers[name];
+    }
+    const controller = new AbortController();
+    const fetches = Array.from({ length: children }, () =>
+      fetch("http://localhost/child", {
+        next: { internal: 1 },
+        headers,
+        signal: url.pathname === "/abandon" ? controller.signal : undefined,
+      }).then((r) => r.text()),
+    );
+    if (url.pathname === "/abandon") {
+      await sleep(Number(url.searchParams.get("after") ?? 50));
+      controller.abort();
+    }
+    const results = await Promise.allSettled(fetches);
+    const ok = results.filter((r) => r.status === "fulfilled").length;
+    res.end(`${url.pathname.slice(1)}:ok=${ok},failed=${children - ok}`);
     return;
   }
   // A parent.

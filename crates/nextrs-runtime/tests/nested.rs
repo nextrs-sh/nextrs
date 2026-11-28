@@ -71,10 +71,15 @@ impl InternalDispatch for Dispatch {
 }
 
 fn start(limits: Limits) -> Arc<Executor> {
-    let executor = executor(Limits {
+    start_with(Limits {
         request_timeout: None,
         ..limits
-    });
+    })
+}
+
+/// As [`start`], keeping `limits.request_timeout`.
+fn start_with(limits: Limits) -> Arc<Executor> {
+    let executor = executor(limits);
     let dispatch = Arc::new(Dispatch::default());
     let _ = dispatch.0.set(Arc::downgrade(&executor));
     executor.set_internal_dispatch(dispatch);
@@ -113,6 +118,17 @@ async fn idle(executor: &Executor) -> bool {
     eventually(Duration::from_secs(5), async || executor.is_idle()).await
 }
 
+/// Internal-request permits and overdraft slots held now.
+fn held(executor: &Executor) -> (usize, usize) {
+    let m = executor.metrics();
+    (m.internal_requests_in_flight, m.nested_overdraft_in_use)
+}
+
+/// Every permit and overdraft slot is given back (RE-5.1B).
+async fn released(executor: &Executor) -> bool {
+    eventually(Duration::from_secs(10), async || held(executor) == (0, 0)).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_nested_request_does_not_wait_for_its_parents_slot() {
     // One isolate, one slot, held by the parent: before the fix the child
@@ -128,6 +144,7 @@ async fn a_nested_request_does_not_wait_for_its_parents_slot() {
     assert_eq!(metrics.nested_overdraft, 1);
     assert_eq!(metrics.rejected_queue_timeout, 0);
     assert!(idle(&executor).await);
+    assert!(released(&executor).await, "{:?}", held(&executor));
     assert_eq!(active(&executor), 0);
     executor.shutdown();
 }
@@ -194,6 +211,7 @@ async fn overdraft_is_bounded_per_isolate_and_recursion_ends() {
     let reply = collect(&executor2, get("/recurse?depth=3", &[])).await;
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert!(idle(&executor).await && idle(&executor2).await);
+    assert!(released(&executor).await && released(&executor2).await);
     assert_eq!(active(&executor), 0);
     executor.shutdown();
     executor2.shutdown();
@@ -213,6 +231,7 @@ async fn cancelled_parents_and_shutdown_leave_no_slot_behind() {
     }
     assert!(idle(&executor).await, "cancelled parents finished");
     assert_eq!(active(&executor), 0);
+    assert!(released(&executor).await, "{:?}", held(&executor));
     // The ordinary limit still holds afterwards: one slot, so a second
     // external request waits for the first (no leaked overdraft count lets
     // it in, no leaked active count blocks it).
@@ -241,6 +260,7 @@ async fn cancelled_parents_and_shutdown_leave_no_slot_behind() {
     shutdown.await.unwrap();
     assert!(reply.ended, "{reply:?}");
     assert_eq!(reply.text(), "200:child");
+    assert_eq!(held(&executor), (0, 0), "nothing held after shutdown");
 }
 
 /// A memory probe fixed at `usage` of a 1000 MiB limit.
@@ -294,5 +314,172 @@ async fn at_critical_memory_children_are_recorded_and_never_gated() {
         "{:?}",
         executor.metrics().admission.map(|a| a.commitments)
     );
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    executor.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_fetch_keeps_its_permit_until_its_render_ends() {
+    // RE-5 review F2. Two isolates: the parent runs on one, its child on
+    // the other, which holds its CPU for 300 ms (so it cannot process the
+    // cancellation). The parent aborts the fetch after 50 ms and answers.
+    // Before RE-5.1B the aborted fetch task gave the permit back at once
+    // while the child still held its slot: the permits said there was room
+    // the slots did not have. Now the permit is the slot's too.
+    let executor = start(limits(2, 1));
+    let reply = collect(
+        &executor,
+        get("/abandon?children=1&after=50", &[("x-busy", "300")]),
+    )
+    .await;
+    assert_eq!(reply.text(), "abandon:ok=0,failed=1");
+    let busy = executor.metrics().executors[1].active;
+    assert_eq!(busy, 1, "the child still holds its slot");
+    assert_eq!(
+        held(&executor).0,
+        1,
+        "the running child keeps its internal-request permit"
+    );
+    // Released once the child ends: exactly once (the counts go to zero,
+    // not below, and the limits still hold afterwards).
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    assert!(idle(&executor).await);
+    let reply = collect(&executor, get("/parent?children=1", &[])).await;
+    assert_eq!(reply.text(), "200:child");
+    assert!(released(&executor).await);
+    assert!(idle(&executor).await);
+    assert_eq!(active(&executor), 0);
+    executor.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_permit_is_never_given_back_before_the_slot() {
+    // The invariant behind F2, sampled while parents abandon children in
+    // overdraft slots (one isolate, one slot) and in ordinary slots (two
+    // isolates): nested slots in use never exceed permits in use.
+    for (isolates, slots) in [(1, 1), (2, 1), (2, 2)] {
+        let executor = start(limits(isolates, slots));
+        let watcher = {
+            let executor = executor.clone();
+            tokio::spawn(async move {
+                let mut samples = 0u64;
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while Instant::now() < deadline {
+                    let (in_flight, overdraft) = held(&executor);
+                    assert!(
+                        overdraft <= in_flight,
+                        "{overdraft} overdraft slots, {in_flight} permits"
+                    );
+                    samples += 1;
+                    tokio::task::yield_now().await;
+                }
+                samples
+            })
+        };
+        let parents: Vec<_> = (0..6)
+            .map(|i| {
+                let executor = executor.clone();
+                tokio::spawn(async move {
+                    let delay = if i % 2 == 0 { "200" } else { "0" };
+                    collect(
+                        &executor,
+                        get(
+                            &format!("/abandon?children=2&after={}", 20 + i * 10),
+                            &[("x-delay", delay), ("x-busy", "40")],
+                        ),
+                    )
+                    .await
+                })
+            })
+            .collect();
+        for parent in parents {
+            let reply = parent.await.unwrap();
+            assert!(reply.text().starts_with("abandon:"), "{}", reply.text());
+        }
+        let samples = watcher.await.unwrap();
+        assert!(samples > 100, "{samples}");
+        assert!(released(&executor).await, "{:?}", held(&executor));
+        assert!(idle(&executor).await);
+        executor.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn beyond_the_internal_request_bound_fetches_fail_at_once() {
+    // One isolate with 64 slots: a parent fetches 70 slow children. The
+    // permits bound them at MAX_INTERNAL_REQUESTS (64): those run (63 in
+    // ordinary slots, one in overdraft), the other 6 fail at once, not
+    // after the queue timeout.
+    let executor = start(Limits {
+        queue_timeout: Duration::from_secs(20),
+        ..limits(1, 64)
+    });
+    let started = Instant::now();
+    let reply = collect(
+        &executor,
+        get("/settled?children=70", &[("x-delay", "300")]),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(reply.text(), "settled:ok=64,failed=6");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let metrics = executor.metrics();
+    assert_eq!(metrics.rejected_queue_timeout, 0);
+    assert!(metrics.nested_overdraft <= 1);
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    // Abandoned children are cancelled and give everything back: the next
+    // internal request runs.
+    let reply = collect(
+        &executor,
+        get("/abandon?children=64&after=50", &[("x-delay", "1000")]),
+    )
+    .await;
+    assert_eq!(reply.text(), "abandon:ok=0,failed=64");
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    let reply = collect(&executor, get("/settled?children=1", &[])).await;
+    assert_eq!(reply.text(), "settled:ok=1,failed=0");
+    assert!(released(&executor).await);
+    assert!(idle(&executor).await);
+    executor.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timed_out_child_gives_its_slot_and_permit_back() {
+    // request_timeout 400 ms: parent and child both time out; the child's
+    // slot and permit go with its timeout, not with its fetch.
+    let executor = start_with(Limits {
+        request_timeout: Some(Duration::from_millis(400)),
+        ..limits(1, 1)
+    });
+    let reply = collect(&executor, get("/parent?children=1", &[("x-delay", "5000")])).await;
+    assert_ne!(reply.text(), "200:child");
+    let started = Instant::now();
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(executor.metrics().request_timeouts >= 1);
+    assert!(idle(&executor).await);
+    executor.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_isolate_gives_its_childrens_permits_back() {
+    // Two isolates: the parent runs on one, its (abandoned) child on the
+    // other, where it stalls the event loop; the CPU watchdog (500 ms)
+    // replaces that isolate, and with it go the child's slot and permit.
+    let executor = start(limits(2, 1));
+    let reply = collect(
+        &executor,
+        get("/abandon?children=1&after=50", &[("x-spin", "1")]),
+    )
+    .await;
+    assert_eq!(reply.text(), "abandon:ok=0,failed=1");
+    assert_eq!(held(&executor).0, 1, "the spinning child holds its permit");
+    assert!(released(&executor).await, "{:?}", held(&executor));
+    let restarted = eventually(Duration::from_secs(10), async || {
+        executor.metrics().executors.iter().any(|e| e.restarts > 0)
+    })
+    .await;
+    assert!(restarted);
+    assert!(idle(&executor).await);
     executor.shutdown();
 }
