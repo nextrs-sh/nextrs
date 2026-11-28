@@ -341,9 +341,9 @@ pub(crate) async fn html_response(
     }
     // A file-backed body not read yet: its ETag needs its bytes.
     let mut body = None;
-    if state.config.generate_etags && cached.known_etag().is_none() {
-        match cached.body(state).await {
-            Ok(bytes) => body = Some(bytes),
+    if state.config.generate_etags {
+        match cached.settle_etag(state).await {
+            Ok(bytes) => body = bytes,
             Err(failure) => return *failure,
         }
     }
@@ -364,14 +364,11 @@ pub(crate) async fn html_response(
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(cached.len));
     *response.status_mut() = status;
     if method != Method::HEAD {
-        let body = match body {
-            Some(body) => body,
-            None => match cached.body(state).await {
-                Ok(body) => body,
-                Err(failure) => return *failure,
-            },
+        *response.body_mut() = match cached.send(state, body).await {
+            Ok(crate::Sent::Bytes(body)) => Body::from(body),
+            Ok(crate::Sent::Stream(stream)) => stream,
+            Err(failure) => return *failure,
         };
-        *response.body_mut() = Body::from(body);
     }
     response
 }

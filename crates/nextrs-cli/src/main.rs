@@ -512,8 +512,10 @@ struct LimitArgs {
     /// the size of the prerendered output. A file changed since startup is
     /// refused (500), never served: deploy a new build to a new directory,
     /// not over the running one. With --native-buffer-budget, the cached
-    /// and in-flight bodies are part of that budget. 0 keeps none in
-    /// memory. Without the flag every prerendered page is read at startup,
+    /// and in-flight bodies are part of that budget: bodies above a quarter
+    /// of it (or 4 MiB) are streamed from their files in budgeted chunks
+    /// and never held whole, and cached bodies are dropped when the budget
+    /// needs their room. 0 keeps none in memory. Without the flag every prerendered page is read at startup,
     /// as before.
     #[arg(long, value_name = "MIB")]
     prerender_cache: Option<u64>,
@@ -675,10 +677,12 @@ struct ResourceArgs {
     js_external_memory_limit: Option<usize>,
     /// Byte budget for native buffers, over all requests: static and
     /// public/ file bytes read for a response, and request bodies buffered
-    /// for the proxy (middleware). Requests wait for room up to
-    /// --native-buffer-wait, then get a 503 with Retry-After. Files above a
-    /// quarter of the budget (or 4 MiB) are streamed in chunks; a proxy
-    /// request body that cannot fit in the budget gets a 413.
+    /// for the proxy (middleware), and with --prerender-cache the
+    /// prerendered bodies it reads or keeps. Requests wait for room up to
+    /// --native-buffer-wait, then get a 503 with Retry-After. Files and
+    /// prerendered bodies above a quarter of the budget (or 4 MiB) are
+    /// streamed in chunks; a proxy request body that cannot fit in the
+    /// budget gets a 413.
     #[arg(long, value_name = "MIB")]
     native_buffer_budget: Option<u64>,
     /// Experimental: a floor for each isolate's semi-space (MiB, rounded
@@ -720,7 +724,7 @@ impl ResourceArgs {
         tracing::info!(
             budget_mib = mib,
             wait_ms = wait.as_millis() as u64,
-            "native buffer budget enabled (static files, proxy request bodies)"
+            "native buffer budget enabled (static files, proxy request bodies, file-backed prerenders)"
         );
         Some(nextrs_server::NativeBufferBudget::new(
             mib.saturating_mul(1024 * 1024),
