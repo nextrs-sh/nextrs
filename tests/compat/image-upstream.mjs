@@ -33,6 +33,10 @@ export function startUpstream(photos, port, host = "0.0.0.0", tls = null) {
         return image("photo.jpg", { etag: '"photo-v1"' });
       case "/img/alpha.png":
         return image("alpha.png", { "content-type": "image/png" });
+      // A 24 MP, 4.7 MB JPEG (below the fixture's 5 MB maximumResponseBody):
+      // the benchmarks' large-source and source-budget workloads (RE-5.1D).
+      case "/img/large.jpg":
+        return image("large.jpg");
       case "/img/no-cache-headers.jpg":
         return send(200, file("odd.jpg"));
       case "/img/s-maxage.jpg":
