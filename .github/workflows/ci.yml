@@ -168,3 +168,86 @@ jobs:
             compat-out
             realworld-out
           if-no-files-found: ignore
+
+  # RE-5.1C: the opt-in resource controls against real Next.js builds. The
+  # compat jobs above run with every control off (the defaults); this job
+  # turns them all on and runs the resource-control fixture tests (Server
+  # Actions with nested requests and redirects, revalidation, Pages Router
+  # res.revalidate, proxy-buffered request bodies, the native buffer
+  # budget, admission, file-backed prerendering) and the same comparison
+  # suites against next start. Gates merges, as the pinned compat jobs do.
+  resource:
+    name: resource controls on, ${{ matrix.isolates }} isolate(s)
+    needs: rust
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        isolates: [1, 4]
+    env:
+      # Every opt-in resource control on. The admission budget is far above
+      # the runner's memory use, so the comparison suites exercise the
+      # accounting (sampling, committed estimates) without being gated by the
+      # other processes of the job; gating, deferral and refusal are the
+      # Rust tests' (resource_e2e, nested). The native buffer budget is
+      # large enough for the suites' uploads; the small-budget behaviour is
+      # in prerender_budget and resource_e2e.
+      NEXTRS_START_ARGS: >-
+        --memory-admission --memory-admission-budget 12288
+        --memory-admission-accounting committed
+        --js-external-memory-limit 512
+        --native-buffer-budget 64
+        --prerender-cache 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+          cache-dependency-path: |
+            fixtures/next-app/package-lock.json
+            fixtures/next-pages/package-lock.json
+            fixtures/next-proxy/package-lock.json
+            fixtures/next-cache-components/package-lock.json
+            fixtures/next-image/package-lock.json
+      # See the compat job.
+      - name: Re-fetch rusty_v8 when the cache lacks it
+        run: |
+          for profile in debug release; do
+            if [ -d "target/$profile/build" ] && ! ls target/$profile/gn_out/obj/librusty_v8.a >/dev/null 2>&1; then
+              flag=""; [ "$profile" = release ] && flag="--release"
+              cargo clean -p v8 $flag
+            fi
+          done
+      - run: cargo build --release -p nextrs-cli
+      - name: Build the resource-control fixtures
+        run: |
+          for fixture in next-app next-pages next-proxy; do
+            (cd "fixtures/$fixture" && npm ci --no-audit --no-fund && npx next build)
+          done
+      # In process, with the controls each test sets (on, and off where a
+      # test compares); isolates as each test needs them. Once: they do not
+      # depend on the matrix.
+      - name: Resource-control fixture tests
+        if: matrix.isolates == 1
+        run: |
+          cargo test -p nextrs-server --test resource_e2e -- --ignored
+          cargo test -p nextrs-server --test prerender_budget --test prerender_store
+          cargo test -p nextrs-runtime --test nested
+      - name: HTTP comparison against next start, resource controls on
+        env:
+          NEXTRS_BIN: ${{ github.workspace }}/scripts/nextrs-with-args.sh
+          NEXTRS_REAL_BIN: ${{ github.workspace }}/target/release/nextrs
+        run: |
+          scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out resource-out \
+            --cache-components --proxy --images --pages
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resource-controls-i${{ matrix.isolates }}
+          path: resource-out
+          if-no-files-found: ignore
