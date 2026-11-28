@@ -1,0 +1,5 @@
+[
+  {"label": "re51-profile-256", "runtime": "re51", "configs": ["256m"], "args": "--profile low-memory --memory-reclaim-idle 10 --memory-pressure-reclaim 85 --memory-admission --memory-admission-accounting committed --memory-admission-commitment-ttl 2 --js-external-memory-limit 32 --native-buffer-budget 16 --prerender-cache 4 --image-source-budget 16 --image-memory-budget 48 --image-cache-max-memory 8 --cache-max-memory 16 --compression-cache 8"},
+  {"label": "re51-profile-512", "runtime": "re51", "configs": ["512m"], "args": "--profile low-memory --memory-reclaim-idle 10 --memory-pressure-reclaim 85 --memory-admission --memory-admission-accounting committed --memory-admission-commitment-ttl 2 --js-external-memory-limit 64 --native-buffer-budget 32 --prerender-cache 8 --image-source-budget 48 --image-memory-budget 128 --image-cache-max-memory 16 --cache-max-memory 32 --compression-cache 16"},
+  {"label": "re51-defaults", "runtime": "re51"}
+]
