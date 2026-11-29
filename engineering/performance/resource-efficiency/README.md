@@ -109,6 +109,30 @@ benchmark ran: every measurement is process level.
 | [RE-5-INDEPENDENT-REVIEW](RE-5-INDEPENDENT-REVIEW.md) | Review findings and their resolution |
 | [RE-5-MILESTONE-GATE](RE-5-MILESTONE-GATE.md) | The seven verdicts and the twelve questions |
 
+### RE-5.1: engineering closure
+
+**RE-5.1 gate: see [RE-5.1-MILESTONE-GATE](RE-5.1-MILESTONE-GATE.md).**
+
+| Report | Contents |
+|---|---|
+| [RE-5.1-PRERENDER-BUDGET-CLOSURE](RE-5.1-PRERENDER-BUDGET-CLOSURE.md) | Oversized file-backed prerenders streamed and hashed in reserved chunks; the cache's room reclaimable by the native budget |
+| [RE-5.1-NESTED-PERMIT-LIFETIME](RE-5.1-NESTED-PERMIT-LIFETIME.md) | RE-5 review F2: the internal-request permit held by the nested render's slots |
+| [RE-5.1-RESOURCE-CONTROL-CI](RE-5.1-RESOURCE-CONTROL-CI.md) | The CI job with every resource control on, and its local runs |
+| [RE-5.1-BENCHMARK-METHODOLOGY](RE-5.1-BENCHMARK-METHODOLOGY.md) | What perf, /proc and the environment records measured in RE-5; the invalid image workload; new image workloads |
+| [RE-5.1-INDEPENDENT-REVIEW](RE-5.1-INDEPENDENT-REVIEW.md) | Review findings and their resolution |
+| [RE-5.1-MILESTONE-GATE](RE-5.1-MILESTONE-GATE.md) | The acceptance gate and verdicts |
+
+### RE-7: resource efficiency validation (blocked)
+
+**RE-7 gate: see [RE-7-MILESTONE-GATE](RE-7-MILESTONE-GATE.md).**
+
+| Report | Contents |
+|---|---|
+| [RE-7-BENCHMARK-PLAN](RE-7-BENCHMARK-PLAN.md) | Five runtimes, configurations, stages, SLOs, metrics, faults, cost method, owner commands |
+| [RE-7-ENVIRONMENT-VALIDATION](RE-7-ENVIRONMENT-VALIDATION.md) | Preflight: native Docker Engine passes, the host is not quiet |
+| [RE-7-READINESS](RE-7-READINESS.md) | The blocked requirements in one place, the corrected resource envelope, the cost model |
+| [RE-7-MILESTONE-GATE](RE-7-MILESTONE-GATE.md) | Verdicts and the eleven questions |
+
 ## Data and reproduction
 
 [`results/`](results/) has one directory per stage, holding:
