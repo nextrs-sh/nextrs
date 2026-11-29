@@ -42,6 +42,7 @@ the favourable ones.
 | [`results/phase3d/image-capacity/`](results/phase3d/image-capacity/) | Image throughput against the number of image workers |
 | [`results/phase3c/pages-p99*`](results/phase3c/pages-p99/), [`results/phase3c/semi-closed/`](results/phase3c/semi-closed/) | The Pages SSR p99 cause and the `--max-semi-space-size=8` trade-off |
 | [`results/phase3c/timers/`](results/phase3c/timers/) | Timer latency against Node's |
+| [`results/phase3c/soak-i1/`](results/phase3c/soak-i1/), [`results/phase3c/soak-i4/`](results/phase3c/soak-i4/) | Steady memory in six-hour mixed soaks at 1 and 4 isolates (the release guide's sizing table) |
 | [`results/phase3c/security/`](results/phase3c/security/) | The forwarded-host Server Action check in five configurations ([security](../docs/security.md)) |
 | [`results/phase3a/ab-webpatch/`](results/phase3a/ab-webpatch/) | The A/B behind a dropped `TextEncoder` patch (`crates/nextrs-runtime/src/web_patches.rs`) |
 | [`results/phase3a/ab-variant-*`](results/phase3a/ab-variant-fat-lto-cgu1/), `build-variants.tsv` | The `dist` build profile's CPU, size and build time (`Cargo.toml`) |
@@ -51,9 +52,10 @@ the favourable ones.
 | `results/*-2026110*.json` | The historical results of 2026-11-03 to 2026-11-07 |
 | [`certification/results/`](certification/results/) | Real-application certification (the README's Velasia Airways figures, the independent sample applications) |
 
-Each result directory records its environment (`environment.json` or
-`meta.json`: commit, binary SHA-256, versions, CPU, kernel, placement) and
-every round, not only the medians.
+Matrix-harness results record their environment in `environment.json`
+(commit, binary SHA-256, versions, CPU, kernel, placement) and every round,
+not only the medians; other results record what their driver writes (a
+README, a log, `meta.json`), and the page that cites them names the build.
 
 ## Supported harnesses
 
@@ -104,8 +106,9 @@ equivalent before it is measured.
 3. Publish the run the statement is drawn from, all of its rounds, and the
    comparisons where NextRS is slower. Never select favourable runs.
 4. Cite it from [docs/performance.md](../docs/performance.md) (or the
-   release notes), un-ignore its directory in `.gitignore`, and add it
-   with `git add -f`. See the [repository policy](../docs/contributing/repository-policy.md).
+   release notes) and add it with `git add -f`: everything new under
+   `results/` is ignored, so publishing is always deliberate. See the
+   [repository policy](../docs/contributing/repository-policy.md).
 
 Exploratory runs, intermediate campaigns and profiling dumps stay out of
 the repository.

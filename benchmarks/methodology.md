@@ -21,16 +21,20 @@ published results. The results themselves, with their limitations, are in
   preflight, is invalid and is not reported as a result.
 - **Interleaved rounds.** Configurations run in a shuffled order in each
   round, each run on a new server process, so drift on the host affects
-  every configuration alike. Three rounds unless stated.
+  every configuration alike. The published runs state their round count
+  (three for the matrix and the README chart; `run.mjs` defaults to five).
 - **Medians and intervals.** Medians are reported. A difference counts only
   when the 95 % bootstrap interval of the ratio excludes 1.
 - **Placement.** The server and the load generator run on disjoint CPU
   sets (`taskset`) of one host, with the CPU governor at `performance`,
   on an otherwise idle machine. Where the load generator saturates first,
   the figure is marked as a lower bound.
-- **Provenance.** Every result records the measured binary's SHA-256, the
-  commit it was built from and whether the tree was dirty, the Next.js,
-  Node.js and Rust versions, and the host (`environment.json`).
+- **Provenance.** Runs of the matrix harness (`phase3a/run.mjs`) record
+  the measured binary's SHA-256, the commit it was built from and whether
+  the tree was dirty, the Next.js, Node.js and Rust versions, and the host
+  (`environment.json`). Other published results record less; their README,
+  log or `meta.json` says what was measured, and the citing page names the
+  build.
 
 ## Measurements
 
@@ -103,11 +107,10 @@ otherwise idle.
 
 ## Reproducing the README chart
 
-The chart is generated from its run, not drawn by hand. `chart.mjs`
-reads every figure, the date, versions, hardware and the connection count
-from the result directory and computes the percentages; the test checks
-the calculations, the labels and the SVG markup, and that the committed
-SVGs are exactly what the generator produces from that run:
+The chart's figures, labels and layout are generated from its run.
+`chart.mjs` reads every figure, the date, versions, hardware and the
+connection count from the result directory and computes the percentages;
+the test checks the calculations, the labels and the SVG markup:
 
 ```sh
 node benchmarks/phase3a/chart.mjs benchmarks/results/phase3c/final-bench-f5c480d/readme \
@@ -116,12 +119,13 @@ node --test benchmarks/phase3a/chart.test.mjs
 ```
 
 > [!NOTE]
-> **Known issue.** The committed SVGs were restyled by hand in the
-> 2026-11-28 rebrand (cobalt blue, with light and dark variants);
-> `chart.mjs` still produces the earlier palette. The figures, labels and
-> layout are unchanged, but `chart.test.mjs` fails its "committed SVGs are
-> reproducible from the data" check until the generator produces the new
-> palette.
+> **Colours edited by hand.** The 2026-11-28 rebrand restyled the four
+> committed SVGs in cobalt blue and added their dark variants by hand;
+> `chart.mjs` still draws its one earlier palette (dark, orange). With
+> colours set aside, the generated desktop and narrow-screen charts are
+> identical to the committed ones, but the test's check that the committed
+> files are exactly the generator's output fails until the generator draws
+> the new palette. CI does not run this test.
 
 `benchmarks/phase3c/final-bench.sh` is the script that ran the
 2026-11-18 measurement (the chart's `readme/` part, and the re-measured

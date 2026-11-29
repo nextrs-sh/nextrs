@@ -352,7 +352,9 @@ Remote image sources also need `--net-allow`.
 **Size the container.** Allow `isolates × js-heap-limit`, plus a few
 hundred MiB of native memory for caches, images and buffers.
 
-Phase 3C reference on one test machine:
+Measured on one test machine in six-hour mixed soaks (2026-11-18; raw
+data in the repository, `benchmarks/results/phase3c/soak-i1/` and
+`soak-i4/`, `plateau.md`):
 
 | Isolates | Steady RSS under mixed load |
 |---|---|
@@ -449,7 +451,7 @@ directories.
 
 Tested in v0.1.0 against `next start`, on Next.js 16.4.6 and 16.4.5 on
 Linux (some of these are classed *experimental* or *partial* in the
-contract below):
+capability matrix):
 
 - **App Router:** server rendering, streaming and RSC, Server Actions, ISR
   and on-demand revalidation, Cache Components and partial prerendering.
@@ -466,10 +468,7 @@ contract below):
 - **Instrumentation:** `instrumentation.ts`.
 
 The full matrix, including partially supported, experimental and
-unsupported features, is in the repository:
-
-- `docs/compatibility.md`;
-- the release compatibility contract published with this release.
+unsupported features, is `docs/compatibility.md` in the repository.
 
 NextRS does not claim compatibility with every Next.js application.
 
@@ -491,7 +490,8 @@ NextRS does not claim compatibility with every Next.js application.
    - Use idempotency keys for effects that must happen exactly once.
 6. **Forwarded headers are permissive by default** (§8).
 7. **Pages Router tail latency.** Proxied Pages Router p99 is higher than
-   Phase 2G's under open-loop load, a measured GC trade-off.
+   that of an earlier build (`964995c`) under open-loop load, a measured
+   GC trade-off.
 8. **Image transformation throughput at the defaults** is about 0.67× of
    `sharp`'s, because `--image-concurrency` defaults to half the CPUs.
    - Each transformation costs about 20 % less CPU than with `sharp`.

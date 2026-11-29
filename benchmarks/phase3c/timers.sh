@@ -3,13 +3,16 @@
 # (crates/nextrs-runtime/tests/fixtures/handlers/dist/timer-probe.js) under
 # Node.js and inside a NextRS isolate, alternated, N runs each.
 #
-#   benchmarks/phase3c/timers.sh [--runs 5] [--out benchmarks/results/phase3c/timers] [--cpus 0-2]
+#   benchmarks/phase3c/timers.sh [--runs 5] [--out benchmarks/results/local/timers] [--cpus 0-2]
+#
+# The published run is benchmarks/results/phase3c/timers; the default output
+# is a new, git-ignored directory so that a rerun never overwrites it.
 #
 # Writes <out>/node-<i>.json and <out>/nextrs-<i>.json (one probe report
 # each) and <out>/summary.txt. Both run pinned to the same CPUs.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-runs=5 out="$root/benchmarks/results/phase3c/timers" cpus="0-2"
+runs=5 out="$root/benchmarks/results/local/timers" cpus="0-2"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --runs) runs="$2"; shift 2 ;;

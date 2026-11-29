@@ -45,11 +45,11 @@ out of commits from the start.
 
 ## Benchmark results
 
-New output under `benchmarks/results/` is ignored by git (`.gitignore`), so
-local runs do not end up in commits. Results become public when a document
-cites them: commit them with `git add -f`, add an un-ignore line for the
-directory to `.gitignore`, and cite them from
-[performance](../performance.md) or the release notes. Never select
+`benchmarks/results/` is ignored by git (`.gitignore`) for every file it
+does not already track, so local runs, including new runs inside a
+published directory, do not end up in commits. Results become public when
+a document cites them: cite them from [performance](../performance.md) or
+the release notes and add them with `git add -f`. Never select
 favourable runs: publish the run the claim is drawn from, with its
 environment, and say where NextRS is slower.
 
@@ -59,7 +59,7 @@ environment, and say where NextRS is slower.
 CI on every pull request. It fails when a change adds:
 
 - a path that belongs outside the public repository (milestone report
-  names, `docs/research/`, `docs/evidence/`, `docs/internal/`,
+  names, matched case-insensitively and on a best-effort basis, `docs/research/`, `docs/evidence/`, `docs/internal/`,
   `engineering/performance/`, profiling dumps, heap snapshots, `.claude/`,
   `.env` files, private keys, generated certificates, `.npmrc`);
 - content that looks like a credential (cloud, GitHub, npm and Slack
@@ -75,7 +75,9 @@ python3 scripts/governance-check.py --all    # every tracked file
 
 A deliberate exception goes in
 [`.github/governance-allowlist.txt`](../../.github/governance-allowlist.txt),
-one path and a reason per line, and is reviewed like code.
+one path and a reason per line, and is reviewed like code. An entry skips
+every check for that path, the credential patterns included, so keep it to
+files whose content is known.
 
 `.gitignore` and the check are guards against accidents, not a security
 boundary. Review what a commit contains before pushing it.

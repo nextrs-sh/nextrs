@@ -27,39 +27,12 @@ __pycache__/
 /docs/pr-*.md
 /release/PUBLISHING.md
 
-# Benchmark output stays local unless it is published evidence: new runs
-# under benchmarks/results/ are ignored. To publish a result, cite it from
-# docs/performance.md or the release notes, un-ignore its directory below
-# and add it with `git add -f`.
-/benchmarks/results/*
-!/benchmarks/results/*-2026110*.json
-!/benchmarks/results/phase3a/
-/benchmarks/results/phase3a/*
-!/benchmarks/results/phase3a/matrix-final-6c1101d/
-!/benchmarks/results/phase3a/matrix-final-6c1101d.log
-!/benchmarks/results/phase3a/ab-webpatch/
-!/benchmarks/results/phase3a/ab-webpatch.log
-!/benchmarks/results/phase3a/ab-variant-*
-!/benchmarks/results/phase3a/build-variants.*
-!/benchmarks/results/phase3a/build-dist.log
-!/benchmarks/results/phase3c/
-/benchmarks/results/phase3c/*
-!/benchmarks/results/phase3c/final-bench-f5c480d/
-!/benchmarks/results/phase3c/security/
-!/benchmarks/results/phase3c/pages-p99*
-!/benchmarks/results/phase3c/semi-closed*
-!/benchmarks/results/phase3c/timers/
-!/benchmarks/results/phase3d/
-/benchmarks/results/phase3d/*
-!/benchmarks/results/phase3d/image-capacity/
-!/benchmarks/results/rc2/
-!/benchmarks/results/rc3/
-!/benchmarks/results/series1/
-# Inside published results too: caches, certificates, recordings.
-/benchmarks/results/**/image-cache-*/
-/benchmarks/results/**/data-cache-*/
-/benchmarks/results/**/nextrs-cache/
-/benchmarks/results/**/certs/
+# Benchmark output stays local: every file under benchmarks/results/ that
+# git does not already track is ignored, including new runs inside a
+# published directory. Tracked (published) results stay tracked, and their
+# changes still show. To publish a result, cite it from docs/performance.md
+# or the release notes and add it with `git add -f`.
+/benchmarks/results/
 # Playwright traces and videos of the certification runs stay local
 # (summaries, reports, logs, screenshots and error contexts are kept).
 /benchmarks/certification/results/**/*.zip
