@@ -224,8 +224,16 @@ jobs:
             fi
           done
       - run: cargo build --release -p nextrs-cli
+      # next-pages prerenders pages whose getStaticProps fetch the test
+      # upstream (fixtures/next-pages/lib/upstream.ts: NEXTRS_UPSTREAM,
+      # default 127.0.0.1:4999), so it runs while the fixtures build; the
+      # tests start their own.
       - name: Build the resource-control fixtures
         run: |
+          node tests/compat/upstream.mjs --port 4999 > upstream-build.log 2>&1 &
+          upstream=$!
+          trap 'kill $upstream' EXIT
+          for _ in $(seq 50); do curl -fs "http://127.0.0.1:4999/hits?key=ping" >/dev/null && break; sleep 0.2; done
           for fixture in next-app next-pages next-proxy; do
             (cd "fixtures/$fixture" && npm ci --no-audit --no-fund && npx next build)
           done
