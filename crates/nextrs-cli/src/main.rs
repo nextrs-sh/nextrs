@@ -504,7 +504,7 @@ struct LimitArgs {
     /// [default: 32; 8 with --profile low-memory]
     #[arg(long, value_name = "MIB")]
     compression_cache: Option<usize>,
-    /// Experimental (RE-5B): serve prerendered pages (HTML, RSC payloads,
+    /// Experimental: serve prerendered pages (HTML, RSC payloads,
     /// segment prefetches, static Pages Router pages) from their build
     /// files through a cache of at most this much memory, least recently
     /// used bodies dropped beyond it, instead of reading all of them into
@@ -545,7 +545,7 @@ struct LimitArgs {
     /// Preset values for the memory settings below and for
     /// --js-heap-limit and --compression-cache; flags given explicitly
     /// win. `performance` is the default behaviour. See
-    /// engineering/configuration.md for what each profile sets.
+    /// docs/configuration.md#memory for what each profile sets.
     #[arg(long, value_enum, value_name = "PROFILE")]
     profile: Option<Profile>,
     /// After this long without requests, every isolate collects garbage
@@ -563,16 +563,17 @@ struct LimitArgs {
     #[arg(long, value_name = "PERCENT")]
     memory_pressure_reclaim: Option<f64>,
     /// Native allocator (glibc) arenas. Fewer can mean less retained
-    /// memory with many allocating threads, or more (on Velasia, 2 arenas
-    /// retained more than the default); measure before using it. 0 keeps
+    /// memory with many allocating threads, or more (on one measured
+    /// application, 2 arenas retained more than the default); measure
+    /// before using it. 0 keeps
     /// glibc's default (8 per CPU of the machine). MALLOC_ARENA_MAX in the
     /// environment takes precedence. [default: 0]
     #[arg(long, value_name = "N")]
     malloc_arena_max: Option<usize>,
 }
 
-/// RE-4 resource controls. All off by default and in every profile; for
-/// validation on the target hardware before any becomes a default.
+/// How long memory admission counts a request's estimate
+/// (--memory-admission-accounting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum AdmissionAccounting {
     Sampled,
@@ -671,8 +672,11 @@ struct ResourceArgs {
     /// Limit on ArrayBuffer memory (new ArrayBuffer, typed arrays, Buffer)
     /// over all isolates. An allocation of 64 KiB or more past it fails
     /// with a RangeError in the request that made it, after V8 has
-    /// collected garbage; the isolate keeps serving. Buffers made from
-    /// Rust (request bodies, fetch chunks, file reads) are not counted.
+    /// collected garbage; the isolate keeps serving. Buffers made in Rust
+    /// (request bodies, fetch chunks) are not counted, but the copies
+    /// JavaScript receives of them are (fs.readFileSync, one-shot zlib,
+    /// Response and Blob arrayBuffer()). TextEncoder.encode,
+    /// Buffer.from(string) and resizable ArrayBuffers are not counted.
     #[arg(long, value_name = "MIB")]
     js_external_memory_limit: Option<usize>,
     /// Byte budget for native buffers, over all requests: static and
@@ -1646,6 +1650,54 @@ mod tests {
             let l = limits(&[]).unwrap();
             assert!(l.memory_admission.is_none());
             assert!(l.external_memory_limit_bytes.is_none());
+        }
+
+        // The experimental controls stay opt-in under every profile: a
+        // profile sets memory settings only, never one of these.
+        #[test]
+        fn no_profile_turns_on_an_experimental_control() {
+            for profile in [
+                None,
+                Some("performance"),
+                Some("balanced"),
+                Some("low-memory"),
+            ] {
+                let mut argv = vec!["nextrs", "start", "."];
+                if let Some(p) = profile {
+                    argv.extend_from_slice(&["--profile", p]);
+                }
+                let Command::Start {
+                    limits: args,
+                    resources,
+                    ..
+                } = Cli::try_parse_from(argv).unwrap().command
+                else {
+                    unreachable!("parsed a start command")
+                };
+                let mut l = Limits::default();
+                resources.apply(&mut l).unwrap();
+                super::super::apply_heap_limit(&mut l, &args.memory().unwrap());
+                assert!(
+                    l.memory_admission.is_none(),
+                    "{profile:?}: memory admission"
+                );
+                assert!(
+                    l.external_memory_limit_bytes.is_none(),
+                    "{profile:?}: ArrayBuffer budget"
+                );
+                assert!(
+                    l.young_semi_space_floor_bytes.is_none(),
+                    "{profile:?}: young generation"
+                );
+                assert!(
+                    resources.native_buffer_budget().is_none(),
+                    "{profile:?}: native buffer budget"
+                );
+                assert!(
+                    args.prerender_cache.is_none(),
+                    "{profile:?}: prerender cache"
+                );
+            }
         }
 
         #[test]

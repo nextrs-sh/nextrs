@@ -13,7 +13,7 @@ self=$(readlink -f -- "$0" 2>/dev/null) || self=$0
 native=${self%/*}/../native/nextrs
 die() {
   echo "nextrs: $1" >&2
-  echo "nextrs: see https://github.com/nextrs-sh/nextrs/blob/main/engineering/installation.md#troubleshooting" >&2
+  echo "nextrs: see https://github.com/nextrs-sh/nextrs/blob/main/docs/troubleshooting.md#installation-and-launcher-errors" >&2
   exit "$2"
 }
 platform=$(uname -sm 2>/dev/null)
