@@ -258,7 +258,7 @@ sizes its heap from the container limit.
   process on one large object). V8 may ask again before the termination
   takes effect, and each time gets another 64 MiB: one large allocation
   can take the process several times past the heap limit, and one beyond
-  about three grants aborts the whole process (RE-4-V8-HEAP-OVERSHOOT).
+  about three grants aborts the whole process.
   The heap limit is not a memory bound. A container OOM kill, by
   contrast, ends every request and restarts the process. An explicit `--js-heap-limit` larger than the container's
   limit across all isolates is logged as a warning, and so are
@@ -282,9 +282,9 @@ sizes its heap from the container limit.
   at most every 10 s. Requests in an isolate wait for its collection, as
   for any full collection.
 - `--malloc-arena-max N` caps glibc's arenas (default: 8 per CPU of the
-  machine, not of the container). Measure before using it: on Velasia,
-  two arenas retained more memory than the default, and the idle trim
-  returned most of the retained memory without a cap.
+  machine, not of the container). Measure before using it: a cap does not by
+  itself lower retained memory. Compare it with `--memory-reclaim-idle`,
+  whose trim returns the arenas' free memory to the system.
 
 None of these is a process memory limit: they reduce what the process
 holds, and the kernel still enforces the container's limit.
@@ -309,8 +309,9 @@ the reclamation, after its V8 collections, after the allocator trim),
 
 ### Resource controls (experimental, opt-in)
 
-Off by default and in every profile, until they are measured on
-dedicated Linux hardware (`engineering/performance/resource-efficiency/RE-4-*`).
+Off by default and in every profile, until they are measured in
+constrained containers on dedicated Linux hardware
+([performance](performance.md#resource-efficiency)).
 None of them is a memory guarantee.
 
 - `--memory-admission`: before a dynamic request gets an isolate, the
@@ -332,7 +333,7 @@ None of them is a memory guarantee.
   Each request is assumed to need `--memory-admission-reserve` (2 MiB,
   plus an upload's declared length). That is an estimate: an admitted
   request can use far more. How long the estimate counts is
-  `--memory-admission-accounting` (RE-4.1):
+  `--memory-admission-accounting`:
   - `sampled` (default): until the next reading. A request that
     allocates after it (waiting on a backend, a body) is not counted.
   - `committed`: until the request ends, less the working-set growth
@@ -360,7 +361,7 @@ None of them is a memory guarantee.
   polyfills copy into a Buffer (`fs.readFileSync`, one-shot `zlib`) and
   `Response`/`Blob` `.arrayBuffer()` are covered; `TextEncoder.encode`,
   `Buffer.from(string)`, resizable ArrayBuffers and the transient
-  Rust-made buffers behind those copies are not (RE-4.1E). Metrics:
+  Rust-made buffers behind those copies are not. Metrics:
   `nextrs_external_memory_*`.
 - `--native-buffer-budget MIB`: one byte budget for static and `public/`
   file bytes read for a response, and for request bodies buffered for
@@ -370,12 +371,24 @@ None of them is a memory guarantee.
   dropped (hyper's write queue, gzip, a compression cache fill). Files
   up to a quarter of the budget (at most 4 MiB) are read whole; larger
   files and ranges are streamed in chunks of a quarter of the budget (at
-  most 64 KiB), each reserved before it is read (RE-4.1). A proxy request
+  most 64 KiB), each reserved before it is read. A proxy request
   body that cannot fit in the budget gets 413
   `native-buffer-budget-exceeded`. With a budget under 16 MiB, files
   between a quarter of it and 4 MiB are streamed and lose their cached
   gzip copy. Metrics: `nextrs_native_buffer_*` (kinds `static_file`,
   `static_stream`, `proxy_body`).
+- `--prerender-cache MIB`: serves prerendered pages (HTML, RSC payloads,
+  segment prefetches, static Pages Router pages) from their build files
+  through a cache of at most this much memory, least recently used bodies
+  dropped beyond it, instead of reading all of them into memory at
+  startup. Startup and idle memory then stop growing with the size of the
+  prerendered output. A file changed since startup is refused (`500`),
+  never served: deploy a new build to a new directory, not over the
+  running one. With `--native-buffer-budget`, cached and in-flight bodies
+  are part of that budget: bodies above a quarter of it (or 4 MiB) are
+  streamed from their files in budgeted chunks, and cached bodies are
+  dropped when the budget needs their room. `0` keeps none in memory.
+  Without the flag, every prerendered page is read at startup.
 - `--js-young-semi-space MIB`: raises each isolate's young generation to
   3 × this (two semi-spaces and the large-object space). The room comes
   from the old generation, so `--js-heap-limit` is unchanged. Needs

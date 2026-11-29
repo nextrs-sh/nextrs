@@ -1,23 +1,43 @@
-# NextRS engineering reference
+# NextRS documentation
 
-Technical reference for contributors and anyone evaluating NextRS in depth.
-For an introduction, see the [project README](../README.md).
+NextRS serves the output of an official `next build` from a Rust HTTP
+server and runs Next.js's compiled server code in embedded V8. It is
+experimental: start with the [project README](../README.md) for what it is
+and what it is not.
 
-| Reference | Contents |
+## Using NextRS
+
+| Page | Contents |
 |---|---|
-| [Installation](installation.md) | npm, pnpm and standalone installation, requirements, supported platforms, production process model, Docker, troubleshooting |
-| [Distribution](distribution.md) | How one release binary reaches GitHub Releases and npm unchanged; the npm package layout and launcher; packaging tests |
-| [Architecture](architecture.md) | Request lifecycle, the V8 isolate pool, cache, networking, image optimization, repository structure, engine experiments |
-| [Compatibility](compatibility.md) | Tested Next.js versions and fixtures, the full capability matrix, known gaps, unsupported features |
-| [Doctor](doctor.md) | **v0.1.0, from 0.1.0-rc.3 (not in rc.1 or rc.2):** `nextrs doctor`, read-only diagnostics of whether an application and its build suit NextRS; checks, severities, exit codes, JSON output |
-| [Configuration](configuration.md) | Every `nextrs` command-line option: runtime limits, network policy, cache, images, reverse proxies, metrics |
-| [Operations](operations.md) | Deployment checklist, probes, shutdown, metrics to watch, runbook |
-| [Security](security.md) | The full security notice: isolation limits, network policy, Server Actions, trusted proxies, unsupported-feature bypass |
-| [Testing](testing.md) | Rust checks, comparison suites against `next start`, negative controls, CI |
-| [Benchmarks](benchmarks.md) | Preliminary results against `next start`, method, environment, limitations, raw data, drivers |
-| [Performance: Series 1](performance/series1/README.md) | Investigation of Velasia Airways' first Railway series: RSC latency cause and fix, compression cache, memory per isolate, CPU per request |
-| [Performance: resource efficiency](performance/resource-efficiency/README.md) | RE-1 to RE-3: memory and CPU in small containers, glibc retention and reclamation, container-aware V8 heap budget, the RE-2/3 gate (soaks pending) |
-| [Roadmap](roadmap.md) | Phase-by-phase history and candidate milestones |
+| [Getting started](getting-started.md) | Install, build, inspect and serve an application in four steps |
+| [Installation](installation.md) | npm, pnpm and the standalone binary; requirements, supported platforms, verifying what you installed |
+| [Compatibility](compatibility.md) | Tested Next.js versions and fixtures, the capability matrix, known gaps, unsupported features |
+| [Configuration](configuration.md) | Every `nextrs start` option: runtime limits, memory and resource profiles, network policy, cache, images, reverse proxies, metrics |
+| [Deployment](deployment.md) | Before deploying, the production process model, Docker, probes, shutdown, metrics to watch |
+| [Security](security.md) | Isolation limits, network policy, Server Actions, trusted proxies, the unsupported-feature bypass |
+| [Troubleshooting](troubleshooting.md) | Diagnostics, installer and launcher errors, runtime problems, reporting a problem |
+| [Command-line interface](cli/README.md) | `inspect`, `start` and `doctor`; the [doctor reference](cli/doctor.md) |
+
+## Understanding NextRS
+
+| Page | Contents |
+|---|---|
+| [Architecture](architecture.md) | How a request is served: the request lifecycle, the V8 isolate pool, the cache, networking, image optimization |
+| [Performance](performance.md) | Published results against `next start`, with their environment, limitations and raw data, including where NextRS is slower |
+| [Distribution](distribution.md) | How one release binary reaches GitHub Releases and npm unchanged; the npm package layout and launcher |
+| [Roadmap](roadmap.md) | Directions by capability |
+
+## Contributing
+
+| Page | Contents |
+|---|---|
+| [Contributing guide](../CONTRIBUTING.md) | How to propose a change, and what every change must pass |
+| [Development](contributing/development.md) | Requirements, workspace layout, building from source, the JavaScript workspaces |
+| [Architecture for contributors](contributing/architecture.md) | Repository structure, the engine experiments behind the choice of V8 |
+| [Testing](contributing/testing.md) | Rust checks, comparison suites against `next start`, negative controls, CI |
+| [Benchmarks](../benchmarks/README.md) | The benchmark drivers, their [methodology](../benchmarks/methodology.md) and how to reproduce published results |
+| [Repository policy](contributing/repository-policy.md) | What belongs in this repository and what does not, and the check that enforces it |
 
 The command-line help (`nextrs --help`, `nextrs start --help`) is the
-authoritative list of options for the binary you built.
+authoritative list of options for the binary you are running. Release
+guides and notes for each version are in [`release/`](../release/README.md).

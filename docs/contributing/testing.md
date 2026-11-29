@@ -19,7 +19,7 @@ cargo test --workspace
 ```
 
 `cargo test` links V8 through `nextrs-runtime`. The unit and HTTP tests use
-[`tests/data`](../tests/data/), redacted snapshots of real Next.js 16.4.3
+[`tests/data`](../../tests/data/), redacted snapshots of real Next.js 16.4.3
 `.next` output (default and adapter builds), so they do not need Node.js.
 The executor's own tests (backpressure, supervision and fault injection,
 deadlines, the isolate pool, request bodies) use small handler fixtures and
@@ -36,14 +36,14 @@ process memory with paused clients.
 cargo test -p nextrs-server --test dynamic --test reliability --test memory --test proxy -- --ignored
 ```
 
-[`scripts/snapshot-build.mjs`](../scripts/snapshot-build.mjs) regenerates a
+[`scripts/snapshot-build.mjs`](../../scripts/snapshot-build.mjs) regenerates a
 snapshot from a `.next` directory and replaces build-time secrets with
 placeholders.
 
 ## Comparison suites
 
 A response counts as compatible only when it matches what `next start`
-returns for the same build. [`scripts/compat-suite.sh`](../scripts/compat-suite.sh)
+returns for the same build. [`scripts/compat-suite.sh`](../../scripts/compat-suite.sh)
 builds the fixtures (optionally against another Next.js version, in a
 temporary copy) and runs the suites against both servers:
 
@@ -63,45 +63,45 @@ the same suites on those builds (next start serving the same build).
 
 | Suite | What it checks |
 |---|---|
-| [`compare.mjs`](../tests/compat/compare.mjs) | Status, headers and body of every fixture case against `next start`. An explicit `501` is reported as UNSUPPORTED, never as a match |
-| [`semantic.mjs`](../tests/compat/semantic.mjs) | Server-rendered DOM and the parsed RSC Flight tree, for output that is equivalent but chunked differently |
-| [`isolation.mjs`](../tests/compat/isolation.mjs) | Many overlapping requests with unique headers, cookies and params, plus client aborts: no request may see another's data |
-| [`streaming.mjs`](../tests/compat/streaming.mjs) | The Suspense shell reaches the client before the delayed boundary content; with `--encoding gzip`, also when the response is gzip-compressed and decoded as it arrives |
-| [`http-rc2.mjs`](../tests/compat/http-rc2.mjs) | RSC requests to route handlers and pages (methods, router headers, queries, malformed `rsc` values: status and `_rsc` redirect target equal to `next start`'s); byte ranges on a static file (equal to `next start`, or one of the listed RFC 9110 differences, every `206`/`416` checked against the file); gzip copies of prerendered pages, RSC payloads and static files identical across requests and decoding to `next start`'s bytes, dynamic output still streamed |
-| [`deployment-id.mjs`](../tests/compat/deployment-id.mjs) | A `deploymentId` build (`--deployment-id ID`): `x-nextjs-deployment-id` per request kind (document, RSC, prefetch, HEAD, another deployment's client, unmatched paths, static files, Server Actions), `data-dpl-id` and `?dpl=` assets, no build ID in RSC payloads |
-| [`features.mjs`](../tests/compat/features.mjs) | Isolation beyond headers: `React.cache`, concurrent Suspense, error boundaries, `after()`, concurrent uploads, and the intended scope of `unstable_cache` |
-| [`data.mjs`](../tests/compat/data.mjs) | Server-side `fetch` and the data cache through a local upstream ([`upstream.mjs`](../tests/compat/upstream.mjs)) that counts requests: caching modes, revalidation, tags, cache identity, dedupe, errors, cancellation, sharing across isolates |
-| [`restart.mjs`](../tests/compat/restart.mjs) | Cache persistence across a restart of both servers: data entries and an ISR page |
-| [`isr.mjs`](../tests/compat/isr.mjs) | Fresh and stale serving, background regeneration, on-demand params, ISR route handlers, 100 concurrent requests on a stale page, failed regeneration, Server Actions that revalidate, visibility in every isolate, private routes and cache poisoning attempts |
-| [`cache-components.mjs`](../tests/compat/cache-components.mjs) | `"use cache"`, `cacheLife` and `cacheTag`, sharing across isolates, and an entry across a restart |
-| [`actions.mjs`](../tests/compat/actions.mjs) | Server Actions: origin (CSRF) and method checks, invalid and foreign action IDs, encrypted closures (valid and tampered), body limits, hostile payloads, concurrent mutations, disconnects, cache invalidation; NextRS's own limits, isolate failure (no replay) and deadlines |
-| [`proxy.mjs`](../tests/compat/proxy.mjs) | `proxy.ts`: continue, redirects, rewrites, header and cookie changes, matchers with `has`/`missing`, direct responses, errors, bodies, protected prerendered and ISR pages, Server Actions through the proxy (checked against an upstream ledger), internal-header and path-normalization bypass attempts; timeout, stall and abort handling |
-| [`routing-config.mjs`](../tests/compat/routing-config.mjs) | `next.config` headers, redirects and rewrites in default, `basePath`, `trailingSlash` and combined builds |
-| [`config-flags.mjs`](../tests/compat/config-flags.mjs) | `assetPrefix` and `experimental.caseSensitiveRoutes` builds |
-| [`auth-proxy.mjs`](../tests/compat/auth-proxy.mjs) | A `jose` session proxy: valid, expired, re-signed, tampered and malformed sessions, protected routes of every kind, bypass attempts, login and logout, concurrent identities |
-| [`jwks-proxy.mjs`](../tests/compat/jwks-proxy.mjs) | `jose` with a remote JWKS against a local OpenID provider ([`oidc-stub.mjs`](../tests/compat/oidc-stub.mjs)): five signature algorithms, claim failures, tampering, algorithm confusion, key rotation, provider failures, the network policy |
-| [`authjs.mjs`](../tests/compat/authjs.mjs) | Auth.js v5: credentials sign-in with CSRF, the OpenID Connect code flow with PKCE, state and nonce, forged callbacks and ID tokens, sign-out, a protected Server Action, concurrent users, an executor restart |
-| [`intl-proxy.mjs`](../tests/compat/intl-proxy.mjs), [`intl-variants.mjs`](../tests/compat/intl-variants.mjs) | `next-intl` locale detection, redirects, prefixed routes, RSC, locale-aware Server Actions, and its other routing modes |
-| [`platform-proxy.mjs`](../tests/compat/platform-proxy.mjs) | A proxy that fetches before deciding, external rewrites, `waitUntil`, `instrumentation.ts`, Draft Mode, `dynamicParams = false` and ISR fallback |
-| [`proxy-shutdown.mjs`](../tests/compat/proxy-shutdown.mjs) | NextRS only: graceful shutdown with proxy work in flight (Server Actions never run twice) |
-| [`otel.mjs`](../tests/compat/otel.mjs) | OpenTelemetry through `@vercel/otel` to a local collector: trace propagation, span nesting across awaits, concurrent traces, export failures |
-| [`image.mjs`](../tests/compat/image.mjs) | `/_next/image`: parameter validation, traversal attempts, formats, sizes, orientation, colour profiles, alpha, animated and corrupt sources, decompression bombs, conditional requests, cache behaviour, remote sources through a local upstream ([`image-upstream.mjs`](../tests/compat/image-upstream.mjs)). Images are compared decoded: format, size and alpha exactly, pixels by fidelity to an unencoded reference |
-| [`image-https.mjs`](../tests/compat/image-https.mjs) | HTTPS image sources, with a test CA made for each run ([`image-certs.sh`](../tests/compat/image-certs.sh)): trusted, untrusted and mismatched certificates, redirects, body limits, timeouts, slow bodies, clients that leave, concurrent downloads |
-| [`image-asset-prefix.mjs`](../tests/compat/image-asset-prefix.mjs) | `next/image` on `assetPrefix` builds (a path, and an absolute origin served by a local CDN stand-in): rendered image URLs, every optimized URL, prefixed static media |
-| [`pages.mjs`](../tests/compat/pages.mjs) | The Pages Router ([`next-pages`](../fixtures/next-pages/), default, `basePath` and `trailingSlash` builds): static pages, the custom App and Document, 404/500 and blocked pages, `getServerSideProps` (params, query, headers, cookies, fetch, redirects, `notFound`, errors), `getStaticProps` with every `fallback` mode, ISR (stale, regenerated, failed regeneration, on-demand `res.revalidate`), `/_next/data` routes, API routes (JSON, forms, raw bodies, limits, streams, cookies, errors, a mutation ledger), Preview Mode (including a cookie minted by the other server), the proxy in front of pages and their data routes, RSC and conditional requests |
-| [`pages-isolation.mjs`](../tests/compat/pages-isolation.mjs) | Overlapping `getServerSideProps`, data-route and API requests, each with its own identity, plus clients that leave and mutations that must run once |
-| [`hybrid.mjs`](../tests/compat/hybrid.mjs) | App Router and Pages Router in one build ([`next-hybrid`](../fixtures/next-hybrid/)): both routers' pages, route handlers and API routes, data and RSC requests, the App Router not-found page answering for both, a rewrite between them, `next/image`, one proxy in front of both |
-| [`pages-i18n.mjs`](../tests/compat/pages-i18n.mjs) | Next's native `i18n` ([`next-pages-i18n`](../fixtures/next-pages-i18n/): default, no detection without a proxy, `basePath` + `trailingSlash`, domain locales, and a deployment-adapter build): the locale redirect for `/` (`Accept-Language`, `NEXT_LOCALE`, domains), prefixes, case and encoding, pages of every kind per locale, data routes, localized 404 pages, API routes under a locale, rules with and without `locale: false`, the proxy and bypass attempts, ISR and on-demand revalidation per locale, Preview Mode, concurrent identities, middleware prefetches |
-| [`pages-app-gip.mjs`](../tests/compat/pages-app-gip.mjs) | A custom App with `getInitialProps` ([`next-pages-app-gip`](../fixtures/next-pages-app-gip/)): App and page initial props, request headers and cookies, data routes, a redirect, the error page, concurrent identities |
-| [`browser/deployment-id.mjs`](../tests/browser/deployment-id.mjs) | A `deploymentId` build in Chromium: client navigation stays client-side, a response claiming another deployment makes the client load the page in full, a Server Action sends the deployment ID |
-| [`browser/actions.mjs`](../tests/browser/actions.mjs) | Server Actions in Chromium (playwright-core), with and without JavaScript: what a user sees, cookies, every action request's status and headers |
-| [`browser/proxy.mjs`](../tests/browser/proxy.mjs) | Client-side navigation through the proxy and config rules |
-| [`browser/realworld.mjs`](../tests/browser/realworld.mjs) | The `jose` and `next-intl` applications: login and logout, redirects back, a protected mutation, language detection, locale switching |
-| [`browser/image.mjs`](../tests/browser/image.mjs) | `next/image`: selected sources and colours, lazy loading, preload, blur placeholders, responsive selection, broken sources, revalidation |
-| [`browser/pages.mjs`](../tests/browser/pages.mjs) | The Pages Router in Chromium: hydration with the custom App, Document and global CSS, client navigation through `/_next/data`, back/forward and reload, redirects and `notFound` during client navigation, fallback pages, Preview Mode, a protected page reached by the client router |
-| [`browser/pages-i18n.mjs`](../tests/browser/pages-i18n.mjs) | Native i18n in Chromium: hydration under a locale, switching with `next/link`, client navigation through localized data routes, history, detection from the browser language and the cookie, a protected page, the localized 404 |
-| [`browser/pages-app-gip.mjs`](../tests/browser/pages-app-gip.mjs) | A custom App's `getInitialProps` in Chromium: hydration, client navigation (initial props computed in the browser or carried by the data route), the redirect, history, the error page |
-| [`browser/hybrid.mjs`](../tests/browser/hybrid.mjs) | Navigation between the App Router and the Pages Router: links both ways, back/forward, reload, cookie continuity, authenticated pages in each router, an optimized image |
+| [`compare.mjs`](../../tests/compat/compare.mjs) | Status, headers and body of every fixture case against `next start`. An explicit `501` is reported as UNSUPPORTED, never as a match |
+| [`semantic.mjs`](../../tests/compat/semantic.mjs) | Server-rendered DOM and the parsed RSC Flight tree, for output that is equivalent but chunked differently |
+| [`isolation.mjs`](../../tests/compat/isolation.mjs) | Many overlapping requests with unique headers, cookies and params, plus client aborts: no request may see another's data |
+| [`streaming.mjs`](../../tests/compat/streaming.mjs) | The Suspense shell reaches the client before the delayed boundary content; with `--encoding gzip`, also when the response is gzip-compressed and decoded as it arrives |
+| [`http-rc2.mjs`](../../tests/compat/http-rc2.mjs) | RSC requests to route handlers and pages (methods, router headers, queries, malformed `rsc` values: status and `_rsc` redirect target equal to `next start`'s); byte ranges on a static file (equal to `next start`, or one of the listed RFC 9110 differences, every `206`/`416` checked against the file); gzip copies of prerendered pages, RSC payloads and static files identical across requests and decoding to `next start`'s bytes, dynamic output still streamed |
+| [`deployment-id.mjs`](../../tests/compat/deployment-id.mjs) | A `deploymentId` build (`--deployment-id ID`): `x-nextjs-deployment-id` per request kind (document, RSC, prefetch, HEAD, another deployment's client, unmatched paths, static files, Server Actions), `data-dpl-id` and `?dpl=` assets, no build ID in RSC payloads |
+| [`features.mjs`](../../tests/compat/features.mjs) | Isolation beyond headers: `React.cache`, concurrent Suspense, error boundaries, `after()`, concurrent uploads, and the intended scope of `unstable_cache` |
+| [`data.mjs`](../../tests/compat/data.mjs) | Server-side `fetch` and the data cache through a local upstream ([`upstream.mjs`](../../tests/compat/upstream.mjs)) that counts requests: caching modes, revalidation, tags, cache identity, dedupe, errors, cancellation, sharing across isolates |
+| [`restart.mjs`](../../tests/compat/restart.mjs) | Cache persistence across a restart of both servers: data entries and an ISR page |
+| [`isr.mjs`](../../tests/compat/isr.mjs) | Fresh and stale serving, background regeneration, on-demand params, ISR route handlers, 100 concurrent requests on a stale page, failed regeneration, Server Actions that revalidate, visibility in every isolate, private routes and cache poisoning attempts |
+| [`cache-components.mjs`](../../tests/compat/cache-components.mjs) | `"use cache"`, `cacheLife` and `cacheTag`, sharing across isolates, and an entry across a restart |
+| [`actions.mjs`](../../tests/compat/actions.mjs) | Server Actions: origin (CSRF) and method checks, invalid and foreign action IDs, encrypted closures (valid and tampered), body limits, hostile payloads, concurrent mutations, disconnects, cache invalidation; NextRS's own limits, isolate failure (no replay) and deadlines |
+| [`proxy.mjs`](../../tests/compat/proxy.mjs) | `proxy.ts`: continue, redirects, rewrites, header and cookie changes, matchers with `has`/`missing`, direct responses, errors, bodies, protected prerendered and ISR pages, Server Actions through the proxy (checked against an upstream ledger), internal-header and path-normalization bypass attempts; timeout, stall and abort handling |
+| [`routing-config.mjs`](../../tests/compat/routing-config.mjs) | `next.config` headers, redirects and rewrites in default, `basePath`, `trailingSlash` and combined builds |
+| [`config-flags.mjs`](../../tests/compat/config-flags.mjs) | `assetPrefix` and `experimental.caseSensitiveRoutes` builds |
+| [`auth-proxy.mjs`](../../tests/compat/auth-proxy.mjs) | A `jose` session proxy: valid, expired, re-signed, tampered and malformed sessions, protected routes of every kind, bypass attempts, login and logout, concurrent identities |
+| [`jwks-proxy.mjs`](../../tests/compat/jwks-proxy.mjs) | `jose` with a remote JWKS against a local OpenID provider ([`oidc-stub.mjs`](../../tests/compat/oidc-stub.mjs)): five signature algorithms, claim failures, tampering, algorithm confusion, key rotation, provider failures, the network policy |
+| [`authjs.mjs`](../../tests/compat/authjs.mjs) | Auth.js v5: credentials sign-in with CSRF, the OpenID Connect code flow with PKCE, state and nonce, forged callbacks and ID tokens, sign-out, a protected Server Action, concurrent users, an executor restart |
+| [`intl-proxy.mjs`](../../tests/compat/intl-proxy.mjs), [`intl-variants.mjs`](../../tests/compat/intl-variants.mjs) | `next-intl` locale detection, redirects, prefixed routes, RSC, locale-aware Server Actions, and its other routing modes |
+| [`platform-proxy.mjs`](../../tests/compat/platform-proxy.mjs) | A proxy that fetches before deciding, external rewrites, `waitUntil`, `instrumentation.ts`, Draft Mode, `dynamicParams = false` and ISR fallback |
+| [`proxy-shutdown.mjs`](../../tests/compat/proxy-shutdown.mjs) | NextRS only: graceful shutdown with proxy work in flight (Server Actions never run twice) |
+| [`otel.mjs`](../../tests/compat/otel.mjs) | OpenTelemetry through `@vercel/otel` to a local collector: trace propagation, span nesting across awaits, concurrent traces, export failures |
+| [`image.mjs`](../../tests/compat/image.mjs) | `/_next/image`: parameter validation, traversal attempts, formats, sizes, orientation, colour profiles, alpha, animated and corrupt sources, decompression bombs, conditional requests, cache behaviour, remote sources through a local upstream ([`image-upstream.mjs`](../../tests/compat/image-upstream.mjs)). Images are compared decoded: format, size and alpha exactly, pixels by fidelity to an unencoded reference |
+| [`image-https.mjs`](../../tests/compat/image-https.mjs) | HTTPS image sources, with a test CA made for each run ([`image-certs.sh`](../../tests/compat/image-certs.sh)): trusted, untrusted and mismatched certificates, redirects, body limits, timeouts, slow bodies, clients that leave, concurrent downloads |
+| [`image-asset-prefix.mjs`](../../tests/compat/image-asset-prefix.mjs) | `next/image` on `assetPrefix` builds (a path, and an absolute origin served by a local CDN stand-in): rendered image URLs, every optimized URL, prefixed static media |
+| [`pages.mjs`](../../tests/compat/pages.mjs) | The Pages Router ([`next-pages`](../../fixtures/next-pages/), default, `basePath` and `trailingSlash` builds): static pages, the custom App and Document, 404/500 and blocked pages, `getServerSideProps` (params, query, headers, cookies, fetch, redirects, `notFound`, errors), `getStaticProps` with every `fallback` mode, ISR (stale, regenerated, failed regeneration, on-demand `res.revalidate`), `/_next/data` routes, API routes (JSON, forms, raw bodies, limits, streams, cookies, errors, a mutation ledger), Preview Mode (including a cookie minted by the other server), the proxy in front of pages and their data routes, RSC and conditional requests |
+| [`pages-isolation.mjs`](../../tests/compat/pages-isolation.mjs) | Overlapping `getServerSideProps`, data-route and API requests, each with its own identity, plus clients that leave and mutations that must run once |
+| [`hybrid.mjs`](../../tests/compat/hybrid.mjs) | App Router and Pages Router in one build ([`next-hybrid`](../../fixtures/next-hybrid/)): both routers' pages, route handlers and API routes, data and RSC requests, the App Router not-found page answering for both, a rewrite between them, `next/image`, one proxy in front of both |
+| [`pages-i18n.mjs`](../../tests/compat/pages-i18n.mjs) | Next's native `i18n` ([`next-pages-i18n`](../../fixtures/next-pages-i18n/): default, no detection without a proxy, `basePath` + `trailingSlash`, domain locales, and a deployment-adapter build): the locale redirect for `/` (`Accept-Language`, `NEXT_LOCALE`, domains), prefixes, case and encoding, pages of every kind per locale, data routes, localized 404 pages, API routes under a locale, rules with and without `locale: false`, the proxy and bypass attempts, ISR and on-demand revalidation per locale, Preview Mode, concurrent identities, middleware prefetches |
+| [`pages-app-gip.mjs`](../../tests/compat/pages-app-gip.mjs) | A custom App with `getInitialProps` ([`next-pages-app-gip`](../../fixtures/next-pages-app-gip/)): App and page initial props, request headers and cookies, data routes, a redirect, the error page, concurrent identities |
+| [`browser/deployment-id.mjs`](../../tests/browser/deployment-id.mjs) | A `deploymentId` build in Chromium: client navigation stays client-side, a response claiming another deployment makes the client load the page in full, a Server Action sends the deployment ID |
+| [`browser/actions.mjs`](../../tests/browser/actions.mjs) | Server Actions in Chromium (playwright-core), with and without JavaScript: what a user sees, cookies, every action request's status and headers |
+| [`browser/proxy.mjs`](../../tests/browser/proxy.mjs) | Client-side navigation through the proxy and config rules |
+| [`browser/realworld.mjs`](../../tests/browser/realworld.mjs) | The `jose` and `next-intl` applications: login and logout, redirects back, a protected mutation, language detection, locale switching |
+| [`browser/image.mjs`](../../tests/browser/image.mjs) | `next/image`: selected sources and colours, lazy loading, preload, blur placeholders, responsive selection, broken sources, revalidation |
+| [`browser/pages.mjs`](../../tests/browser/pages.mjs) | The Pages Router in Chromium: hydration with the custom App, Document and global CSS, client navigation through `/_next/data`, back/forward and reload, redirects and `notFound` during client navigation, fallback pages, Preview Mode, a protected page reached by the client router |
+| [`browser/pages-i18n.mjs`](../../tests/browser/pages-i18n.mjs) | Native i18n in Chromium: hydration under a locale, switching with `next/link`, client navigation through localized data routes, history, detection from the browser language and the cookie, a protected page, the localized 404 |
+| [`browser/pages-app-gip.mjs`](../../tests/browser/pages-app-gip.mjs) | A custom App's `getInitialProps` in Chromium: hydration, client navigation (initial props computed in the browser or carried by the data route), the redirect, history, the error page |
+| [`browser/hybrid.mjs`](../../tests/browser/hybrid.mjs) | Navigation between the App Router and the Pages Router: links both ways, back/forward, reload, cookie continuity, authenticated pages in each router, an optimized image |
 
 Each script documents its usage in its header comment. Recorded runs are kept
 next to the scripts as JSON (`tests/compat/*.json`).
@@ -134,7 +134,7 @@ defect), the suite reports `ORACLE-FAIL` instead of a match.
 
 Negative controls (`realworld-suite.sh --negative-controls`, and the
 `negative-controls` cargo feature for the image engine and the Pages Router,
-run by [`pages-negative-controls.sh`](../scripts/pages-negative-controls.sh))
+run by [`pages-negative-controls.sh`](../../scripts/pages-negative-controls.sh))
 rerun the suites with deliberate defects (a repeated mutation, an action that
 never runs, credentials dropped, another user's data, lost cookies, wrong
 redirects, broken image limits, the wrong page or data route selected, a
@@ -148,7 +148,7 @@ never enable the feature.
 
 ## Continuous integration
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on pushes to
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to
 `main` and on pull requests:
 
 - `cargo fmt`, `clippy -D warnings` and `cargo test` (Rust 1.98.0)
@@ -161,4 +161,4 @@ never enable the feature.
 ## Benchmarks and soaks
 
 Benchmark results, their method and limitations, and the benchmark and soak
-drivers are documented in [benchmarks.md](benchmarks.md).
+drivers are documented in [benchmarks.md](../performance.md).

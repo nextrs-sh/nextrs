@@ -109,8 +109,9 @@ https://evil.example` together with `X-Forwarded-Host: evil.example` passes
 Next's Server Action origin check, on `next start` and on NextRS alike.
 - A browser cannot add that header to a cross-site request without a CORS
   preflight. Other clients can, but they do not carry a victim's cookies.
-- Either option closes the case. Phase 3C verified this on a real
-  application for all five configurations: the default, strip, a trusted
+- Either option closes the case. This was verified on a real
+  application, Velasia Airways, for all five configurations
+  ([results](../benchmarks/certification/results/velasia-airways/http-security/)): the default, strip, a trusted
   proxy, an untrusted proxy, and `next start`.
 - Startup warns when the default is used on a non-loopback `--host`.
 

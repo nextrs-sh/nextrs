@@ -80,7 +80,7 @@ Colors are used only when stdout is a terminal. They are off with
 The native binary must be able to run at all. Release binaries need Linux
 x86_64 with glibc 2.35 or later. On other systems the binary does not load,
 so Doctor cannot report anything there; the npm launcher prints the reason
-instead (see [installation.md](installation.md#troubleshooting)). Node.js
+instead (see [installation.md](../troubleshooting.md#troubleshooting)). Node.js
 is not needed to run Doctor.
 
 ## What it checks
@@ -126,7 +126,7 @@ does not let it point elsewhere:
 | Runtime configuration | Whether `--js-runtime embedded-v8` is needed, outbound network for external rewrites, remote images and `fetch`, the data and image cache directories, forwarded headers, `.env` files NextRS does not load, `--js-env` names, `NEXT_DEPLOYMENT_ID` with `runtimeServerDeploymentId`, the Server Actions key and body limit |
 
 Each feature is classified with the statuses of the
-[capability matrix](compatibility.md#capability-matrix): `supported`,
+[capability matrix](../compatibility.md#capability-matrix): `supported`,
 `experimental`, `partial`, `unsupported`, and `unknown` for what no suite
 covers. **Experimental means it works on the fixtures, not that it is
 verified for your application.** A feature is never reported as

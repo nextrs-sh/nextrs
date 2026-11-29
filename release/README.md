@@ -183,7 +183,7 @@ nextrs start <app> [--host 127.0.0.1] [--port 3000] --js-runtime embedded-v8 [op
 - **Bind address.** NextRS binds to `127.0.0.1` by default. Use `--host
   0.0.0.0` to listen on all interfaces; it then logs a warning.
 - **All options.** `nextrs start --help` lists every option. The
-  [configuration reference](../engineering/configuration.md) explains each
+  [configuration reference](../docs/configuration.md) explains each
   one.
 - **Read-only.** NextRS does not write to the application directory, which
   can be read-only.
@@ -299,7 +299,7 @@ cannot change are compressed once and the copy reused, within
 streamed RSC), ISR and partial-prerendering pages and `public/` files are
 compressed per request and never cached. Streaming is preserved. Details
 and the differences from `next start`: the
-[configuration reference](../engineering/configuration.md#response-compression).
+[configuration reference](../docs/configuration.md#response-compression).
 
 **Byte ranges.** Files under `/_next/static` and `public/` answer a single
 `Range` with `206 Partial Content`. Unsatisfiable ranges get `416`, as
@@ -386,7 +386,7 @@ the build and run the application's `instrumentation` `register()`.
 | `GET /metrics.json` | JSON |
 
 They cover the executor, HTTP, fetch, caches, images and process memory.
-The [operations guide](../engineering/operations.md) lists the metrics
+The [operations guide](../docs/deployment.md) lists the metrics
 worth alerting on.
 
 **Logs** go to stderr:
@@ -443,7 +443,7 @@ directories.
 | Occasional `503` under load | Admission control: isolates or the image queue are full. Add isolates or instances. Raise `--max-queued` only if latency allows. |
 | `502` after an isolate restart | The request's isolate was replaced: a CPU stall, the heap limit, or a crash. The log names the reason. NextRS does not retry, so do not auto-retry mutations. |
 | Connection resets through a load balancer | Its idle timeout towards NextRS is 30 s or more. Set it below 30 s. |
-| Memory keeps rising | Compare heap after GC (application state) with anonymous RSS (native). See the [operations runbook](../engineering/operations.md). |
+| Memory keeps rising | Compare heap after GC (application state) with anonymous RSS (native). See the [operations runbook](../docs/deployment.md). |
 
 ## 17. Compatibility
 
@@ -468,7 +468,7 @@ contract below):
 The full matrix, including partially supported, experimental and
 unsupported features, is in the repository:
 
-- `engineering/compatibility.md`;
+- `docs/compatibility.md`;
 - the release compatibility contract published with this release.
 
 NextRS does not claim compatibility with every Next.js application.

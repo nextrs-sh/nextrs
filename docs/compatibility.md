@@ -20,8 +20,8 @@ same build.
 - **No longer buildable:** 16.4.0–16.4.4. Next's own `next build` refuses
   them because of security advisories. For 16.4.3 and 16.4.4 these are two
   `'use cache'` cache-leak advisories, GHSA-mfr8-8qww-v76h and
-  GHSA-vc7v-qv4w-wrv8, fixed in 16.4.5. Up to Phase 3B the baseline was
-  16.4.3.
+  GHSA-vc7v-qv4w-wrv8, fixed in 16.4.5. The baseline was earlier
+  16.4.3, the version the full benchmark matrix of 2026-11-16 measured.
 - **Version policy at startup:**
   - a 16.4.x build runs;
   - a 16.x build older than 16.4.5 (one made before Next refused to build
@@ -64,7 +64,7 @@ use code paths none of them reach.
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
 
 The suites that compare these fixtures are described in
-[testing.md](testing.md).
+[testing.md](contributing/testing.md).
 
 ## Capability matrix
 

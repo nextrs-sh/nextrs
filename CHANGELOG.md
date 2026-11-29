@@ -1,0 +1,81 @@
+# Changelog
+
+Notable changes to NextRS, newest first. Every version so far is an
+experimental prerelease. Each release's full notes, with its validation,
+known limitations and checksums, are on
+[GitHub Releases](https://github.com/nextrs-sh/nextrs/releases) and in
+[`release/`](release/README.md).
+
+## Unreleased (0.1.0-rc.3)
+
+Merged on `main`, not yet published. Notes:
+[`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).
+
+### Added
+
+- **`nextrs doctor`:** read-only checks of whether a project and its
+  production build suit NextRS (environment, build, compatibility, Node.js
+  API use, the planned runtime options), with stable finding codes, JSON
+  output and exit codes ([doctor](docs/cli/doctor.md)).
+- **Memory controls for small containers,** all opt-in:
+  `--js-heap-limit auto` (a container-aware V8 heap budget),
+  `--memory-reclaim-idle` and `--memory-pressure-reclaim` (reclamation
+  after load and under pressure), `--malloc-arena-max`, and the
+  `--profile balanced` and `--profile low-memory` presets
+  ([memory](docs/configuration.md#memory)).
+- **Experimental resource controls,** off by default and in every
+  profile until they are validated in constrained containers:
+  memory-aware request admission (`--memory-admission` and its options), an
+  ArrayBuffer budget (`--js-external-memory-limit`), a native buffer budget
+  for static files and proxy bodies (`--native-buffer-budget`), file-backed
+  prerendered output with a bounded cache (`--prerender-cache`), and a
+  young-generation floor (`--js-young-semi-space`)
+  ([resource controls](docs/configuration.md#resource-controls-experimental-opt-in)).
+- Metrics for the serving stage, streamed gzip and cache transfers.
+
+### Changed
+
+- `If-Match` and `If-Unmodified-Since` are evaluated for `/_next/static`
+  and `public/` files; a failed precondition is a `412`.
+- An isolate reuses its decoded copy of an unchanged response-cache entry
+  instead of decoding the whole entry on every request (RSC payloads of
+  ISR and Partial Prerendering pages).
+- Less idle CPU (an event-driven isolate heartbeat instead of a 25 ms
+  timer), and fewer copies on the multipart, cache and prerender paths.
+- Nested requests (a Server Action's request to its own server) take a
+  bounded overdraft slot instead of queueing behind their parents.
+- `url` 2.5.8 → 2.5.9 (RUSTSEC-2026-0592).
+
+### Documentation
+
+- Public documentation moved from `engineering/` to [`docs/`](docs/README.md),
+  with new getting-started, deployment, troubleshooting and CLI pages, a
+  capability roadmap, and a [contributing guide](CONTRIBUTING.md). The old
+  pages remain as redirects.
+- [Benchmark methodology](benchmarks/methodology.md) and an index of the
+  [published results](benchmarks/README.md#published-results).
+
+## 0.1.0-rc.2 (2026-11-21)
+
+Notes: [`release/v0.1.0-rc.2-release-notes.md`](release/v0.1.0-rc.2-release-notes.md).
+
+- Builds with a Next.js **deployment ID** are served instead of refused.
+- **Gzip response compression,** as `next start` does, with a bounded
+  cache of the compressed copies of immutable responses
+  (`--compression-cache`, 32 MiB by default).
+- **HTTP byte ranges** for static and `public/` files.
+- **RSC requests to route handlers** behave as on `next start`.
+
+## 0.1.0-rc.1 (2026-11-20)
+
+The first release candidate: App Router and Pages Router rendering
+through Next.js's compiled handlers in embedded V8, Server Actions, ISR,
+`proxy.ts` and middleware on the Node.js runtime, `next/image` optimization
+in Rust, a shared data and response cache, outbound `fetch` behind an
+allowlist, and health, readiness and metrics endpoints. Published on
+GitHub Releases and on npm as `@nextrs/cli`.
+
+An earlier rc.1 build (binary SHA-256 `621da204…e34bfc`) read JavaScript
+from the build machine at run time and was withdrawn;
+[`release/WITHDRAWN.txt`](release/WITHDRAWN.txt) lists it, and the
+packaging scripts refuse it.
