@@ -20,8 +20,8 @@ env:
 jobs:
   # The public repository policy (docs/contributing/repository-policy.md):
   # no internal reports, profiling dumps, generated keys, environment files,
-  # credentials or files over 5 MiB. A pull request is checked for what it
-  # adds or changes; a push to main checks every tracked file.
+  # credentials or files over 5 MiB. A pull request is checked for what each
+  # of its commits adds or changes; a push to main checks every tracked file.
   governance:
     name: repository governance
     runs-on: ubuntu-24.04
@@ -30,9 +30,12 @@ jobs:
         with:
           fetch-depth: 0
       - name: Internal artifacts, credentials, large files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
-            python3 scripts/governance-check.py --base "origin/${{ github.base_ref }}"
+          if [ "$EVENT" = pull_request ]; then
+            python3 scripts/governance-check.py --base "origin/$BASE_REF"
           else
             python3 scripts/governance-check.py --all
           fi

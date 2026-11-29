@@ -19,6 +19,7 @@ secret that was ever pushed must be revoked, not just deleted.
 
   python3 scripts/governance-check.py                 # changes since origin/main
   python3 scripts/governance-check.py --base REF      # changes since REF's merge base
+                                                      # (every commit's content, not only the result)
   python3 scripts/governance-check.py --all           # every tracked file
   python3 scripts/governance-check.py --dir PATH --secrets-only
                                                       # any directory, no git (archives)
@@ -37,16 +38,13 @@ import sys
 # matched against the repository-relative path with fnmatch (`*` also
 # matches `/`).
 PROHIBITED_PATHS = [
-    ("engineering/performance/*", "internal performance investigation reports belong in nextrs-labs"),
-    ("docs/research/*", "local research notes belong in nextrs-labs"),
-    ("docs/evidence/*", "local evidence and raw captures belong in nextrs-labs"),
-    ("docs/internal/*", "internal documents belong in nextrs-labs"),
-    ("internal/*", "internal documents belong in nextrs-labs"),
-    ("RG-[0-9]*/*", "milestone working reports belong in nextrs-labs"),
+    ("engineering/performance/*", "internal performance investigation reports belong in the private engineering repository"),
+    ("docs/research/*", "local research notes belong in the private engineering repository"),
+    ("docs/evidence/*", "local evidence and raw captures belong in the private engineering repository"),
+    ("docs/internal/*", "internal documents belong in the private engineering repository"),
+    ("internal/*", "internal documents belong in the private engineering repository"),
+    ("RG-[0-9]*/*", "milestone working reports belong in the private engineering repository"),
     ("release/PUBLISHING.md", "the maintainer publishing runbook is internal"),
-    ("*PHASE-[0-9]*-*.md", "milestone reports belong in nextrs-labs"),
-    ("*/RE-[0-9]*-*.md", "milestone reports belong in nextrs-labs"),
-    ("RE-[0-9]*-*.md", "milestone reports belong in nextrs-labs"),
     ("*.heapsnapshot", "V8 heap snapshot"),
     ("*.heapprofile", "heap profile"),
     ("*.heaptimeline", "heap timeline"),
@@ -128,9 +126,23 @@ def allowed(path, allow):
     return any(fnmatch.fnmatchcase(path, p) for p in list(allow) + ALLOWED_PATHS)
 
 
+# Milestone report names are matched on the file name, case-insensitively:
+# best effort, not a guarantee.
+REPORT_NAMES = [
+    ("phase-[0-9]*.md", "milestone reports belong in the private engineering repository"),
+    ("pr-phase-*.md", "pull request drafts belong in the private engineering repository"),
+    ("re-[0-9]*-*.md", "milestone reports belong in the private engineering repository"),
+    ("rg-[0-9]*.md", "milestone reports belong in the private engineering repository"),
+]
+
+
 def check_path(path):
     for pattern, why in PROHIBITED_PATHS:
         if fnmatch.fnmatchcase(path, pattern):
+            return why
+    name = os.path.basename(path).lower()
+    for pattern, why in REPORT_NAMES:
+        if fnmatch.fnmatchcase(name, pattern):
             return why
     return None
 
@@ -141,6 +153,11 @@ def check_secrets(full):
             data = f.read(TEXT_SCAN_LIMIT)
     except OSError:
         return []
+    return check_secret_bytes(data)
+
+
+def check_secret_bytes(data):
+    data = data[:TEXT_SCAN_LIMIT]
     if b"\0" in data[:8192]:
         return []
     found = []
@@ -150,6 +167,30 @@ def check_secrets(full):
             line = data.count(b"\n", 0, m.start()) + 1
             found.append(f"{name} (line {line})")
     return found
+
+
+def history_blobs(root, mb):
+    """Every blob a non-merge commit in mb..HEAD added or modified, with its
+    path and commit: a file added in one commit and removed in a later one
+    is gone from the final diff but stays in history after the merge."""
+    out = git("log", "--no-merges", "--no-renames", "--format=%x00%h", "--raw", "--no-abbrev",
+              "-z", "--diff-filter=AM", f"{mb}..HEAD", cwd=root).decode("utf-8", "surrogateescape")
+    blobs, commit = [], None
+    fields = out.split("\0")
+    i = 0
+    while i < len(fields):
+        f = fields[i]
+        if f.startswith("\n"):
+            f = f[1:]
+        if f and not f.startswith(":") and 7 <= len(f) <= 64 and all(c in "0123456789abcdef" for c in f):
+            commit = f[:9]
+        elif f.startswith(":"):
+            meta = f.split()
+            if len(meta) >= 5 and i + 1 < len(fields):
+                blobs.append((fields[i + 1], meta[3], commit))
+                i += 1
+        i += 1
+    return blobs
 
 
 def main():
@@ -184,6 +225,28 @@ def main():
         files = sorted({f for f in files if f})
 
     findings = []
+    if not a.dir and not a.all:
+        # Intermediate content of the change's commits, not only its result.
+        head = {}
+        for line in git("ls-tree", "-r", "-z", "HEAD", cwd=root).decode("utf-8", "surrogateescape").split("\0"):
+            if line:
+                meta, path = line.split("\t", 1)
+                head[path] = meta.split()[2]
+        seen = set()
+        for path, blob, commit in history_blobs(root, mb):
+            if head.get(path) == blob or (path, blob) in seen or allowed(path, allow):
+                continue
+            seen.add((path, blob))
+            where = f"{path} (in commit {commit})"
+            if not a.secrets_only:
+                why = check_path(path)
+                if why:
+                    findings.append((where, f"prohibited path: {why}"))
+                size = int(git("cat-file", "-s", blob, cwd=root).decode().strip())
+                if size > a.max_mib * 1024 * 1024:
+                    findings.append((where, f"large file: {size / 1048576:.1f} MiB > {a.max_mib:g} MiB"))
+            for s_ in check_secret_bytes(git("cat-file", "blob", blob, cwd=root)):
+                findings.append((where, f"possible credential: {s_}"))
     for path in files:
         full = os.path.join(root, path)
         if not os.path.isfile(full) or os.path.islink(full):
