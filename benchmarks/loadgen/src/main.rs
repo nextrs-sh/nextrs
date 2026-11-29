@@ -93,6 +93,20 @@ struct ReqSpec {
     expect_body: Vec<String>,
     #[serde(default)]
     forbid_body: Vec<String>,
+    /// The body must start with these bytes (hex), e.g. a format's magic
+    /// number ("52494646" for RIFF): a substring check alone would accept
+    /// an error page that mentions the format (RE-5.1D).
+    #[serde(default)]
+    expect_prefix_hex: Option<String>,
+    /// The body must carry these bytes (hex) at `.0` (e.g. "WEBP" at 8).
+    #[serde(default)]
+    expect_bytes_at: Option<(usize, String)>,
+    /// The response's Content-Type must start with this.
+    #[serde(default)]
+    expect_content_type: Option<String>,
+    /// At least this many body bytes.
+    #[serde(default)]
+    expect_min_len: Option<usize>,
     #[serde(default)]
     templated: bool,
     /// Optional label: latency is also reported per kind (mixed workloads).
@@ -305,7 +319,7 @@ async fn connect(target: &str) -> std::io::Result<Sender> {
 }
 
 enum Sent {
-    Ok { ttfb: Duration, status: u16, body: Vec<u8> },
+    Ok { ttfb: Duration, status: u16, content_type: Option<String>, body: Vec<u8> },
     Io,
     Timeout,
 }
@@ -316,6 +330,11 @@ async fn send(sender: &mut Sender, req: Request<Full<Bytes>>, timeout: Duration)
         sender.ready().await.ok()?;
         let res = sender.send_request(req).await.ok()?;
         let status = res.status().as_u16();
+        let content_type = res
+            .headers()
+            .get(hyper::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let mut body = res.into_body();
         let mut buf = Vec::new();
         let mut first: Option<Duration> = None;
@@ -328,7 +347,7 @@ async fn send(sender: &mut Sender, req: Request<Full<Bytes>>, timeout: Duration)
                 buf.extend_from_slice(d);
             }
         }
-        Some(Sent::Ok { ttfb: first.unwrap_or_else(|| start.elapsed()), status, body: buf })
+        Some(Sent::Ok { ttfb: first.unwrap_or_else(|| start.elapsed()), status, content_type, body: buf })
     };
     match tokio::time::timeout(timeout, fut).await {
         Ok(Some(s)) => (s, start),
@@ -337,9 +356,34 @@ async fn send(sender: &mut Sender, req: Request<Full<Bytes>>, timeout: Duration)
     }
 }
 
-fn check(p: &Prepared, seq: u64, run: &str, status: u16, body: &[u8]) -> Result<(), (bool, String)> {
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).filter_map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+fn check(p: &Prepared, seq: u64, run: &str, status: u16, content_type: Option<&str>, body: &[u8]) -> Result<(), (bool, String)> {
     if status != p.spec.expect_status {
         return Err((true, format!("{} {}: status {status}, expected {}", p.spec.method, p.spec.path, p.spec.expect_status)));
+    }
+    if let Some(want) = &p.spec.expect_content_type
+        && !content_type.is_some_and(|c| c.starts_with(want.as_str()))
+    {
+        return Err((false, format!("{} {}: content-type {content_type:?}, expected {want}", p.spec.method, p.spec.path)));
+    }
+    if let Some(min) = p.spec.expect_min_len
+        && body.len() < min
+    {
+        return Err((false, format!("{} {}: {} body bytes, expected at least {min}", p.spec.method, p.spec.path, body.len())));
+    }
+    if let Some(prefix) = &p.spec.expect_prefix_hex
+        && !body.starts_with(&hex(prefix))
+    {
+        return Err((false, format!("{} {}: body does not start with {prefix}", p.spec.method, p.spec.path)));
+    }
+    if let Some((at, bytes)) = &p.spec.expect_bytes_at {
+        let want = hex(bytes);
+        if body.get(*at..*at + want.len()) != Some(&want[..]) {
+            return Err((false, format!("{} {}: body lacks {bytes} at {at}", p.spec.method, p.spec.path)));
+        }
     }
     // A templated request's required substrings are templated too, so a
     // response must carry this request's own identity (a response meant
@@ -422,7 +466,7 @@ async fn worker(shared: Arc<Shared>, out: Arc<Mutex<Recorder>>) {
             rec.passed_any.resize(shared.reqs.len(), 0);
         }
         let passed = match &sent {
-            Sent::Ok { status, body, .. } => check(p, seq, &shared.run_id, *status, body),
+            Sent::Ok { status, content_type, body, .. } => check(p, seq, &shared.run_id, *status, content_type.as_deref(), body),
             _ => Err((false, String::new())),
         };
         if passed.is_ok() {

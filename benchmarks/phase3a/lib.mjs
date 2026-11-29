@@ -272,6 +272,18 @@ export function environment({ node, nextrs, root, loadgenBin, serverCpus, loadCp
     server_cpus: serverCpus,
     load_cpus: loadCpus,
     memory_limit: "none (no cgroup limit applied); RSS is reported per process tree",
+    // RE-5.1D: what each measurement source can and cannot see here.
+    perf: {
+      version: sh("perf", ["--version"]),
+      perf_event_paranoid: sh("cat", ["/proc/sys/kernel/perf_event_paranoid"]),
+      counting: "perf stat -e instructions:u,cycles:u -p <server tree at start>: user space only (kernel counting is refused at paranoid >= 2); threads the server starts later are counted (inherited)",
+      sampling: "perf record -e cycles:u --user-callchains works at paranoid 2 (benchmarks/phase3a/profile.mjs); kernel samples and kernel call chains are refused",
+    },
+    cpu_source: "cpu_ms_per_req: utime + stime of the server's process tree from /proc (user and kernel time)",
+    field_notes: {
+      rustc: "the rustc on PATH when the harness ran, not necessarily the toolchain that built the binaries",
+      nextrs_commit: "the harness checkout's HEAD when it ran; a binary's own commit is identified by its sha256 (record it with the build)",
+    },
   };
 }
 

@@ -24,6 +24,28 @@ const SESSION_SECRET = "phase3a-benchmark-session-secret-0123456789";
 
 const html = { accept: "text/html" };
 
+/**
+ * A WebP answer (RE-5.1D): status 200 (the default), Content-Type
+ * image/webp, the RIFF....WEBP magic at the start, more than a header. A
+ * substring check alone accepted any body naming the format.
+ */
+const WEBP = { expect_content_type: "image/webp", expect_prefix_hex: "52494646", expect_bytes_at: [8, "57454250"], expect_min_len: 1024 };
+
+/**
+ * Remote image workloads need the build's remotePatterns to name the
+ * upstream they run against: the port is compiled in (fixtures/*\/next.config
+ * NEXTRS_IMAGE_UPSTREAM_PORT). A build for another port (the compat suite
+ * builds next-image for 5575) answers every remote request 400; RE-5's
+ * image-transform runs were invalid for that reason.
+ */
+function checkImageBuild(ctx, fixture) {
+  const manifest = JSON.parse(readFileSync(join(ctx.root, fixture, ".next/images-manifest.json"), "utf8"));
+  const ports = (manifest.images?.remotePatterns ?? []).filter((p) => p.protocol === "http").map((p) => String(p.port));
+  if (!ports.includes(String(IMAGE_PORT))) {
+    throw new Error(`${fixture} was built for image upstream port(s) ${ports.join(", ") || "none"}, not ${IMAGE_PORT}: rebuild it with NEXTRS_IMAGE_UPSTREAM_PORT=${IMAGE_PORT} (benchmarks/phase3a/build-fixtures.sh)`);
+  }
+}
+
 function actionId(ctx, fixture, exportedName, filename) {
   const m = JSON.parse(readFileSync(join(ctx.root, fixture, ".next/server/server-reference-manifest.json"), "utf8"));
   const found = Object.entries(m.node).find(([, v]) => v.exportedName === exportedName && v.filename === filename);
@@ -329,6 +351,7 @@ export const groups = [
     services: async (ctx) => {
       // next start keeps its image cache on disk: start from empty, as NextRS (memory cache) does.
       rmSync(join(ctx.root, "fixtures/next-image/.next/cache/images"), { recursive: true, force: true });
+      checkImageBuild(ctx, "fixtures/next-image");
       return ledgerAndImages(ctx, "fixtures/next-image");
     },
     env: upstreamEnv,
@@ -337,20 +360,40 @@ export const groups = [
       {
         id: "image-hit",
         label: "Image optimizer, cache hit (640 px WebP)",
-        spec: { requests: [{ path: "/_next/image?url=%2Fphotos%2Fphoto.jpg&w=640&q=75", headers: [["accept", "image/webp"]], expect_body: ["RIFF", "WEBP"] }] },
+        spec: { requests: [{ path: "/_next/image?url=%2Fphotos%2Fphoto.jpg&w=640&q=75", headers: [["accept", "image/webp"]], ...WEBP }] },
       },
       {
         id: "image-transform",
         label: "Image optimizer, transformation on every request (remote JPEG to 640 px WebP)",
         connections: 8,
-        spec: { requests: [{ path: `/_next/image?url=${encodeURIComponent(`http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg?bench=`)}{run}-{seq}&w=640&q=75`, templated: true, headers: [["accept", "image/webp"]], expect_body: ["RIFF", "WEBP"] }] },
+        spec: { requests: [{ path: `/_next/image?url=${encodeURIComponent(`http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg?bench=`)}{run}-{seq}&w=640&q=75`, templated: true, headers: [["accept", "image/webp"]], ...WEBP }] },
+      },
+      {
+        id: "image-transform-concurrent",
+        label: "Image optimizer, 32 concurrent transformations, each a new remote JPEG (640 px WebP)",
+        connections: 32,
+        spec: { requests: [{ path: `/_next/image?url=${encodeURIComponent(`http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg?concurrent=`)}{run}-{seq}&w=640&q=75`, templated: true, headers: [["accept", "image/webp"]], ...WEBP }] },
+      },
+      {
+        id: "image-large-source",
+        label: "Image optimizer, large source on every request (remote 24 MP, 4.7 MB JPEG to 1080 px WebP)",
+        connections: 4,
+        spec: { requests: [{ path: `/_next/image?url=${encodeURIComponent(`http://127.0.0.1:${IMAGE_PORT}/img/large.jpg?bench=`)}{run}-{seq}&w=1080&q=75`, templated: true, headers: [["accept", "image/webp"]], ...WEBP }] },
+      },
+      {
+        id: "image-large-cached",
+        label: "Image optimizer, cache hit of a large source's result (local 24 MP JPEG at 1080 px WebP)",
+        spec: { requests: [{ path: "/_next/image?url=%2Fphotos%2Flarge.jpg&w=1080&q=75", headers: [["accept", "image/webp"]], ...WEBP }] },
       },
     ],
   },
   {
     id: "mixed",
     fixture: "fixtures/next-soak-mixed",
-    services: (ctx) => ledgerAndImages(ctx, "fixtures/next-soak-mixed"),
+    services: (ctx) => {
+      checkImageBuild(ctx, "fixtures/next-soak-mixed");
+      return ledgerAndImages(ctx, "fixtures/next-soak-mixed");
+    },
     env: upstreamEnv,
     nextrsArgs: upstreamArgs,
     workloads: [
@@ -377,8 +420,8 @@ function mixedSpec(ctx) {
   const origin = `http://127.0.0.1:${ctx.port}`;
   const img = (url, w) => `/_next/image?url=${encodeURIComponent(url)}&w=${w}&q=75`;
   const kinds = [
-    ...["photo.jpg", "odd.jpg", "p3.jpg", "rotated.jpg"].flatMap((s) => [256, 640, 1080].map((w) => ({ name: "img-hit", w: 22 / 12, r: { path: img(`/photos/${s}`, w), headers: [["accept", "image/webp,*/*"]], expect_body: ["WEBP"] } }))),
-    { name: "img-remote-miss", w: 6, r: { path: img(`http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg?n={seq}`, 256).replace("%7Bseq%7D", "{seq}"), templated: true, headers: [["accept", "image/webp"]], expect_body: ["WEBP"] } },
+    ...["photo.jpg", "odd.jpg", "p3.jpg", "rotated.jpg"].flatMap((s) => [256, 640, 1080].map((w) => ({ name: "img-hit", w: 22 / 12, r: { path: img(`/photos/${s}`, w), headers: [["accept", "image/webp,*/*"]], ...WEBP } }))),
+    { name: "img-remote-miss", w: 6, r: { path: img(`http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg?n={seq}`, 256).replace("%7Bseq%7D", "{seq}"), templated: true, headers: [["accept", "image/webp"]], ...WEBP } },
     { name: "app-ssr", w: 8, r: { path: "/soak/ssr", templated: true, headers: [["x-soak-token", "t{run}-{seq}"], ["accept", "text/html"]], expect_body: ["t{run}-{seq}", "</html>"] } },
     { name: "app-action", w: 4, r: { method: "POST", path: "/soak/action", templated: true, headers: [["next-action", echoId], ["accept", "text/x-component"], ["content-type", "text/plain;charset=UTF-8"], ["origin", origin]], body: '["a{run}-{seq}"]', expect_body: ["echo:a{run}-{seq}"] } },
     { name: "app-isr", w: 3, r: { path: "/soak/isr", headers: [["accept", "text/html"]], expect_body: ["</html>"] } },

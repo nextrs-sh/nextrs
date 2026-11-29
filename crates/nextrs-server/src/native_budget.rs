@@ -29,6 +29,14 @@
 //! connection), so that a consumer holding every chunk it was given can
 //! never stall the budget for good. Other native buffers keep their own
 //! limits (RE-4-NATIVE-BUFFER-BUDGETS).
+//!
+//! With `--prerender-cache`, file-backed prerendered bodies are in the
+//! budget too (RE-5B, RE-5.1A): read whole and reserved up to the
+//! whole-read limit, streamed in reserved chunks above it (their ETag
+//! hashed a chunk at a time), and the cache's kept bodies are
+//! [`Reclaim`]able: a reservation that finds no room makes the cache drop
+//! bodies before it waits. Resident prerendered bodies (the default mode)
+//! are read once at startup and are fixed memory, not in the budget.
 
 use std::future::Future;
 use std::io::Read;
@@ -61,6 +69,20 @@ const STREAM_WAIT: Duration = Duration::from_secs(30);
 /// cache can hold keeps its cached gzip copy when the budget allows it.
 const WHOLE_READ_MAX: u64 = 4 * 1024 * 1024;
 
+const KINDS: usize = 5;
+
+/// Memory that holds reservations but can give them up on demand: the
+/// prerender cache's kept bodies (RE-5.1A). When a reservation finds no
+/// room, the budget asks it to drop at least that many bytes before it
+/// waits, so a cache that holds the room can never keep a response from
+/// making progress. Bytes a response is still sending stay reserved until
+/// it has sent them.
+pub(crate) trait Reclaim: Send + Sync {
+    /// Drops held bytes, least recently used first, until at least `bytes`
+    /// were dropped or none are left; returns how many were dropped.
+    fn shed(&self, bytes: u64) -> u64;
+}
+
 /// Which kind of buffer asked, for metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BufferKind {
@@ -69,17 +91,21 @@ pub(crate) enum BufferKind {
     /// One chunk of a streamed static file (or range).
     StaticStream,
     ProxyBody,
-    /// A prerendered body read for its response and not kept by the
-    /// prerender cache (`--prerender-cache`, RE-5B).
+    /// A prerendered body read whole (`--prerender-cache`, RE-5B), kept by
+    /// the prerender cache or not.
     Prerender,
+    /// One chunk of a prerendered body above the whole-read limit, streamed
+    /// from its file (RE-5.1A).
+    PrerenderStream,
 }
 
 impl BufferKind {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; KINDS] = [
         Self::StaticFile,
         Self::StaticStream,
         Self::ProxyBody,
         Self::Prerender,
+        Self::PrerenderStream,
     ];
 
     fn index(self) -> usize {
@@ -88,6 +114,7 @@ impl BufferKind {
             Self::StaticStream => 1,
             Self::ProxyBody => 2,
             Self::Prerender => 3,
+            Self::PrerenderStream => 4,
         }
     }
 
@@ -97,6 +124,7 @@ impl BufferKind {
             Self::StaticStream => "static_stream",
             Self::ProxyBody => "proxy_body",
             Self::Prerender => "prerender",
+            Self::PrerenderStream => "prerender_stream",
         }
     }
 }
@@ -106,10 +134,18 @@ pub struct NativeBufferBudget {
     units: u64,
     wait: Duration,
     peak_units: AtomicU64,
-    reserved_total: [AtomicU64; 4],
-    waits: [AtomicU64; 4],
-    refused: [AtomicU64; 4],
+    reserved_total: [AtomicU64; KINDS],
+    waits: [AtomicU64; KINDS],
+    refused: [AtomicU64; KINDS],
+    /// Bytes the reclaimer gave up for reservations that found no room.
+    reclaimed: AtomicU64,
+    reclaimer: std::sync::RwLock<Option<std::sync::Weak<dyn Reclaim>>>,
 }
+
+/// How often a waiting reservation asks the reclaimer again: bodies a
+/// response was sending when the wait began become reclaimable once it has
+/// sent them.
+const RECLAIM_POLL: Duration = Duration::from_millis(25);
 
 impl std::fmt::Debug for NativeBufferBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -167,7 +203,69 @@ impl NativeBufferBudget {
             reserved_total: Default::default(),
             waits: Default::default(),
             refused: Default::default(),
+            reclaimed: AtomicU64::new(0),
+            reclaimer: std::sync::RwLock::new(None),
         })
+    }
+
+    /// Lets the budget take room back from `reclaimer` (replacing an
+    /// earlier one: the budget may outlive the app it was first used by).
+    pub(crate) fn set_reclaimer(&self, reclaimer: std::sync::Weak<dyn Reclaim>) {
+        *self.reclaimer.write().unwrap_or_else(|e| e.into_inner()) = Some(reclaimer);
+    }
+
+    fn reclaimer(&self) -> Option<Arc<dyn Reclaim>> {
+        self.reclaimer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Waits up to `wait` for `units`, keeping its place in the queue; with
+    /// a reclaimer, asks it again every `RECLAIM_POLL` meanwhile.
+    async fn acquire_waiting(&self, units: u32, wait: Duration) -> Option<OwnedSemaphorePermit> {
+        let acquire = self.permits.clone().acquire_many_owned(units);
+        tokio::pin!(acquire);
+        if self.reclaimer().is_none() {
+            return tokio::time::timeout(wait, acquire).await.ok()?.ok();
+        }
+        let deadline = tokio::time::sleep(wait);
+        tokio::pin!(deadline);
+        let mut poll = tokio::time::interval(RECLAIM_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll.tick().await;
+        loop {
+            tokio::select! {
+                permit = &mut acquire => return permit.ok(),
+                () = &mut deadline => return None,
+                _ = poll.tick() => {
+                    self.reclaim(u64::from(units));
+                }
+            }
+        }
+    }
+
+    /// Asks the reclaimer for `units` of room; whether it gave any.
+    fn reclaim(&self, units: u64) -> bool {
+        let Some(reclaimer) = self.reclaimer() else {
+            return false;
+        };
+        let shed = reclaimer.shed(units * UNIT);
+        self.reclaimed.fetch_add(shed, Ordering::Relaxed);
+        shed > 0
+    }
+
+    /// `try_acquire_many_owned`, asking the reclaimer for room once if
+    /// there is none.
+    fn try_acquire(&self, units: u32) -> Option<OwnedSemaphorePermit> {
+        match self.permits.clone().try_acquire_many_owned(units) {
+            Ok(permit) => Some(permit),
+            Err(_) if self.reclaim(u64::from(units)) => {
+                self.permits.clone().try_acquire_many_owned(units).ok()
+            }
+            Err(_) => None,
+        }
     }
 
     /// Units for `bytes`, at most the whole budget. Callers never ask for
@@ -203,7 +301,7 @@ impl NativeBufferBudget {
     /// Reserves `bytes` if they are free now (for blocking callers).
     pub(crate) fn try_reserve(&self, kind: BufferKind, bytes: u64) -> Option<BufferPermit> {
         let units = self.units_for(bytes);
-        let permit = self.permits.clone().try_acquire_many_owned(units).ok()?;
+        let permit = self.try_acquire(units)?;
         Some(self.granted(permit, kind, bytes))
     }
 
@@ -215,9 +313,8 @@ impl NativeBufferBudget {
         }
         self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
         let units = self.units_for(bytes);
-        match tokio::time::timeout(self.wait, self.permits.clone().acquire_many_owned(units)).await
-        {
-            Ok(Ok(permit)) => Some(self.granted(permit, kind, bytes)),
+        match self.acquire_waiting(units, self.wait).await {
+            Some(permit) => Some(self.granted(permit, kind, bytes)),
             _ => {
                 self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                 None
@@ -228,15 +325,19 @@ impl NativeBufferBudget {
     /// Reserves `bytes` for a streamed file's next chunk, waiting up to
     /// `wait` (the response has started; the bytes ahead of it are released
     /// as their sockets drain or their connections close).
-    async fn reserve_chunk(self: Arc<Self>, bytes: u64, wait: Duration) -> Option<BufferPermit> {
-        let kind = BufferKind::StaticStream;
+    async fn reserve_chunk(
+        self: Arc<Self>,
+        kind: BufferKind,
+        bytes: u64,
+        wait: Duration,
+    ) -> Option<BufferPermit> {
         if let Some(permit) = self.try_reserve(kind, bytes) {
             return Some(permit);
         }
         self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
         let units = self.units_for(bytes);
-        match tokio::time::timeout(wait, self.permits.clone().acquire_many_owned(units)).await {
-            Ok(Ok(permit)) => Some(self.granted(permit, kind, bytes)),
+        match self.acquire_waiting(units, wait).await {
+            Some(permit) => Some(self.granted(permit, kind, bytes)),
             _ => {
                 self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                 None
@@ -267,17 +368,12 @@ impl NativeBufferBudget {
             return true;
         }
         let extra = (wanted - held) as u32;
-        let acquired = match self.permits.clone().try_acquire_many_owned(extra) {
-            Ok(acquired) => acquired,
-            Err(_) => {
+        let acquired = match self.try_acquire(extra) {
+            Some(acquired) => acquired,
+            None => {
                 self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
-                match tokio::time::timeout(
-                    self.wait,
-                    self.permits.clone().acquire_many_owned(extra),
-                )
-                .await
-                {
-                    Ok(Ok(acquired)) => acquired,
+                match self.acquire_waiting(extra, self.wait).await {
+                    Some(acquired) => acquired,
                     _ => {
                         self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                         return false;
@@ -329,6 +425,13 @@ impl NativeBufferBudget {
             self.total_bytes(),
             self.reserved_bytes(),
             get(&self.peak_units) * UNIT,
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_native_buffer_reclaimed_bytes_total Bytes the prerender cache gave up for reservations that found no room.\n\
+             # TYPE nextrs_native_buffer_reclaimed_bytes_total counter\n\
+             nextrs_native_buffer_reclaimed_bytes_total {}",
+            get(&self.reclaimed),
         );
         for (name, help, values) in [
             (
@@ -390,6 +493,8 @@ type ChunkRead = Pin<Box<dyn Future<Output = std::io::Result<(std::fs::File, Byt
 /// blocking pool and then frees its chunk and reservation.
 pub(crate) struct FileStream {
     budget: Arc<NativeBufferBudget>,
+    /// The kind each chunk is reserved as.
+    kind: BufferKind,
     file: Option<std::fs::File>,
     remaining: u64,
     /// The first chunk's reservation, made before the response started.
@@ -406,8 +511,20 @@ impl FileStream {
         length: u64,
         first: Option<BufferPermit>,
     ) -> Body {
+        Self::of_kind(budget, BufferKind::StaticStream, file, length, first)
+    }
+
+    /// As [`Self::body`], each chunk reserved as `kind`.
+    pub fn of_kind(
+        budget: Arc<NativeBufferBudget>,
+        kind: BufferKind,
+        file: std::fs::File,
+        length: u64,
+        first: Option<BufferPermit>,
+    ) -> Body {
         Body::new(Self {
             budget,
+            kind,
             file: Some(file),
             remaining: length,
             first,
@@ -425,6 +542,7 @@ impl FileStream {
     ) -> Body {
         Body::new(Self {
             budget,
+            kind: BufferKind::StaticStream,
             file: Some(file),
             remaining: length,
             first: None,
@@ -485,15 +603,19 @@ impl HttpBody for FileStream {
         let budget = this.budget.clone();
         let first = this.first.take().filter(|p| p.covers(wanted));
         let wait = this.wait;
+        let kind = this.kind;
         this.reading = Some(Box::pin(async move {
             let permit = match first {
                 Some(permit) => permit,
-                None => budget.reserve_chunk(wanted, wait).await.ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "no room in the native buffer budget for the next chunk",
-                    )
-                })?,
+                None => budget
+                    .reserve_chunk(kind, wanted, wait)
+                    .await
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "no room in the native buffer budget for the next chunk",
+                        )
+                    })?,
             };
             tokio::task::spawn_blocking(move || read_chunk(file, wanted, permit))
                 .await

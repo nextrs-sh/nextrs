@@ -59,10 +59,12 @@ const BUSY_HINT: Duration = Duration::from_millis(200);
 /// Failures within this window count towards the restart backoff.
 const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// Slots above `max_active_per_isolate` that nested requests may hold at
-/// once, over all isolates: the bound on internal requests in flight. (A
-/// nested render whose fetch was abandoned keeps its slot until it ends,
-/// at most `request_timeout`, after its permit is released.) Each isolate
-/// also takes at most `max_active_per_isolate` of them.
+/// once, over all isolates: the bound on internal requests in flight. Each
+/// nested slot holds its request's internal-request permit (RE-5.1B), so a
+/// render whose fetch was abandoned still counts until it ends: overdraft
+/// slots in use never exceed permits in use, and a nested request beyond
+/// the bound fails at once at the permit instead of queueing for a slot.
+/// Each isolate also takes at most `max_active_per_isolate` of them.
 pub(crate) const NESTED_OVERDRAFT: usize = crate::internal::MAX_INTERNAL_REQUESTS;
 
 /// Why an isolate was taken out of service.
@@ -605,6 +607,10 @@ pub(crate) struct Slot {
     commitment: Option<CommitmentId>,
     /// Taken from the nested-request allowance ([`NESTED_OVERDRAFT`]).
     overdraft: bool,
+    /// For a nested request, its internal-request permit, held as long as
+    /// the slot (RE-5.1B, review F2). Fields drop after `drop`, so the
+    /// slot (and any overdraft) is released before the permit is.
+    internal: Option<crate::admission::InternalPermit>,
 }
 
 impl Slot {
@@ -706,6 +712,7 @@ impl PoolInner {
             worker: worker.clone(),
             commitment,
             overdraft,
+            internal: None,
         }
     }
 
@@ -949,7 +956,16 @@ impl PoolInner {
         self.dispatch_waiters(&mut state);
     }
 
+    /// A slot for `ticket`. Called in the requesting task: a nested
+    /// request's slot takes its internal-request permit along, so the
+    /// permit lives as long as the render does, not only its fetch.
     async fn acquire(&self, ticket: Ticket) -> Result<Slot, RenderError> {
+        let mut slot = self.acquire_slot(ticket).await?;
+        slot.internal = crate::admission::internal_permit();
+        Ok(slot)
+    }
+
+    async fn acquire_slot(&self, ticket: Ticket) -> Result<Slot, RenderError> {
         let (id, receiver) = {
             let mut state = self.lock();
             if self.is_shutting_down() {
@@ -1137,7 +1153,12 @@ impl PoolInner {
         snapshot.max_active_per_isolate = limits.max_active_per_isolate;
         snapshot.max_queued = limits.max_queued;
         let state = self.lock();
+        // Read under the pool lock: a slot is claimed (under it) after its
+        // permit is taken and released (under it) before its permit goes,
+        // so the pair is consistent (overdraft ≤ permits; review L5).
+        snapshot.internal_requests_in_flight = self.internal.in_flight();
         snapshot.queued = state.waiters.len();
+        snapshot.nested_overdraft_in_use = state.overdraft;
         snapshot.admission = state.gate.as_ref().map(|gate| {
             AdmissionSnapshot::new(&self.counters, gate, state.queued_bytes, Instant::now())
         });

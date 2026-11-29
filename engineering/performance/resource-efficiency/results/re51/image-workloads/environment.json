@@ -1,0 +1,90 @@
+{
+  "date": "2026-11-29T09:24:50.305Z",
+  "host_kind": "single-host (load generator and server on the same machine, pinned to disjoint CPUs)",
+  "cpu_model": "Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz",
+  "logical_cpus": 6,
+  "cpu_governors": [
+    "performance"
+  ],
+  "cpu_max_mhz": 4100,
+  "turbo_disabled": "0",
+  "mem_total_mib": 15919,
+  "mem_available_mib_at_start": 11398,
+  "swap_total_mib": 8192,
+  "swap_used_mib_at_start": 3,
+  "loadavg_at_start": [
+    4.27,
+    4.24,
+    3.96
+  ],
+  "os": "Freedesktop SDK 26.08 (Flatpak runtime)",
+  "kernel": "7.3.6-300.fc45.x86_64",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+  "node": "v24.18.0",
+  "nextrs_binary": "target/release/nextrs",
+  "nextrs_binary_sha256": "86cddeeab30e32ff04720394a8211aac27109d6dbf9d0e6d6e3457a7452db88c",
+  "nextrs_commit": "dce7f12db1ba8722000a1dd141fa54f10c6050b2",
+  "nextrs_dirty": false,
+  "loadgen": "benchmarks/loadgen/target/release/nextrs-loadgen",
+  "loadgen_sha256": "b3ddf94a8e2b6f98775e023141f82e45a9731e5b56296be62ffc133df62bafd5",
+  "server_cpus": "0-3",
+  "load_cpus": "4-5",
+  "memory_limit": "none (no cgroup limit applied); RSS is reported per process tree",
+  "perf": {
+    "version": "perf version 7.3.0",
+    "perf_event_paranoid": "2",
+    "counting": "perf stat -e instructions:u,cycles:u -p <server tree at start>: user space only (kernel counting is refused at paranoid >= 2); threads the server starts later are counted (inherited)",
+    "sampling": "perf record -e cycles:u --user-callchains works at paranoid 2 (benchmarks/phase3a/profile.mjs); kernel samples and kernel call chains are refused"
+  },
+  "cpu_source": "cpu_ms_per_req: utime + stime of the server's process tree from /proc (user and kernel time)",
+  "field_notes": {
+    "rustc": "the rustc on PATH when the harness ran, not necessarily the toolchain that built the binaries",
+    "nextrs_commit": "the harness checkout's HEAD when it ran; a binary's own commit is identified by its sha256 (record it with the build)"
+  },
+  "builds": [
+    {
+      "label": "nextrs",
+      "bin": "target/release/nextrs",
+      "extra": [],
+      "env": {},
+      "isolates": [
+        1,
+        2,
+        4
+      ],
+      "sha256": "86cddeeab30e32ff04720394a8211aac27109d6dbf9d0e6d6e3457a7452db88c"
+    }
+  ],
+  "parameters": {
+    "rounds": 1,
+    "duration": 5,
+    "warmup": 2,
+    "openFraction": 0,
+    "configs": [
+      "nextrs-i1",
+      "nextrs-i2",
+      "nextrs-i4"
+    ],
+    "seed": 1
+  },
+  "fixtures": {
+    "image": {
+      "project": "fixtures/next-image",
+      "dist": ".next",
+      "build_id": "iiYRcbn-o0bsWD-KYiOo3",
+      "manifests_sha256": "7b565c58f540a74846df29edaf84eeb132880ef6d8ac00f69562803e0f5025e3",
+      "manifests": [
+        "BUILD_ID",
+        "build-manifest.json",
+        "routes-manifest.json",
+        "prerender-manifest.json",
+        "app-path-routes-manifest.json",
+        "server/middleware-manifest.json",
+        "server/app-paths-manifest.json",
+        "server/pages-manifest.json",
+        "required-server-files.json"
+      ],
+      "next_version": "16.4.6"
+    }
+  }
+}

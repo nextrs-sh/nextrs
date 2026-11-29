@@ -6,14 +6,33 @@
 pub(crate) fn generate_etag(payload: &str) -> String {
     // Over the code units as they are produced: collecting them first cost
     // a temporary of twice the payload's size per prerendered page (RE-5B).
-    let mut length = 0u64;
-    let hash = fnv1a52(payload.encode_utf16().inspect(|_| length += 1));
-    format!("\"{}{}\"", to_base36(hash), to_base36(length))
+    let mut state = Fnv1a52::default();
+    for unit in payload.encode_utf16() {
+        state.unit(unit);
+    }
+    state.etag()
 }
 
-fn fnv1a52(units: impl Iterator<Item = u16>) -> u64 {
-    let (mut v0, mut v1, mut v2, mut v3): (u64, u64, u64, u64) = (0x2325, 0x8422, 0x9ce4, 0xcbf2);
-    for unit in units {
+/// The FNV-1a 52-bit hash `generateETag` uses, one UTF-16 code unit at a
+/// time, with the count of units hashed.
+#[derive(Clone, Copy)]
+struct Fnv1a52 {
+    v: [u64; 4],
+    length: u64,
+}
+
+impl Default for Fnv1a52 {
+    fn default() -> Self {
+        Self {
+            v: [0x2325, 0x8422, 0x9ce4, 0xcbf2],
+            length: 0,
+        }
+    }
+}
+
+impl Fnv1a52 {
+    fn unit(&mut self, unit: u16) {
+        let [mut v0, v1, v2, v3] = self.v;
         v0 ^= u64::from(unit);
         let t0 = v0 * 435;
         let mut t1 = v1 * 435;
@@ -22,13 +41,135 @@ fn fnv1a52(units: impl Iterator<Item = u16>) -> u64 {
         t2 += v0 << 8;
         t3 += v1 << 8;
         t1 += t0 >> 16;
-        v0 = t0 & 0xffff;
+        let v0 = t0 & 0xffff;
         t2 += t1 >> 16;
-        v1 = t1 & 0xffff;
-        v3 = (t3 + (t2 >> 16)) & 0xffff;
-        v2 = t2 & 0xffff;
+        let v1 = t1 & 0xffff;
+        let v3 = (t3 + (t2 >> 16)) & 0xffff;
+        let v2 = t2 & 0xffff;
+        self.v = [v0, v1, v2, v3];
+        self.length += 1;
     }
-    (v3 & 15) * 281_474_976_710_656 + v2 * 4_294_967_296 + v1 * 65_536 + (v0 ^ (v3 >> 4))
+
+    fn str(&mut self, text: &str) {
+        for unit in text.encode_utf16() {
+            self.unit(unit);
+        }
+    }
+
+    fn etag(&self) -> String {
+        let [v0, v1, v2, v3] = self.v;
+        let hash =
+            (v3 & 15) * 281_474_976_710_656 + v2 * 4_294_967_296 + v1 * 65_536 + (v0 ^ (v3 >> 4));
+        format!("\"{}{}\"", to_base36(hash), to_base36(self.length))
+    }
+}
+
+/// `generate_etag(&String::from_utf8_lossy(body))` over a body that arrives
+/// in pieces (RE-5.1A: a prerendered body streamed from its file is never
+/// held whole). Bytes are decoded as `from_utf8_lossy` decodes them, each
+/// invalid sequence becoming one U+FFFD; a sequence split between two
+/// pieces is completed by the next one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EtagHasher {
+    state: Fnv1a52,
+    /// The start of a UTF-8 sequence the last piece ended inside.
+    carry: [u8; 3],
+    carried: usize,
+}
+
+impl EtagHasher {
+    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
+        // A sequence the previous piece ended inside: it is resolved within
+        // its first 4 bytes (the longest UTF-8 sequence).
+        while self.carried > 0 && !bytes.is_empty() {
+            let take = bytes.len().min(4 - self.carried);
+            let mut joined = [0u8; 4];
+            joined[..self.carried].copy_from_slice(&self.carry[..self.carried]);
+            joined[self.carried..self.carried + take].copy_from_slice(&bytes[..take]);
+            let joined = &joined[..self.carried + take];
+            match first_item(joined) {
+                Some((item, len)) => {
+                    match item {
+                        Some(c) => {
+                            let mut units = [0u16; 2];
+                            for unit in c.encode_utf16(&mut units) {
+                                self.state.unit(*unit);
+                            }
+                        }
+                        None => self.state.unit(0xFFFD),
+                    }
+                    let carried = self.carried;
+                    self.carried = 0;
+                    if len >= carried {
+                        bytes = &bytes[len - carried..];
+                    } else {
+                        // Not reached (a carried prefix is valid as far as
+                        // it goes), but decode the carried rest if it is.
+                        let mut rest = [0u8; 3];
+                        let n = carried - len;
+                        rest[..n].copy_from_slice(&self.carry[len..carried]);
+                        self.update(&rest[..n]);
+                    }
+                }
+                // Still incomplete: every byte of `bytes` was taken.
+                None => {
+                    self.carry[self.carried..self.carried + take].copy_from_slice(&bytes[..take]);
+                    self.carried += take;
+                    return;
+                }
+            }
+        }
+        while !bytes.is_empty() {
+            match std::str::from_utf8(bytes) {
+                Ok(text) => {
+                    self.state.str(text);
+                    return;
+                }
+                Err(error) => {
+                    let (valid, rest) = bytes.split_at(error.valid_up_to());
+                    if let Ok(text) = std::str::from_utf8(valid) {
+                        self.state.str(text);
+                    }
+                    match error.error_len() {
+                        Some(invalid) => {
+                            self.state.unit(0xFFFD);
+                            bytes = &rest[invalid..];
+                        }
+                        // The piece ends inside a sequence (at most 3 bytes).
+                        None => {
+                            self.carry[..rest.len()].copy_from_slice(rest);
+                            self.carried = rest.len();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> String {
+        // An incomplete sequence at the end is one U+FFFD.
+        if self.carried > 0 {
+            self.state.unit(0xFFFD);
+        }
+        self.state.etag()
+    }
+}
+
+/// The first item of `bytes` as `from_utf8_lossy` decodes it: a character
+/// (`Some`) or an invalid sequence (`None`, one U+FFFD), with its length in
+/// bytes; `None` when `bytes` ends inside a sequence.
+fn first_item(bytes: &[u8]) -> Option<(Option<char>, usize)> {
+    let head = &bytes[..bytes.len().min(4)];
+    let valid = match std::str::from_utf8(head) {
+        Ok(text) => text,
+        Err(error) if error.valid_up_to() > 0 => {
+            std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(error) => return error.error_len().map(|n| (None, n)),
+    };
+    let c = valid.chars().next()?;
+    Some((Some(c), c.len_utf8()))
 }
 
 fn to_base36(mut value: u64) -> String {
@@ -278,6 +419,59 @@ mod tests {
     fn matches_next_js_for_ascii() {
         assert_eq!(generate_etag(""), "\"78p3gz236i0\"");
         assert_eq!(generate_etag("hello world"), "\"stglysbf6mb\"");
+    }
+
+    /// The streaming hasher equals the whole-body function on every split
+    /// of bodies mixing ASCII, 2-, 3- and 4-byte characters, and invalid,
+    /// truncated and overlong sequences.
+    #[test]
+    fn the_streaming_hasher_equals_the_whole_body_etag() {
+        let pieces: &[&[u8]] = &[
+            b"<html>",
+            "é".as_bytes(),
+            "€".as_bytes(),
+            "𝄞".as_bytes(),
+            b"\xff",
+            b"\xe2\x82",
+            b"\xf0\x9d\x84",
+            b"\xc0\xaf",
+            b"\xed\xa0\x80",
+            b"\x80\x80",
+            b"\xf4\x90\x80\x80",
+            b"a",
+            b"\xe0\x80",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let whole = |body: &[u8]| generate_etag(&String::from_utf8_lossy(body));
+        for _ in 0..2000 {
+            let mut body = Vec::new();
+            for _ in 0..(next() % 24) {
+                body.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
+            }
+            let expected = whole(&body);
+            // Every single split, and random multi-way splits.
+            for split in 0..=body.len() {
+                let mut hasher = EtagHasher::default();
+                hasher.update(&body[..split]);
+                hasher.update(&body[split..]);
+                assert_eq!(hasher.finish(), expected, "{body:?} split at {split}");
+            }
+            let mut hasher = EtagHasher::default();
+            let mut rest = &body[..];
+            while !rest.is_empty() {
+                let n = ((next() % 4) as usize).min(rest.len());
+                hasher.update(&rest[..n]);
+                rest = &rest[n..];
+            }
+            assert_eq!(hasher.finish(), expected, "{body:?} random pieces");
+        }
+        assert_eq!(EtagHasher::default().finish(), whole(b""));
     }
 
     #[test]

@@ -552,6 +552,20 @@ async fn a_page_written_elsewhere_replaces_a_reused_copy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_page_is_regenerated_once_across_isolates() {
     let executor = start(4, None, &[]);
+    // Every isolate ready first (as the visibility test below): with
+    // isolates still booting on a busy host, the first request had not
+    // taken its lease when the second arrived 100 ms later (seen in the
+    // RE-5.1 workspace run: the second got no entry after 2 ms).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while executor
+        .metrics()
+        .executors
+        .iter()
+        .any(|e| e.state != "ready")
+    {
+        assert!(std::time::Instant::now() < deadline, "isolates ready");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let key = "/route-cache/APP_PAGE/y/$/q";
     let first = {
         let executor = executor.clone();

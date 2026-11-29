@@ -285,6 +285,12 @@ pub async fn app_with_stats(
     if let Some(images) = &state.images {
         images.attach(Arc::downgrade(&state));
     }
+    // The prerender cache's bodies are reclaimable room in the native
+    // buffer budget (RE-5.1A).
+    if let (Some(budget), Some(store)) = (&state.native_buffer_budget, &state.prerender_store) {
+        let store: std::sync::Weak<dyn native_budget::Reclaim> = Arc::downgrade(store) as _;
+        budget.set_reclaimer(store);
+    }
     let stats = state.images.clone().map(ImageStats);
     warn_external_rewrites(info, options);
     if let Some(executor) = &options.executor {
@@ -612,6 +618,9 @@ struct Cached {
     /// The ETag, once known: at startup for a resident body, at its first
     /// read for a file-backed one (`None` inside: none could be made).
     etag: std::sync::OnceLock<Option<HeaderValue>>,
+    /// One streamed ETag hash at a time per entry (review L1): concurrent
+    /// first requests wait for it instead of each reading the whole file.
+    hashing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone)]
@@ -631,39 +640,117 @@ impl Cached {
         self.etag.get().map(Option::as_ref)
     }
 
-    /// The body: its bytes, or for a file-backed body its file's bytes
-    /// through the store (which also settles the ETag). An error is the
+    /// A file-backed body above the native buffer budget's whole-read
+    /// limit: streamed from its file, never read whole (RE-5.1A).
+    fn streamed<'s>(
+        &'s self,
+        state: &'s AppState,
+    ) -> Option<(
+        &'s prerender_store::FileSource,
+        &'s Arc<PrerenderStore>,
+        &'s Arc<native_budget::NativeBufferBudget>,
+    )> {
+        let CachedBody::File(source) = &self.body else {
+            return None;
+        };
+        let budget = state.native_buffer_budget.as_ref()?;
+        let store = state.prerender_store.as_ref()?;
+        PrerenderStore::streams(source.len, Some(budget)).then_some((source, store, budget))
+    }
+
+    /// Makes the ETag known, if it is not yet: a resident body's is known
+    /// from startup; a file-backed body's comes from its bytes, read whole
+    /// (returned, for the response to reuse) or, for a streamed body,
+    /// hashed from the file a reserved chunk at a time. An error is the
     /// response to send instead.
-    async fn body(&self, state: &AppState) -> Result<Bytes, Box<Response>> {
+    async fn settle_etag(&self, state: &AppState) -> Result<Option<Bytes>, Box<Response>> {
+        if self.known_etag().is_some() {
+            return Ok(None);
+        }
+        if let Some((source, store, budget)) = self.streamed(state) {
+            let _hashing = self.hashing.lock().await;
+            if self.known_etag().is_some() {
+                return Ok(None);
+            }
+            let etag = store
+                .etag_streamed(source, budget)
+                .await
+                .map_err(|e| Box::new(prerender_failure(source, e)))?;
+            self.etag.get_or_init(|| HeaderValue::from_str(&etag).ok());
+            return Ok(None);
+        }
+        self.bytes(state).await.map(Some)
+    }
+
+    /// The body to send: `read` if the ETag's read already has it, else
+    /// the resident bytes, the file's bytes through the store, or for a
+    /// streamed body a [`native_budget::FileStream`] over its file.
+    async fn send(&self, state: &AppState, read: Option<Bytes>) -> Result<Sent, Box<Response>> {
+        if let Some(bytes) = read {
+            return Ok(Sent::Bytes(bytes));
+        }
+        if let Some((source, store, budget)) = self.streamed(state) {
+            let (file, first) = store
+                .open_stream(source, budget)
+                .await
+                .map_err(|e| Box::new(prerender_failure(source, e)))?;
+            return Ok(Sent::Stream(native_budget::FileStream::of_kind(
+                budget.clone(),
+                native_budget::BufferKind::PrerenderStream,
+                file,
+                source.len,
+                Some(first),
+            )));
+        }
+        self.bytes(state).await.map(Sent::Bytes)
+    }
+
+    /// The body's bytes, read whole: resident, or for a file-backed body
+    /// (not a streamed one) its file's bytes through the store, which also
+    /// settles the ETag.
+    async fn bytes(&self, state: &AppState) -> Result<Bytes, Box<Response>> {
         let bytes = match &self.body {
             CachedBody::Resident(bytes) => return Ok(bytes.clone()),
             CachedBody::File(source) => {
                 let Some(store) = &state.prerender_store else {
                     return Err(Box::new(prerender_unavailable()));
                 };
-                match store
+                store
                     .body(self.id, source, state.native_buffer_budget.as_ref())
                     .await
-                {
-                    Ok(bytes) => bytes,
-                    Err(prerender_store::LoadError::Busy) => {
-                        return Err(Box::new(native_budget_exhausted()));
-                    }
-                    Err(error) => {
-                        tracing::error!(
-                            path = %source.path.display(),
-                            %error,
-                            "prerendered output could not be served from the build"
-                        );
-                        return Err(Box::new(prerender_unavailable()));
-                    }
-                }
+                    .map_err(|e| Box::new(prerender_failure(source, e)))?
             }
         };
         if self.with_etag {
             self.etag.get_or_init(|| etag_for(&bytes));
         }
         Ok(bytes)
+    }
+}
+
+/// A prerendered body as it is sent.
+enum Sent {
+    /// Whole: resident, cached, or read for this response.
+    Bytes(Bytes),
+    /// Streamed from its file in reserved chunks.
+    Stream(Body),
+}
+
+/// The response for a file-backed body that could not be loaded.
+fn prerender_failure(
+    source: &prerender_store::FileSource,
+    error: prerender_store::LoadError,
+) -> Response {
+    match error {
+        prerender_store::LoadError::Busy => native_budget_exhausted(),
+        error => {
+            tracing::error!(
+                path = %source.path.display(),
+                %error,
+                "prerendered output could not be served from the build"
+            );
+            prerender_unavailable()
+        }
     }
 }
 
@@ -955,6 +1042,7 @@ async fn load_cached(
         headers,
         with_etag,
         etag,
+        hashing: Arc::default(),
     }))
 }
 
@@ -2262,9 +2350,9 @@ async fn prerendered(
     );
     // A file-backed body not read yet: its ETag needs its bytes.
     let mut body = None;
-    if state.config.generate_etags && cached.known_etag().is_none() {
-        match cached.body(state).await {
-            Ok(bytes) => body = Some(bytes),
+    if state.config.generate_etags {
+        match cached.settle_etag(state).await {
+            Ok(bytes) => body = bytes,
             Err(failure) => return *failure,
         }
     }
@@ -2293,12 +2381,15 @@ async fn prerendered(
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(cached.len));
     *response.status_mut() = status;
     if method != Method::HEAD {
-        let body = match body {
-            Some(body) => body,
-            None => match cached.body(state).await {
-                Ok(body) => body,
-                Err(failure) => return *failure,
-            },
+        let body = match cached.send(state, body).await {
+            Ok(Sent::Bytes(body)) => body,
+            // Above the whole-read limit: no compression cache entry (gzip,
+            // if negotiated, streams too).
+            Ok(Sent::Stream(stream)) => {
+                *response.body_mut() = stream;
+                return response;
+            }
+            Err(failure) => return *failure,
         };
         *response.body_mut() = Body::from(body.clone());
         // Build output: the same bytes for every request that reaches here

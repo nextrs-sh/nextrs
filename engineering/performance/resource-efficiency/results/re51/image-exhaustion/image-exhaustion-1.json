@@ -1,0 +1,26 @@
+{
+  "exhaustion": {
+    "ok": true,
+    "failures": [],
+    "sourceBurst": {
+      "200": 3,
+      "503": 21
+    },
+    "workBurst": {
+      "200": 12,
+      "503": 2,
+      "200-unchanged": 1
+    },
+    "recovery": [
+      200,
+      200
+    ],
+    "sourceRejected": 29,
+    "memoryRejected": 1,
+    "budgets": {
+      "sourceMiB": 16,
+      "memoryMiB": 48
+    }
+  },
+  "invalid200": []
+}

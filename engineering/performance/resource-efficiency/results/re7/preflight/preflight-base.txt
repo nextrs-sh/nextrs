@@ -1,0 +1,31 @@
+PASS  out                ~/.cache/nextrs-re7/preflight-20261128
+PASS  cgroupfs           /sys/fs/cgroup is cgroup2fs
+PASS  controllers        cpuset cpu io memory hugetlb pids rdma misc dmem
+FAIL  psi-memory         memory some avg60=2.70 (must be 0.00)
+FAIL  load               1-min load 3.12 (need < 0.5 after 5 min idle)
+PASS  governor            6 performance;
+FAIL  swap               5773 MiB of swap in use (clear or disable it and record that)
+PASS  disk               713 GiB free under ~/.cache/nextrs-re7/preflight-20261128
+FAIL  docker-context     context desktop-linux (Docker Desktop VM)
+FAIL  docker-cgroup      cgroup v (need 2)
+FAIL  docker-driver       (need systemd)
+PASS  docker-engine      , engine , 0 CPUs, 0 MiB
+FAIL  docker-cpus        docker sees 0 CPUs, the host 6 (a VM in between?)
+FAIL  image              velasia-node:s1 not present
+FAIL  image              velasia-nextrs:s1 not present
+FAIL  image              velasia-api:s1 not present
+FAIL  image              nextrs-s1:rc3 not present
+FAIL  image              nextrs-s1:re23 not present
+FAIL  image              nextrs-s1:re4 not present
+FAIL  image              nextrs-fault:node not present
+FAIL  image              nextrs-fault:rc3 not present
+FAIL  image              nextrs-fault:re23 not present
+FAIL  image              nextrs-fault:re4 not present
+WARN  memory.max         not checked (pass --container-check: starts one alpine container)
+FAIL  binary             ~/.cache/nextrs-re7/preflight-20261128/nextrs-rc3 missing or not executable
+FAIL  binary             ~/.cache/nextrs-re7/preflight-20261128/nextrs-re23 missing or not executable
+FAIL  binary             ~/.cache/nextrs-re7/preflight-20261128/nextrs-re4 missing or not executable
+FAIL  binary             ~/.cache/nextrs-re7/preflight-20261128/nextrs-loadgen missing or not executable
+PASS  node               /usr/bin/node 24.18.0
+
+21 fail, 1 warn
