@@ -53,10 +53,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Opt-in profile for distributed binaries: `cargo build --profile dist`.
-# Phase 3A measured 3-8 % less CPU on paths served from Rust (static
-# files, prerendered pages, the proxy), no change on JavaScript routes, and
-# an 11 % smaller binary, for 1.8x the release build time
-# (docs/research/release-build-experiments.md). `--release` is unchanged.
+# Measured (f75b609 builds, 2026-11-15): 3-8 % less CPU on paths served
+# from Rust (static files, prerendered pages, the proxy), no change on
+# JavaScript routes, and an 11 % smaller binary, for 1.8x the release build
+# time (benchmarks/results/phase3a/ab-variant-*, build-variants.tsv).
+# `--release` is unchanged.
 # Portable: no target-cpu setting.
 [profile.dist]
 inherits = "release"

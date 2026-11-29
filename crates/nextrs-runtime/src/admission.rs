@@ -49,7 +49,7 @@
 //!
 //! None of this limits memory. A request admitted on an estimate can
 //! allocate far more than it; the kernel still enforces the container's
-//! limit. See `engineering/performance/resource-efficiency/RE-4-*`.
+//! limit. See the resource controls in `docs/configuration.md`.
 
 use std::fmt;
 use std::sync::Arc;

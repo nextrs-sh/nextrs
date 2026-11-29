@@ -25,7 +25,7 @@ pub enum Level {
     Error,
 }
 
-/// The capability statuses of `engineering/compatibility.md`.
+/// The capability statuses of `docs/compatibility.md`.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Support {
