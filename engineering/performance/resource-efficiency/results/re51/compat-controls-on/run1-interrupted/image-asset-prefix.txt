@@ -1,3 +1,0 @@
-ERROR      asset-prefix: suite
-    "TypeError: Cannot read properties of undefined (reading 'toString')\n    at main (file://~/Documents/OpenSource/nextrs/tests/compat/image-asset-prefix.mjs:100:34)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)"
-image-asset-prefix: 0 MATCH, 0 PASS, 0 DIFF, 0 FAIL, 0 ORACLE-FAIL, 1 ERROR

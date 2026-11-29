@@ -1,1 +1,0 @@
-{"target":"http://127.0.0.1:5555/","encoding":"gzip","runs":20,"streamedRuns":20,"medianFallbackMs":14.8,"medianBoundaryMs":65,"medianChunks":6,"medianFirstByteMs":14.7,"medianTotalMs":65.5,"medianWireBytes":2559,"medianDecodedBytes":7150}
