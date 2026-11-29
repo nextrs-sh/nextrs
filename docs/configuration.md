@@ -349,7 +349,9 @@ None of them is a memory guarantee.
     not after its backoff. The budget is the container's limit or
   `--memory-admission-budget`. Set the budget lower when other processes
   share the container's cgroup: their usage counts, and NextRS cannot see
-  it. Static files, prerendered pages and health checks are never gated.
+  it. Static files, prerendered pages and health checks are not gated,
+  unless the build's proxy (middleware) runs for them: the proxy is
+  JavaScript, and its requests are admitted like any other.
   Metrics: `nextrs_admission_*`,
   `nextrs_executor_rejected_total{reason="memory_pressure"}`.
 - `--js-external-memory-limit MIB`: one limit, over all isolates, on the
@@ -391,12 +393,53 @@ None of them is a memory guarantee.
   Without the flag, every prerendered page is read at startup.
 - `--js-young-semi-space MIB`: raises each isolate's young generation to
   3 × this (two semi-spaces and the large-object space). The room comes
-  from the old generation, so `--js-heap-limit` is unchanged. Needs
-  `--js-heap-limit`. For CPU measurements; no size is recommended yet.
+  from the old generation, so `--js-heap-limit` is unchanged. It has no
+  effect without `--js-heap-limit` (or a profile that sets it), and a
+  warning says so. For CPU measurements; no size is recommended yet.
 
 Process-fatal failures remain possible with all of them on. These
 include a single very large JavaScript allocation, a native crash, and
 the kernel's OOM kill. Run NextRS under a restart policy.
+
+#### What these controls do and do not promise
+
+| | Default | Profiles | Status |
+|---|---|---|---|
+| Container-aware heap limit (`--js-heap-limit auto`), idle and pressure reclamation | Off | On in `balanced` and `low-memory` | Opt-in; covered by the test suite |
+| Memory admission, ArrayBuffer budget, native buffer budget, file-backed prerendering | Off | Off in every profile | **Experimental**; CI runs the comparison suites against `next start` with all four on |
+| Young-generation floor (`--js-young-semi-space`) | Off | Off in every profile | **Experimental**; for CPU measurements only |
+
+No deployment size is recommended yet. Their behaviour in small
+containers (256 MiB to 1 GiB) under sustained load has not been
+measured on dedicated hardware, so treat any container size as one to
+test with your own application. In particular:
+
+- **The budgets are independent.** The V8 heap limit, the ArrayBuffer
+  budget, the native buffer budget, the image budgets and the caches each
+  bound one kind of memory. Nothing coordinates them into one process
+  limit, and some memory (thread stacks, V8's own native allocations,
+  buffers made in Rust) is in none of them. Their sum is not a promise
+  that the process fits a container.
+- **A V8 heap limit is not a process memory limit** ([Memory](#memory)),
+  and a single very large allocation can end the process.
+- **The ArrayBuffer budget covers part of JavaScript's buffer use** (the
+  list above): `TextEncoder`, `Buffer.from(string)` and resizable
+  ArrayBuffers are outside it.
+- **File-backed prerendering trades memory for disk reads.** A page not
+  in the cache is read from its file. That lowers resident memory, but a
+  cold read from a slow disk adds latency that the default (every page
+  read at startup) does not have.
+- **A small native buffer budget changes compression.** Files above a
+  quarter of the budget are streamed in chunks; with a budget under
+  16 MiB, files between a quarter of it and 4 MiB lose their cached gzip
+  copy and are compressed per request.
+- **Admission refuses requests.** Under memory pressure, memory
+  admission makes JavaScript requests wait or answers `503` with
+  `Retry-After`. Clients and load balancers should treat that as
+  overload, not as an error in the application.
+- **Do not overwrite a build in place.** With `--prerender-cache`, a
+  prerendered file changed after startup is answered with `500`. Deploy
+  each build to a new directory.
 
 ## Outbound network
 

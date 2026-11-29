@@ -361,6 +361,17 @@ data in the repository, `benchmarks/results/phase3c/soak-i1/` and
 | 4 | about 0.8–1.2 GiB |
 | 1 | about 0.47 GiB |
 
+**Containers (from 0.1.0-rc.3).** V8 sizes its heaps from the machine's
+memory, not the container's. `--js-heap-limit auto` sizes them from the
+container's limit instead, and `--memory-reclaim-idle` and
+`--memory-pressure-reclaim` return memory after load and under pressure;
+`--profile balanced` and `--profile low-memory` set all three. Further
+resource controls (memory-aware admission, buffer budgets, file-backed
+prerendering) are experimental and off by default and in every profile.
+None of them is a process memory limit, and no container size is
+validated yet. See the
+[configuration reference](../docs/configuration.md#memory).
+
 **State is per isolate.** Module-level JavaScript state, such as an
 in-memory counter or a cache in a module variable, is separate in each
 isolate, as it would be in separate Node.js processes.
@@ -461,8 +472,9 @@ capability matrix):
   and headers; `deploymentId` builds (the routes-manifest `onMatchHeaders`
   rules and `NEXT_DEPLOYMENT_ID`), and RSC request validation for route
   handlers.
-- **HTTP:** gzip response compression, single byte ranges, and
-  `If-None-Match` / `If-Modified-Since` revalidation.
+- **HTTP:** gzip response compression, single byte ranges,
+  `If-None-Match` / `If-Modified-Since` revalidation, and `If-Match` /
+  `If-Unmodified-Since` on static files.
 - **Images:** `next/image` optimization.
 - **Integrations:** Auth.js, and `jose`-based sessions.
 - **Instrumentation:** `instrumentation.ts`.
@@ -511,8 +523,12 @@ NextRS does not claim compatibility with every Next.js application.
     - `If-Range` uses the strong comparison, so a static file's weak ETag
       never matches.
 12. **Not implemented:** `multipart/byteranges` (several ranges get the
-    full response, as with `next start`), and `If-Match` /
-    `If-Unmodified-Since` on static files.
+    full response, as with `next start`). `If-Match` and
+    `If-Unmodified-Since` are evaluated on static and `public/` files only
+    (from 0.1.0-rc.3); pages, route handlers and `/_next/image` ignore
+    them, as `next start` does.
+13. **Memory settings and resource controls are not validated for a
+    container size** (§11). None of them is a process memory limit.
 
 ## 19. Reporting security issues
 

@@ -6,13 +6,12 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
-## Unreleased (0.1.0-rc.3)
+## 0.1.0-rc.3
 
-Merged on `main`, not yet published. Draft notes:
-[`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).
-They were written before the memory and resource controls below were
-merged, and still say that `nextrs start`'s options are unchanged from
-rc.2; they need updating before rc.3 is tagged.
+Notes: [`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).
+An experimental prerelease, like every version so far. `nextrs start`
+behaves as in rc.2 unless you pass one of the new options; no default
+changed.
 
 ### Added
 
@@ -20,34 +19,79 @@ rc.2; they need updating before rc.3 is tagged.
   production build suit NextRS (environment, build, compatibility, Node.js
   API use, the planned runtime options), with stable finding codes, JSON
   output and exit codes ([doctor](docs/cli/doctor.md)).
-- **Memory controls for small containers,** all opt-in:
-  `--js-heap-limit auto` (a container-aware V8 heap budget),
-  `--memory-reclaim-idle` and `--memory-pressure-reclaim` (reclamation
-  after load and under pressure), `--malloc-arena-max`, and the
-  `--profile balanced` and `--profile low-memory` presets
+- **Memory settings for containers,** all opt-in:
+  `--js-heap-limit auto` (a V8 heap budget sized from the container's
+  memory limit), `--memory-reclaim-idle` and `--memory-pressure-reclaim`
+  (garbage collection and returning free native memory after load and
+  under pressure), `--malloc-arena-max`, and the `--profile balanced` and
+  `--profile low-memory` presets
   ([memory](docs/configuration.md#memory)).
-- **Experimental resource controls,** off by default and in every
-  profile until they are validated in constrained containers:
-  memory-aware request admission (`--memory-admission` and its options), an
-  ArrayBuffer budget (`--js-external-memory-limit`), a native buffer budget
-  for static files and proxy bodies (`--native-buffer-budget`), file-backed
-  prerendered output with a bounded cache (`--prerender-cache`), and a
-  young-generation floor (`--js-young-semi-space`)
-  ([resource controls](docs/configuration.md#resource-controls-experimental-opt-in)).
-- Metrics for the serving stage, streamed gzip and cache transfers.
+- **`If-Match` and `If-Unmodified-Since`** are evaluated for
+  `/_next/static` and `public/` files; a failed precondition is a `412`.
+- Metrics for the serving stage, streamed gzip, cache transfers, memory
+  reclamation, admission, nested requests and the native buffer budget.
 
-### Changed
+### Improved
 
-- `If-Match` and `If-Unmodified-Since` are evaluated for `/_next/static`
-  and `public/` files; a failed precondition is a `412`.
+- **Idle CPU:** each isolate's heartbeat is event-driven instead of a
+  25 ms timer.
+- **Fewer allocations and copies:** multipart bodies are parsed in place;
+  cache entries are serialized outside the shared store's lock and
+  without a copy of the value; prerendered responses build their headers
+  once; the parsed build metadata is freed once the server is built.
 - An isolate reuses its decoded copy of an unchanged response-cache entry
-  instead of decoding the whole entry on every request (RSC payloads of
-  ISR and Partial Prerendering pages).
-- Less idle CPU (an event-driven isolate heartbeat instead of a 25 ms
-  timer), and fewer copies on the multipart, cache and prerender paths.
-- Nested requests (a Server Action's request to its own server) take a
-  bounded overdraft slot instead of queueing behind their parents.
-- `url` 2.5.8 → 2.5.9 (RUSTSEC-2026-0592).
+  instead of decoding it on every request (RSC payloads of ISR and
+  Partial Prerendering pages).
+- **Nested requests** (a Server Action or `res.revalidate` calling its own
+  server) take a bounded extra slot instead of queueing behind the request
+  that made them.
+
+### Fixed
+
+- `performance.timeOrigin` could be early by a scheduling delay for an
+  isolate's whole life, so with several isolates a `revalidateTag` was
+  sometimes not visible on one of them until that delay had passed.
+
+### Security and reliability
+
+- `url` 2.5.8 → 2.5.9 (RUSTSEC-2026-0592, a stack overflow in
+  `Url::origin()` on nested `blob:` URLs).
+- Nested requests are bounded per isolate and over the pool; a nested
+  fetch beyond the bound fails at once instead of waiting.
+- The release workflow's third-party actions are pinned to commits.
+
+### Experimental
+
+Off by default and in every profile; for testing, not yet for production
+([resource controls](docs/configuration.md#resource-controls-experimental-opt-in)):
+
+- memory-aware request admission (`--memory-admission` and its options,
+  with sampled or committed accounting and an optional emergency state);
+- an ArrayBuffer memory budget over all isolates
+  (`--js-external-memory-limit`);
+- a native buffer budget for static files, prerendered bodies and proxy
+  request bodies (`--native-buffer-budget`), with large files streamed
+  in budgeted chunks;
+- file-backed prerendered output with a bounded in-memory cache
+  (`--prerender-cache`);
+- a young-generation floor for CPU experiments (`--js-young-semi-space`).
+
+### Known limitations
+
+- **No validated container size.** Behaviour in small containers (256 MiB
+  to 1 GiB) under sustained load has not yet been measured on dedicated
+  hardware, and no deployment size is recommended. A V8 heap limit is not
+  a process memory limit, the budgets are independent of each other, and
+  process-fatal failures (one very large allocation, the kernel's OOM
+  kill) remain possible with every control on.
+- The ArrayBuffer budget does not cover `TextEncoder`,
+  `Buffer.from(string)` or resizable ArrayBuffers.
+- A slow client can hold its share of the native buffer budget while it
+  sends a proxied request body; without a budget, static files are read
+  whole into memory for each response.
+- Everything listed under the release guide's
+  [known limitations](release/README.md#18-known-limitations) still
+  applies.
 
 ### Documentation
 

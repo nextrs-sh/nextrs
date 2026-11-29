@@ -14,11 +14,11 @@ precompiled binary. Other platforms are refused
 In the application's directory:
 
 ```bash
-npm install --save-dev @nextrs/cli@0.1.0-rc.2
+npm install --save-dev @nextrs/cli@0.1.0-rc.3
 ```
 
 Release candidates are installed by exact version. pnpm works the same way
-(`pnpm add -D @nextrs/cli@0.1.0-rc.2`, then `pnpm exec nextrs …`). For the
+(`pnpm add -D @nextrs/cli@0.1.0-rc.3`, then `pnpm exec nextrs …`). For the
 standalone binary from GitHub Releases, see [installation](installation.md).
 
 ## 2. Build with Next.js, as usual
@@ -35,8 +35,8 @@ npx nextrs inspect .
 
 `inspect` reports how each route will be served (from Rust, or by Next.js's
 compiled handlers in embedded V8) and lists every `[unsupported]` feature.
-NextRS refuses at startup to serve what it would serve incorrectly. From
-0.1.0-rc.3, `npx nextrs doctor .` also checks the environment, Node.js API
+NextRS refuses at startup to serve what it would serve incorrectly.
+`npx nextrs doctor .` also checks the environment, Node.js API
 use in the server code and the options you plan to use
 ([doctor](cli/doctor.md)).
 
