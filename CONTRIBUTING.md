@@ -103,8 +103,8 @@ machine. Raw output stays local unless it becomes published evidence.
 - Describe what you tested, and anything you could not test.
 - Update the documentation and [CHANGELOG.md](CHANGELOG.md) for
   user-visible changes.
-- A maintainer reviews every pull request; CI must be green before it is
-  merged.
+- `main` changes only through pull requests. A maintainer reviews every
+  pull request; CI must be green before it is merged.
 
 ## What not to commit
 
