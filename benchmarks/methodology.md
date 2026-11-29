@@ -115,6 +115,14 @@ node benchmarks/phase3a/chart.mjs benchmarks/results/phase3c/final-bench-f5c480d
 node --test benchmarks/phase3a/chart.test.mjs
 ```
 
+> [!NOTE]
+> **Known issue.** The committed SVGs were restyled by hand in the
+> 2026-11-28 rebrand (cobalt blue, with light and dark variants);
+> `chart.mjs` still produces the earlier palette. The figures, labels and
+> layout are unchanged, but `chart.test.mjs` fails its "committed SVGs are
+> reproducible from the data" check until the generator produces the new
+> palette.
+
 `benchmarks/phase3c/final-bench.sh` is the script that ran the
 2026-11-18 measurement (the chart's `readme/` part, and the re-measured
 matrix workloads). Re-running it measures your build on your machine; it

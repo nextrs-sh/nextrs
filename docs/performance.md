@@ -132,6 +132,14 @@ connection count from the result directory, and computes the percentages.
 The test checks the calculations, the labels and the SVG markup, and that
 the committed SVGs are exactly what the generator produces from this run.
 
+> [!NOTE]
+> **Known issue.** The committed SVGs were restyled by hand in the
+> 2026-11-28 rebrand (cobalt blue, with light and dark variants);
+> `chart.mjs` still produces the earlier palette. The figures, labels and
+> layout are unchanged, but `chart.test.mjs` fails its "committed SVGs are
+> reproducible from the data" check until the generator produces the new
+> palette.
+
 ## Image capacity (2026-11-19)
 
 In the full matrix, `next start` transforms more images per second than
