@@ -1,34 +1,84 @@
 /target
 /experiments/js-runtime/target
+/benchmarks/loadgen/target
+/dist
 node_modules/
 .next/
 .next-*/
 # Redacted build snapshots used by the Rust tests.
 !/tests/data/**/.next/
-
-docs/
 __pycache__/
-/benchmarks/loadgen/target
 /benchmarks/phase3a/.build-*.log
 
-# Phase 3B certification: Playwright traces and videos stay local (summaries,
-# reports, logs, screenshots and error contexts are kept).
+# Public repository policy: docs/contributing/repository-policy.md.
+# These rules prevent accidents; they are not a security boundary, and
+# scripts/governance-check.py checks every pull request.
+
+# Internal engineering material lives in the private engineering
+# repository, never here: milestone reports, research notes, raw evidence,
+# runbooks. The local-only trees an older checkout may still hold:
+/engineering/performance/
+/docs/research/
+/docs/evidence/
+/docs/internal/
+/docs/rc2/
+/docs/architecture/
+/docs/PHASE-*.md
+/docs/pr-*.md
+/release/PUBLISHING.md
+
+# Benchmark output stays local unless it is published evidence: new runs
+# under benchmarks/results/ are ignored. To publish a result, cite it from
+# docs/performance.md or the release notes, un-ignore its directory below
+# and add it with `git add -f`.
+/benchmarks/results/*
+!/benchmarks/results/*-2026110*.json
+!/benchmarks/results/phase3a/
+/benchmarks/results/phase3a/*
+!/benchmarks/results/phase3a/matrix-final-6c1101d/
+!/benchmarks/results/phase3a/matrix-final-6c1101d.log
+!/benchmarks/results/phase3a/ab-webpatch/
+!/benchmarks/results/phase3a/ab-webpatch.log
+!/benchmarks/results/phase3a/ab-variant-*
+!/benchmarks/results/phase3a/build-variants.*
+!/benchmarks/results/phase3a/build-dist.log
+!/benchmarks/results/phase3c/
+/benchmarks/results/phase3c/*
+!/benchmarks/results/phase3c/final-bench-f5c480d/
+!/benchmarks/results/phase3c/security/
+!/benchmarks/results/phase3c/pages-p99*
+!/benchmarks/results/phase3c/semi-closed*
+!/benchmarks/results/phase3c/timers/
+!/benchmarks/results/phase3d/
+/benchmarks/results/phase3d/*
+!/benchmarks/results/phase3d/image-capacity/
+!/benchmarks/results/rc2/
+!/benchmarks/results/rc3/
+!/benchmarks/results/series1/
+# Inside published results too: caches, certificates, recordings.
+/benchmarks/results/**/image-cache-*/
+/benchmarks/results/**/data-cache-*/
+/benchmarks/results/**/nextrs-cache/
+/benchmarks/results/**/certs/
+# Playwright traces and videos of the certification runs stay local
+# (summaries, reports, logs, screenshots and error contexts are kept).
 /benchmarks/certification/results/**/*.zip
 /benchmarks/certification/results/**/*.webm
 
-# Phase 3C evidence: soak caches (image and data cache directories) and
-# perf recordings stay local; logs, JSON and summaries are kept.
-/benchmarks/results/phase3c/**/image-cache-*/
-/benchmarks/results/phase3c/**/data-cache-*/
-/benchmarks/results/phase3c/**/*.perf.data
-/benchmarks/results/phase3c/**/certs/
-/benchmarks/results/phase3c/**/nextrs-cache/
-/dist
-# Phase 3D evidence: the same local-only caches as Phase 3C.
-/benchmarks/results/phase3d/**/image-cache-*/
-/benchmarks/results/phase3d/**/data-cache-*/
-/benchmarks/results/phase3d/**/nextrs-cache/
-/benchmarks/results/phase3d/**/certs/
+# Profiling dumps, heap snapshots and crash dumps: regenerate them.
+perf.data
+perf.data.old
+*.perf.data
+*.folded
+*.heapsnapshot
+*.heapprofile
+*.heaptimeline
+*.cpuprofile
+core.[0-9]*
 
-# Maintainer publishing runbook: internal only, never committed.
-/release/PUBLISHING.md
+# Local agent working files and environment files.
+.claude/
+.env
+.env.*
+!.env.example
+*.pid

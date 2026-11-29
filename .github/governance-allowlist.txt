@@ -1,0 +1,3 @@
+# Deliberate exceptions to scripts/governance-check.py: path<TAB>reason.
+# Keep this list short; every entry needs a reason a reviewer can check.
+tests/npm/packaging-negative.sh	fake npm token written into a test package to prove scripts/verify-npm-package.sh refuses secrets
