@@ -117,9 +117,10 @@ The same run also re-measured ten of the matrix workloads against the
 `6c1101d` and `952935b` builds: [`fixtures/`](../benchmarks/results/phase3c/final-bench-f5c480d/fixtures/)
 (`compare-*.md`).
 
-The two SVGs ([desktop](../.github/assets/nextrs-benchmarks.svg),
-[narrow screens](../.github/assets/nextrs-benchmarks-mobile.svg)) are
-generated, not edited by hand:
+The chart has four SVGs: [desktop](../.github/assets/nextrs-benchmarks.svg)
+and [narrow screens](../.github/assets/nextrs-benchmarks-mobile.svg), each
+with a dark variant. Their figures, labels and layout come from the run,
+through the generator:
 
 ```sh
 node benchmarks/phase3a/chart.mjs benchmarks/results/phase3c/final-bench-f5c480d/readme \
@@ -128,17 +129,18 @@ node --test benchmarks/phase3a/chart.test.mjs
 ```
 
 `chart.mjs` reads every figure, the date, versions, hardware and the
-connection count from the result directory, and computes the percentages.
-The test checks the calculations, the labels and the SVG markup, and that
-the committed SVGs are exactly what the generator produces from this run.
+connection count from the result directory, and computes the percentages;
+the test checks the calculations, the labels and the SVG markup.
 
 > [!NOTE]
-> **Known issue.** The committed SVGs were restyled by hand in the
-> 2026-11-28 rebrand (cobalt blue, with light and dark variants);
-> `chart.mjs` still produces the earlier palette. The figures, labels and
-> layout are unchanged, but `chart.test.mjs` fails its "committed SVGs are
-> reproducible from the data" check until the generator produces the new
-> palette.
+> **Colours edited by hand.** The 2026-11-28 rebrand restyled the
+> committed SVGs in cobalt blue and added the dark variants by hand;
+> `chart.mjs` still draws its one earlier palette (dark, orange). With
+> colours set aside,
+> the generated desktop and narrow-screen charts are identical to the
+> committed ones. The test's check that the committed files are exactly
+> the generator's output fails until the generator draws the new palette;
+> CI does not run this test.
 
 ## Image capacity (2026-11-19)
 

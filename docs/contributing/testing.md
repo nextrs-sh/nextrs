@@ -160,5 +160,7 @@ never enable the feature.
 
 ## Benchmarks and soaks
 
-Benchmark results, their method and limitations, and the benchmark and soak
-drivers are documented in [benchmarks.md](../performance.md).
+Published benchmark results and their limitations are in
+[performance](../performance.md); the method is in
+[benchmarks/methodology.md](../../benchmarks/methodology.md), and the
+benchmark and soak drivers in [benchmarks/README.md](../../benchmarks/README.md#drivers).

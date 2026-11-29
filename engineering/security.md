@@ -2,9 +2,9 @@
 
 **This page moved to [docs/security.md](../docs/security.md).**
 
-This stub keeps older links working, including those in published
-npm packages, release notes and `nextrs` output. It will be removed in
-a later release; update links to the new location.
+This stub keeps older links working: published npm packages, release
+notes, `nextrs doctor` and the npm launcher link here. It stays while any
+supported release links to it; link to the new location instead.
 
 ## Network exposure
 

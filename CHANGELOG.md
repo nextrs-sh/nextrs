@@ -3,13 +3,16 @@
 Notable changes to NextRS, newest first. Every version so far is an
 experimental prerelease. Each release's full notes, with its validation,
 known limitations and checksums, are on
-[GitHub Releases](https://github.com/nextrs-sh/nextrs/releases) and in
-[`release/`](release/README.md).
+[GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
+of rc.2 and later are also in [`release/`](release/README.md).
 
 ## Unreleased (0.1.0-rc.3)
 
-Merged on `main`, not yet published. Notes:
+Merged on `main`, not yet published. Draft notes:
 [`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).
+They were written before the memory and resource controls below were
+merged, and still say that `nextrs start`'s options are unchanged from
+rc.2; they need updating before rc.3 is tagged.
 
 ### Added
 

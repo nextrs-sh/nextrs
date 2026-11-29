@@ -40,4 +40,5 @@ and what it is not.
 
 The command-line help (`nextrs --help`, `nextrs start --help`) is the
 authoritative list of options for the binary you are running. Release
-guides and notes for each version are in [`release/`](../release/README.md).
+guides, and the notes of rc.2 and later, are in [`release/`](../release/README.md); every
+release's notes are on [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases).
