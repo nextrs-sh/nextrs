@@ -6,7 +6,7 @@
 // exactly once.
 //
 // Requests and oracles come from the comparison suites (tests/compat) and
-// earlier drivers; see docs/research/phase-3a-baseline.md for the mapping.
+// earlier drivers.
 // Fixtures must be built by benchmarks/phase3a/build-fixtures.sh (ledger
 // upstream on LEDGER_PORT during the build, image remote port 4317).
 import { readFileSync, rmSync } from "node:fs";

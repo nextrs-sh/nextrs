@@ -1,6 +1,6 @@
 # Velasia Airways on NextRS (npm release candidate)
 
-Runs the unmodified [Velasia Airways](../../../velasia-airways) storefront through the
+Runs the unmodified [Velasia Airways](https://github.com/nextrs-sh/velasia-airways) storefront through the
 **published** NextRS runtime, `@nextrs/cli@0.1.0-rc.1` from registry.npmjs.org, in Docker, for
 manual browser testing at <http://localhost:3000>.
 

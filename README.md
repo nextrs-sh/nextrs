@@ -14,13 +14,13 @@
 <p align="center">
   <a href="#project-status"><img src="https://img.shields.io/badge/status-experimental-92400E?style=flat-square" alt="Status: experimental"></a>
   <a href="https://www.npmjs.com/package/@nextrs/cli"><img src="https://img.shields.io/npm/v/%40nextrs%2Fcli/next?style=flat-square&label=npm%20%40next&color=2563EB" alt="npm: @nextrs/cli, dist-tag next"></a>
-  <a href="engineering/compatibility.md"><img src="https://img.shields.io/badge/tested%20with-Next.js%2016.4.6-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="Tested with Next.js 16.4.6"></a>
+  <a href="docs/compatibility.md"><img src="https://img.shields.io/badge/tested%20with-Next.js%2016.4.6-000000?style=flat-square&logo=nextdotjs&logoColor=white" alt="Tested with Next.js 16.4.6"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-475569?style=flat-square" alt="License: MIT or Apache-2.0"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> ·
-  <a href="engineering/compatibility.md"><b>Compatibility</b></a> ·
+  <a href="docs/compatibility.md"><b>Compatibility</b></a> ·
   <a href="#documentation"><b>Docs</b></a> ·
   <a href="https://github.com/nextrs-sh/nextrs/releases"><b>Releases</b></a> ·
   <a href="#roadmap"><b>Roadmap</b></a>
@@ -43,7 +43,7 @@ the framework's own build output.
 > **Experimental.** NextRS is tested with Next.js 16.4.x on Linux x86_64 and
 > has not run in production. It does not support every Next.js feature or
 > every Node.js package. Do not expose it to untrusted traffic before
-> reading the [security notice](engineering/security.md).
+> reading the [security notice](docs/security.md).
 
 ## What is NextRS?
 
@@ -93,17 +93,17 @@ NextRS listens on <http://127.0.0.1:3000> by default (`--port`, `--host`).
 
 - **`nextrs doctor`**, a read-only compatibility check of your project,
   build and planned options, arrives in **0.1.0-rc.3** (merged, not yet
-  published). It is not in rc.2. See [Doctor](engineering/doctor.md).
+  published). It is not in rc.2. See [Doctor](docs/cli/doctor.md).
 - **pnpm** works the same way: `pnpm add -D @nextrs/cli@<version>`, then
   `pnpm exec nextrs …`.
 - **In production,** start `./node_modules/.bin/nextrs` directly, not
   through `npx` or `npm start`, so that SIGTERM reaches the server.
 - **Standalone binary, Docker and pnpm details:** see the
-  [installation guide](engineering/installation.md), which also covers
-  [building from source](engineering/installation.md#build-from-source).
+  [installation guide](docs/installation.md), which also covers
+  [building from source](docs/contributing/development.md#build-from-source).
   Every option is in
   `nextrs start --help` and the
-  [configuration reference](engineering/configuration.md).
+  [configuration reference](docs/configuration.md).
 
 ## Why NextRS?
 
@@ -149,12 +149,12 @@ NextRS listens on <http://127.0.0.1:3000> by default (`--port`, `--host`).
 
 A V8 isolate is a memory boundary, not a security sandbox, and CPU limits
 apply per isolate, not per request. The
-[architecture reference](engineering/architecture.md) covers the request
+[architecture reference](docs/architecture.md) covers the request
 lifecycle in depth.
 
 ## Features
 
-Statuses follow the [compatibility matrix](engineering/compatibility.md#capability-matrix).
+Statuses follow the [compatibility matrix](docs/compatibility.md#capability-matrix).
 **Experimental** means it passes the comparison suites against `next start`
 on the test applications, with the gaps the matrix lists.
 
@@ -178,7 +178,7 @@ config with App Router routes, and WebSockets through external rewrites.
 Node.js support is a narrow layer: `http`, `net`, TCP sockets,
 `child_process`, `worker_threads` and native addons are unavailable, so
 many database drivers do not work in server code. The
-[known gaps](engineering/compatibility.md#known-gaps) list every
+[known gaps](docs/compatibility.md#known-gaps) list every
 difference from `next start`.
 
 ## Performance
@@ -205,12 +205,12 @@ an equal-worker comparison, and it used more memory (509 MiB).
 
 **What it does not show.** The results come from one Intel Core i5-9400F,
 a pre-release build (`f5c480d`) and requests without compression. In the
-wider [24-workload matrix](engineering/benchmarks.md#full-matrix-phase-3a-2026-11-16),
+wider [24-workload matrix](docs/performance.md#full-matrix-2026-11-16),
 NextRS is not ahead everywhere: at its default two image workers it
 transforms fewer images per second than `next start` (more with four),
 one Pages Router route has a higher p95 at low load, and four isolates
 scale 2.1–3.6×, not 4×. Measure your own application before drawing
-conclusions. [Method, environment and raw data →](engineering/benchmarks.md)
+conclusions. [Results, environment and raw data →](docs/performance.md) · [Methodology →](benchmarks/methodology.md)
 
 ## Project status
 
@@ -221,7 +221,7 @@ conclusions. [Method, environment and raw data →](engineering/benchmarks.md)
 | **Platform** | Linux x86_64, glibc 2.35+. macOS, Windows, arm64 and musl are refused. |
 | **Next.js** | 16.4.6 (CI baseline) and 16.4.5, React 19.3.1. Other 16.x start with a warning; other majors are refused. |
 | **Tested on** | Test applications compared response by response with `next start`, independent sample applications, and the unchanged [Velasia Airways](https://github.com/nextrs-sh/velasia-airways) storefront: 101 of 111 browser tests passed at 1 and 4 isolates on November 18, 2026, with 10 mobile-only tests skipped by design ([results](benchmarks/certification/results/velasia-airways/)). |
-| **Not yet done** | Production use, cloud certification, per-request CPU limits. See [known gaps](engineering/compatibility.md#known-gaps) and [security](engineering/security.md). |
+| **Not yet done** | Production use, cloud certification, per-request CPU limits. See [known gaps](docs/compatibility.md#known-gaps) and [security](docs/security.md). |
 
 ## Roadmap
 
@@ -240,20 +240,20 @@ what the comparison suites and measurements show.
 | **Testing and certification** | More and larger real-world applications, regression testing against `next start`, browser end-to-end runs, load, soak and fault-injection tests, cloud deployment validation, and performance regression tracking. |
 | **Deployment and platforms** | Docker and deployment recipes, CI/CD integration, cloud platform guides, broader Linux coverage, and other operating systems and architectures where feasible. |
 
-Completed phases and candidate milestones are in the
-[engineering roadmap](engineering/roadmap.md).
+The [roadmap](docs/roadmap.md) describes each direction in more detail.
 
 ## Documentation
 
 | I want to… | Read |
 |---|---|
-| Install NextRS and run my app | [Installation](engineering/installation.md) · [Doctor](engineering/doctor.md) |
-| Know whether my app will work | [Compatibility](engineering/compatibility.md) |
-| Tune limits, caching, networking and images | [Configuration](engineering/configuration.md) |
-| Deploy and operate it | [Operations](engineering/operations.md) · [Security](engineering/security.md) · [Release guide](release/README.md) |
-| Understand the design | [Architecture](engineering/architecture.md) · [Distribution](engineering/distribution.md) |
-| Check the numbers | [Benchmarks](engineering/benchmarks.md) · [Testing](engineering/testing.md) |
-| See everything | [Engineering reference](engineering/README.md) |
+| Try it on my app | [Getting started](docs/getting-started.md) · [Installation](docs/installation.md) · [CLI](docs/cli/README.md) · [Doctor](docs/cli/doctor.md) |
+| Know whether my app will work | [Compatibility](docs/compatibility.md) |
+| Tune limits, caching, networking and images | [Configuration](docs/configuration.md) |
+| Deploy and operate it | [Deployment](docs/deployment.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Release guide](release/README.md) |
+| Understand the design | [Architecture](docs/architecture.md) · [Distribution](docs/distribution.md) |
+| Check the numbers | [Performance](docs/performance.md) · [Benchmarks and methodology](benchmarks/README.md) |
+| Contribute | [Contributing guide](CONTRIBUTING.md) · [Development](docs/contributing/development.md) · [Testing](docs/contributing/testing.md) |
+| See everything | [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md) |
 
 ## Contributing
 
@@ -269,12 +269,13 @@ Contributions are welcome, and some of the most useful ones need no Rust:
 
 The code is five Rust crates under [`crates/`](crates/): the build reader,
 the HTTP server, the V8 runtime, the image engine and the CLI
-([repository structure](engineering/architecture.md#repository-structure)).
+([repository structure](docs/contributing/architecture.md#repository-structure)).
 For code changes, please open an issue before starting anything large.
 Every change must pass `cargo fmt`, `clippy -D warnings` and the tests;
 changes to serving behavior should also pass the comparison suites against
-`next start`. [Testing](engineering/testing.md) explains how to run them.
-Report security issues privately, as [SECURITY.md](SECURITY.md) describes.
+`next start`. The [contributing guide](CONTRIBUTING.md) covers setup, the
+checks and the workflow. Report security issues privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 

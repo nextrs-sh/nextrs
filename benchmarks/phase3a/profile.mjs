@@ -22,7 +22,7 @@ const argv = process.argv.slice(2);
 const args = {};
 for (let i = 0; i < argv.length; i++) if (argv[i].startsWith("--")) args[argv[i].slice(2)] = argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : true;
 const ROOT = resolve(new URL("../..", import.meta.url).pathname);
-const out = resolve(args.out ?? join(ROOT, "docs/evidence/phase-3a/profiles"));
+const out = resolve(args.out ?? join(ROOT, "target/profiles"));
 mkdirSync(out, { recursive: true });
 const group = groups.find((g) => g.id === args.group);
 const w = group?.workloads.find((x) => x.id === args.workload);

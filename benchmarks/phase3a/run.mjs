@@ -1,6 +1,6 @@
-// Phase 3A benchmark driver: NextRS against `next start` on identical
-// builds, workload by workload. See engineering/benchmarks.md and
-// docs/research/public-benchmark-methodology.md for the method.
+// The workload matrix driver: NextRS against `next start` on identical
+// builds, workload by workload. See benchmarks/methodology.md for the
+// method and docs/performance.md for the published results.
 //
 //   node benchmarks/phase3a/run.mjs --out benchmarks/results/phase3a/<name>
 //     [--nextrs target/release/nextrs] [--label current]

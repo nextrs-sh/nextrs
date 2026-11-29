@@ -51,7 +51,7 @@ In scope:
 - the metrics listener.
 
 Known, documented trade-offs are not vulnerabilities in themselves. See
-`engineering/security.md`:
+[`docs/security.md`](docs/security.md):
 
 - a V8 isolate is a memory boundary, not a security boundary;
 - forwarded headers are permissive by default, as on `next start`.

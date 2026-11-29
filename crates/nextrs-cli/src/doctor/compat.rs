@@ -1,5 +1,5 @@
 //! Framework features the build uses, classified with the capability
-//! matrix of `engineering/compatibility.md`. Every classification assumes
+//! matrix of `docs/compatibility.md`. Every classification assumes
 //! `nextrs start --js-runtime embedded-v8`, the mode that runs the most;
 //! what other flags change is reported with the runtime configuration.
 

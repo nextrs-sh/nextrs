@@ -1,1 +1,0 @@
-{"requests":[{"path":"/dashboard","headers":[["accept","text/html"]],"expect_status":307,"forbid_body":["dashboard of"]}]}

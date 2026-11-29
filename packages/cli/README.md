@@ -49,7 +49,7 @@ The application is served at <http://127.0.0.1:3000>.
   served, and anything that is not supported. `npx nextrs doctor .`
   (from 0.1.0-rc.3) also checks the environment, Node.js APIs and runtime
   options, and says what to change
-  ([doctor.md](https://github.com/nextrs-sh/nextrs/blob/main/engineering/doctor.md)).
+  ([doctor.md](https://github.com/nextrs-sh/nextrs/blob/main/docs/cli/doctor.md)).
 
 ## What the package contains
 
@@ -142,8 +142,8 @@ depend on npm or Node.js.
 ## Documentation
 
 - [Installation and operation guide](https://github.com/nextrs-sh/nextrs/blob/main/release/README.md)
-- [Configuration reference](https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md)
-- [Compatibility matrix](https://github.com/nextrs-sh/nextrs/blob/main/engineering/compatibility.md)
+- [Configuration reference](https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md)
+- [Compatibility matrix](https://github.com/nextrs-sh/nextrs/blob/main/docs/compatibility.md)
 - [Security policy](https://github.com/nextrs-sh/nextrs/blob/main/SECURITY.md)
 
 ## License

@@ -268,7 +268,7 @@ pub(crate) fn strong_eq(a: &str, b: &str) -> bool {
 ///
 /// next start (`send`) compares `If-Match` weakly, accepts any date
 /// `Date.parse` reads, and turns the resulting 412 into a 500 error page;
-/// NextRS answers 412 (engineering/compatibility.md, intended differences).
+/// NextRS answers 412 (docs/compatibility.md, intended differences).
 pub(crate) fn precondition_failed(
     request: &axum::http::HeaderMap,
     etag: Option<&str>,

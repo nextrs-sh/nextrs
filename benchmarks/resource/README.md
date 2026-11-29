@@ -4,8 +4,8 @@ Memory, CPU and failures of one Velasia Airways storefront under container
 limits: NextRS builds, their runtime settings, and the Next.js standalone
 Node.js server, on the [Series 1](../series1/README.md) local stack (one
 application build for every runtime, the retailing API, a tools container
-with the load generator). The native Linux campaign is in
-[RE-4-LINUX-BENCHMARK-RUNBOOK](../../engineering/performance/resource-efficiency/RE-4-LINUX-BENCHMARK-RUNBOOK.md).
+with the load generator). On a dedicated Linux host, run `preflight.sh`
+first; see [A soak on a Linux host](#a-soak-on-a-linux-host).
 
 ## What runs
 
@@ -127,7 +127,7 @@ A JSON array of variants:
 | `gateAs` | the gated variant this one is equivalent to for correctness (same runtime, env, image) |
 
 `variants/re4-decisive.json` excludes `re4-admission-young8` from 256 MiB
-([RE-4-YOUNG-GENERATION-EXPERIMENT](../../engineering/performance/resource-efficiency/RE-4-YOUNG-GENERATION-EXPERIMENT.md));
+(its `excludeReason` says why);
 `variants/re4-gctrace.json` is its `--trace-gc` copy for the Linux series
 (`re23-gctrace.json` names the Mac series' `base` and `re2b` binaries).
 
@@ -204,14 +204,14 @@ when rounds differ by more than 10 %):
   (NextRS's `/metrics.json`);
 - per phase: achieved rate, failures, p50/p99/p99.9, **container CPU per
   successful request**, CPU cores used, peak memory;
-- the RE-4 counters per round (admission deferred, rejected, state
+- the resource-control counters per round (admission deferred, rejected, state
   transitions; external memory refused; native buffers refused;
   memory-pressure 503; isolate restarts; heap-limit episodes);
 - the configurations a variant was excluded from, with the reason.
 
 ## Fault workloads
 
-`profile --workload faults-NAME` runs the faults of the RE-4 runbook §6.
+`profile --workload faults-NAME` runs the fault cases below.
 Each case gets a fresh container at the run's limits (default `256m:1`),
 the sampler, 15 s to settle, its steps (`fault-client.mjs` in the tools
 container: per-status counts, connection errors, health probes and
@@ -221,7 +221,7 @@ classification:
 | Outcome | When |
 |---|---|
 | **process-fatal** | the container exited or was OOM-killed (`docker inspect`), restarted, its main process changed, it never became ready, or it never answered readiness again (wedged) |
-| **contained** | the process lived, and an isolate was replaced (`/metrics.json` restarts or generation) or requests were refused or failed (non-2xx, connection errors, RE-4 refusal counters, a RangeError caught by the route) |
+| **contained** | the process lived, and an isolate was replaced (`/metrics.json` restarts or generation) or requests were refused or failed (non-2xx, connection errors, resource-control refusal counters, a RangeError caught by the route) |
 | **prevented** | the process lived and every fault request succeeded |
 
 Node.js has no `/metrics.json`: its outcome comes from HTTP and Docker only.
@@ -264,8 +264,7 @@ which these drivers have not been run with). Fedora's default is the
 systemd driver. Before a long run, check that the probe can read the
 storefront's `memory.current` and `cpu.stat`: a one-block `soak` run
 (`--soak-minutes 6`) shows them in its samples. Under SELinux enforcing, a
-denial there shows as missing memory samples, not as an error. The
-sequence is in the RE-4 runbook §4–§7.
+denial there shows as missing memory samples, not as an error.
 
 ## Limits of these measurements
 

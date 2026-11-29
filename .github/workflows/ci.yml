@@ -18,6 +18,25 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
+  # The public repository policy (docs/contributing/repository-policy.md):
+  # no internal reports, profiling dumps, generated keys, environment files,
+  # credentials or files over 5 MiB. A pull request is checked for what it
+  # adds or changes; a push to main checks every tracked file.
+  governance:
+    name: repository governance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Internal artifacts, credentials, large files
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            python3 scripts/governance-check.py --base "origin/${{ github.base_ref }}"
+          else
+            python3 scripts/governance-check.py --all
+          fi
+
   rust:
     name: fmt, clippy, tests
     runs-on: ubuntu-24.04
@@ -169,7 +188,7 @@ jobs:
             realworld-out
           if-no-files-found: ignore
 
-  # RE-5.1C: the opt-in resource controls against real Next.js builds. The
+  # The opt-in resource controls against real Next.js builds. The
   # compat jobs above run with every control off (the defaults); this job
   # turns them all on and runs the resource-control fixture tests (Server
   # Actions with nested requests and redirects, revalidation, Pages Router
