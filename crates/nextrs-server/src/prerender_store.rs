@@ -101,9 +101,31 @@ impl std::fmt::Display for LoadError {
     }
 }
 
+/// A body the cache keeps, with its reservation (when there is a budget).
+/// Responses get `Bytes` that hold the `Arc`, so the cache can tell a body
+/// no response is sending (`strong_count == 1`) from one that is: only
+/// the former gives its room back when dropped (review M1).
+struct Kept {
+    data: Vec<u8>,
+    _permit: Option<BufferPermit>,
+}
+
+/// A response's handle on a kept body.
+struct Sending(Arc<Kept>);
+
+impl AsRef<[u8]> for Sending {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.data
+    }
+}
+
+fn handle(kept: &Arc<Kept>) -> Bytes {
+    Bytes::from_owner(Sending(kept.clone()))
+}
+
 #[derive(Default)]
 struct Lru {
-    entries: HashMap<u64, (Bytes, u64)>,
+    entries: HashMap<u64, (Arc<Kept>, u64)>,
     /// Use tick → entry id, oldest first.
     order: BTreeMap<u64, u64>,
     tick: u64,
@@ -117,20 +139,20 @@ impl Lru {
         self.tick += 1;
         *tick = self.tick;
         self.order.insert(self.tick, id);
-        Some(bytes.clone())
+        Some(handle(bytes))
     }
 
     /// Keeps `bytes` (which must fit in `capacity`), evicting the least
     /// recently used entries first; returns how many were evicted.
-    fn insert(&mut self, id: u64, bytes: Bytes, capacity: u64) -> u64 {
-        let len = bytes.len() as u64;
+    fn insert(&mut self, id: u64, bytes: Arc<Kept>, capacity: u64) -> u64 {
+        let len = bytes.data.len() as u64;
         let mut evicted = 0;
         while self.used + len > capacity {
             let Some((_, oldest)) = self.order.pop_first() else {
                 break;
             };
             if let Some((old, _)) = self.entries.remove(&oldest) {
-                self.used -= old.len() as u64;
+                self.used -= old.data.len() as u64;
                 evicted += 1;
             }
         }
@@ -141,7 +163,7 @@ impl Lru {
             // Not reached (callers check first under the stripe lock), but
             // keep the accounting exact if it is.
             self.order.remove(&tick);
-            self.used -= old.len() as u64;
+            self.used -= old.data.len() as u64;
         }
         evicted
     }
@@ -333,15 +355,20 @@ impl PrerenderStore {
         };
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.read_bytes.fetch_add(source.len, Ordering::Relaxed);
-        let bytes = match permit {
+        if keep && self.capacity > 0 {
+            let kept = Arc::new(Kept {
+                data,
+                _permit: permit,
+            });
+            let bytes = handle(&kept);
+            let evicted = self.lock().insert(id, kept, self.capacity);
+            self.evictions.fetch_add(evicted, Ordering::Relaxed);
+            return Ok(bytes);
+        }
+        Ok(match permit {
             Some(permit) => permit.own(data),
             None => Bytes::from(data),
-        };
-        if keep && self.capacity > 0 {
-            let evicted = self.lock().insert(id, bytes.clone(), self.capacity);
-            self.evictions.fetch_add(evicted, Ordering::Relaxed);
-        }
-        Ok(bytes)
+        })
     }
 
     pub fn to_prometheus(&self) -> String {
@@ -482,25 +509,38 @@ fn hash_file(source: &FileSource, chunk: u64, permit: BufferPermit) -> Result<St
 }
 
 impl Reclaim for PrerenderStore {
+    /// Drops kept bodies that no response is sending, least recently used
+    /// first, until `bytes` of room came back. A body a response still
+    /// sends is skipped: dropping it would free nothing now, and its next
+    /// request would read and reserve it a second time (review M1).
     fn shed(&self, bytes: u64) -> u64 {
         let mut dropped = Vec::new();
         let mut freed = 0;
         {
             let mut lru = self.lock();
-            while freed < bytes {
-                let Some((_, oldest)) = lru.order.pop_first() else {
+            let oldest_first: Vec<(u64, u64)> = lru.order.iter().map(|(t, i)| (*t, *i)).collect();
+            for (tick, id) in oldest_first {
+                if freed >= bytes {
                     break;
-                };
-                if let Some((body, _)) = lru.entries.remove(&oldest) {
-                    lru.used -= body.len() as u64;
-                    freed += body.len() as u64;
+                }
+                // Under the LRU lock, which every new handle is made under.
+                let idle = lru
+                    .entries
+                    .get(&id)
+                    .is_some_and(|(kept, _)| Arc::strong_count(kept) == 1);
+                if !idle {
+                    continue;
+                }
+                lru.order.remove(&tick);
+                if let Some((body, _)) = lru.entries.remove(&id) {
+                    lru.used -= body.data.len() as u64;
+                    freed += body.data.len() as u64;
                     dropped.push(body);
                 }
             }
         }
         self.shed.fetch_add(dropped.len() as u64, Ordering::Relaxed);
-        // The reservations go back here, outside the lock (unless a
-        // response still holds the bytes).
+        // The reservations go back here, outside the lock.
         drop(dropped);
         freed
     }
@@ -765,15 +805,67 @@ mod tests {
         drop(store.body(3, &sources[3], Some(&budget)).await.unwrap());
         assert_eq!(store.reads.load(Ordering::Relaxed), reads);
         drop(other);
-        // A body a response still sends is not freed by shedding: it stays
-        // reserved until the response drops it.
+        // A body a response still sends is not shed (review M1): it stays
+        // cached and reserved; once sent, it can be.
         let sending = store.body(0, &sources[0], Some(&budget)).await.unwrap();
-        let shed = store.shed(u64::MAX);
-        assert!(shed >= 60 * 1024);
-        assert_eq!(store.cached_entries(), 0);
+        store.shed(u64::MAX);
+        assert_eq!(store.cached_entries(), 1);
         assert!(budget.reserved_bytes() >= 60 * 1024);
         drop(sending);
+        assert_eq!(store.shed(u64::MAX), 60 * 1024);
+        assert_eq!(store.cached_entries(), 0);
         assert_eq!(budget.reserved_bytes(), 0);
+    }
+
+    /// Review M1: bodies a response is sending are not shed (it would free
+    /// nothing and they would be read and reserved again); a reservation
+    /// that waits gets the room once those responses are done with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shedding_skips_bodies_in_flight_and_a_waiter_gets_them_once_sent() {
+        let dir = tempdir();
+        let budget = NativeBufferBudget::new(256 * 1024, std::time::Duration::from_secs(3));
+        let store = PrerenderStore::new(1 << 20);
+        let weak: std::sync::Weak<dyn Reclaim> =
+            Arc::downgrade(&(store.clone() as Arc<dyn Reclaim>));
+        budget.set_reclaimer(weak);
+        let sources: Vec<_> = (0..4u8)
+            .map(|i| source(&dir, &format!("q{i}"), &vec![i; 60 * 1024]))
+            .collect();
+        let mut sending = Vec::new();
+        for (i, s) in sources.iter().enumerate() {
+            sending.push(store.body(i as u64, s, Some(&budget)).await.unwrap());
+        }
+        assert_eq!(store.cached_entries(), 4);
+        // Every body is being sent: nothing to shed, no room.
+        assert!(
+            budget
+                .try_reserve(BufferKind::StaticFile, 100 * 1024)
+                .is_none()
+        );
+        assert_eq!(store.shed.load(Ordering::Relaxed), 0);
+        assert_eq!(store.cached_entries(), 4, "bodies in flight stay cached");
+        // A waiter; two responses finish meanwhile.
+        let waiter = {
+            let budget = budget.clone();
+            tokio::spawn(async move { budget.reserve(BufferKind::StaticFile, 100 * 1024).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished());
+        let started = std::time::Instant::now();
+        sending.drain(..2);
+        let permit = waiter
+            .await
+            .unwrap()
+            .expect("room once two responses finished");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(store.cached_entries(), 2);
+        // The two still being sent are the ones kept.
+        let reads = store.reads.load(Ordering::Relaxed);
+        drop(store.body(2, &sources[2], Some(&budget)).await.unwrap());
+        drop(store.body(3, &sources[3], Some(&budget)).await.unwrap());
+        assert_eq!(store.reads.load(Ordering::Relaxed), reads);
+        drop(permit);
+        drop(sending);
     }
 
     #[tokio::test]

@@ -1152,8 +1152,11 @@ impl PoolInner {
         snapshot.isolates = limits.isolates;
         snapshot.max_active_per_isolate = limits.max_active_per_isolate;
         snapshot.max_queued = limits.max_queued;
-        snapshot.internal_requests_in_flight = self.internal.in_flight();
         let state = self.lock();
+        // Read under the pool lock: a slot is claimed (under it) after its
+        // permit is taken and released (under it) before its permit goes,
+        // so the pair is consistent (overdraft ≤ permits; review L5).
+        snapshot.internal_requests_in_flight = self.internal.in_flight();
         snapshot.queued = state.waiters.len();
         snapshot.nested_overdraft_in_use = state.overdraft;
         snapshot.admission = state.gate.as_ref().map(|gate| {

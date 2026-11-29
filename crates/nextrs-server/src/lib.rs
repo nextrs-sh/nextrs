@@ -618,6 +618,9 @@ struct Cached {
     /// The ETag, once known: at startup for a resident body, at its first
     /// read for a file-backed one (`None` inside: none could be made).
     etag: std::sync::OnceLock<Option<HeaderValue>>,
+    /// One streamed ETag hash at a time per entry (review L1): concurrent
+    /// first requests wait for it instead of each reading the whole file.
+    hashing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone)]
@@ -665,6 +668,10 @@ impl Cached {
             return Ok(None);
         }
         if let Some((source, store, budget)) = self.streamed(state) {
+            let _hashing = self.hashing.lock().await;
+            if self.known_etag().is_some() {
+                return Ok(None);
+            }
             let etag = store
                 .etag_streamed(source, budget)
                 .await
@@ -1035,6 +1042,7 @@ async fn load_cached(
         headers,
         with_etag,
         etag,
+        hashing: Arc::default(),
     }))
 }
 

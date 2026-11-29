@@ -214,7 +214,9 @@ impl InternalRoute {
         installed
             .runtime
             .spawn(async move {
+                // Held while the body drains too, as a fetch's is (review L3).
                 let permit = Arc::new(permit);
+                let _permit = permit.clone();
                 let response =
                     crate::admission::nested(Some(permit), dispatch.dispatch(request)).await;
                 let cache = response

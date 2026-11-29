@@ -139,8 +139,13 @@ pub struct NativeBufferBudget {
     refused: [AtomicU64; KINDS],
     /// Bytes the reclaimer gave up for reservations that found no room.
     reclaimed: AtomicU64,
-    reclaimer: std::sync::OnceLock<std::sync::Weak<dyn Reclaim>>,
+    reclaimer: std::sync::RwLock<Option<std::sync::Weak<dyn Reclaim>>>,
 }
+
+/// How often a waiting reservation asks the reclaimer again: bodies a
+/// response was sending when the wait began become reclaimable once it has
+/// sent them.
+const RECLAIM_POLL: Duration = Duration::from_millis(25);
 
 impl std::fmt::Debug for NativeBufferBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -199,18 +204,51 @@ impl NativeBufferBudget {
             waits: Default::default(),
             refused: Default::default(),
             reclaimed: AtomicU64::new(0),
-            reclaimer: std::sync::OnceLock::new(),
+            reclaimer: std::sync::RwLock::new(None),
         })
     }
 
-    /// Lets the budget take room back from `reclaimer` (set once).
+    /// Lets the budget take room back from `reclaimer` (replacing an
+    /// earlier one: the budget may outlive the app it was first used by).
     pub(crate) fn set_reclaimer(&self, reclaimer: std::sync::Weak<dyn Reclaim>) {
-        let _ = self.reclaimer.set(reclaimer);
+        *self.reclaimer.write().unwrap_or_else(|e| e.into_inner()) = Some(reclaimer);
+    }
+
+    fn reclaimer(&self) -> Option<Arc<dyn Reclaim>> {
+        self.reclaimer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Waits up to `wait` for `units`, keeping its place in the queue; with
+    /// a reclaimer, asks it again every `RECLAIM_POLL` meanwhile.
+    async fn acquire_waiting(&self, units: u32, wait: Duration) -> Option<OwnedSemaphorePermit> {
+        let acquire = self.permits.clone().acquire_many_owned(units);
+        tokio::pin!(acquire);
+        if self.reclaimer().is_none() {
+            return tokio::time::timeout(wait, acquire).await.ok()?.ok();
+        }
+        let deadline = tokio::time::sleep(wait);
+        tokio::pin!(deadline);
+        let mut poll = tokio::time::interval(RECLAIM_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll.tick().await;
+        loop {
+            tokio::select! {
+                permit = &mut acquire => return permit.ok(),
+                () = &mut deadline => return None,
+                _ = poll.tick() => {
+                    self.reclaim(u64::from(units));
+                }
+            }
+        }
     }
 
     /// Asks the reclaimer for `units` of room; whether it gave any.
     fn reclaim(&self, units: u64) -> bool {
-        let Some(reclaimer) = self.reclaimer.get().and_then(std::sync::Weak::upgrade) else {
+        let Some(reclaimer) = self.reclaimer() else {
             return false;
         };
         let shed = reclaimer.shed(units * UNIT);
@@ -275,9 +313,8 @@ impl NativeBufferBudget {
         }
         self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
         let units = self.units_for(bytes);
-        match tokio::time::timeout(self.wait, self.permits.clone().acquire_many_owned(units)).await
-        {
-            Ok(Ok(permit)) => Some(self.granted(permit, kind, bytes)),
+        match self.acquire_waiting(units, self.wait).await {
+            Some(permit) => Some(self.granted(permit, kind, bytes)),
             _ => {
                 self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                 None
@@ -299,8 +336,8 @@ impl NativeBufferBudget {
         }
         self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
         let units = self.units_for(bytes);
-        match tokio::time::timeout(wait, self.permits.clone().acquire_many_owned(units)).await {
-            Ok(Ok(permit)) => Some(self.granted(permit, kind, bytes)),
+        match self.acquire_waiting(units, wait).await {
+            Some(permit) => Some(self.granted(permit, kind, bytes)),
             _ => {
                 self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                 None
@@ -335,13 +372,8 @@ impl NativeBufferBudget {
             Some(acquired) => acquired,
             None => {
                 self.waits[kind.index()].fetch_add(1, Ordering::Relaxed);
-                match tokio::time::timeout(
-                    self.wait,
-                    self.permits.clone().acquire_many_owned(extra),
-                )
-                .await
-                {
-                    Ok(Ok(acquired)) => acquired,
+                match self.acquire_waiting(extra, self.wait).await {
+                    Some(acquired) => acquired,
                     _ => {
                         self.refused[kind.index()].fetch_add(1, Ordering::Relaxed);
                         return false;
