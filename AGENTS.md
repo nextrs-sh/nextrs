@@ -34,6 +34,38 @@ python3 scripts/governance-check.py
 `.gitignore` and the check are guards against accidents, not a security
 boundary: review `git status` and the staged diff yourself.
 
+## Git workflow
+
+`main` changes only through pull requests, and a pull request merges only
+after its required checks pass. A repository ruleset enforces this for
+everyone, administrators included. Do not rely on it alone: a maintainer
+may merge a pull request or switch the working tree while you work.
+
+- **Never commit to `main` or push to it.** Work on a branch made for the
+  task and open a pull request.
+- **Check the current branch right before every commit**
+  (`git branch --show-current`). If it is not the branch you expect, stop:
+  do not commit, and find out what changed first.
+- **Check the destination right before every push**, and name the remote
+  and the branch explicitly:
+
+  ```bash
+  git push origin <branch>
+  ```
+
+  Never run a bare `git push`, and never push with a refspec whose
+  destination is `main`.
+- **Do not merge while required checks are pending or failing**, and do
+  not merge at all unless a maintainer asks for that pull request to be
+  merged.
+- **Use a separate worktree for each concurrent task**
+  (`git worktree add -b <branch> ../<dir> origin/main`), rather than
+  switching branches in a checkout that someone else is using.
+- **Stop at once if the working tree or the branch changes unexpectedly**:
+  a different branch, commits you did not make, or files you did not
+  touch. Report what you found; do not reset, stash, check out or delete
+  anything to get back to the state you expected.
+
 ## Changes
 
 - Do not change runtime behaviour, defaults or the CLI's output as part of
