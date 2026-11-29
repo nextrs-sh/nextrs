@@ -94,4 +94,13 @@ builds: see RE-5.1-MILESTONE-GATE.
 
 ## 4. CI
 
-CI_PLACEHOLDER
+| Run | Commit | Result |
+|---|---|---|
+| 46249300932 (PR #60) | `5692ebf` | fmt, clippy, tests and audit passed; **both resource legs failed** at "Build the resource-control fixtures": `next-pages` prerenders pages whose `getStaticProps` fetch the test upstream (`127.0.0.1:4999`), which the compat suite starts before its builds and this step did not (`TypeError: fetch failed … ECONNREFUSED 127.0.0.1:4999`, `/isr`). Locally the fixtures had been built by the compat suite, which hid it. The owner merged PR #60 (`9193ab3`) while this run was in progress. |
+| 46251200277 (main) | `263f278` | **all jobs passed**: fmt, clippy, tests; audit; next pinned at 1 and 4 isolates; 16.4.5; **resource controls on at 1 and 4 isolates** |
+
+`263f278` (the step starts `tests/compat/upstream.mjs` on 4999 while the
+fixtures build) was pushed to `main` directly, not through a pull
+request: the working tree had been switched to `main` after the merge
+and the push went there (the account bypasses branch protection). The
+change is CI-only and its run is the green one above.

@@ -37,13 +37,13 @@
 | Workspace tests | PASS: **581 passed, 0 failed** (37 ignored, run below). One earlier run failed `a_missing_page_is_regenerated_once_across_isolates` once under load (a readiness race in the test, 15 of 15 alone, untouched code); fixed in `4c7c55e`, then the full run passed |
 | Ignored fixture tests | PASS: **37 of 37** with `--ignored` (dynamic, reliability, memory, proxy, **resource_e2e 10**, cache stress, timers, fetch), against fixtures built by the compat suite |
 | Subprocess fault tests | PASS (in the workspace run: the `run_in_child` cases in heap_limits, supervision and external_memory) |
-| Next.js compatibility CI | PENDING on the PR (main's last run green) |
-| New resource-control CI | PENDING on the PR; locally the comparison suites with every control on: **all 36 suites PASS** (run 2; run 1 on a loaded host was interrupted and had load-related failures that did not reproduce: RE-5.1-RESOURCE-CONTROL-CI §3) |
+| Next.js compatibility CI | PASS: main run 46251200277 (`263f278`), pinned at 1 and 4 isolates and 16.4.5 |
+| New resource-control CI | PASS: main run 46251200277, 1 and 4 isolates (the PR's first run failed at a fixture build, fixed in `263f278`: RE-5.1-RESOURCE-CONTROL-CI §4); locally all 36 comparison suites PASS with every control on |
 | Independent review | DONE: no critical or high; M1 and four lows fixed, the rest documented (RE-5.1-INDEPENDENT-REVIEW) |
 | No unresolved critical/high findings | PASS |
 | No unreserved whole-body prerender allocation with the budget on | PASS: bodies above the whole-read limit stream; the RE-5 exception is gone; 1 434 parity comparisons, 852 streamed bodies, peak ≤ budget (RE-5.1-PRERENDER-BUDGET-CLOSURE) |
 | Correct nested permit lifetime | PASS: permit held by every slot of the render, released after it; invariant sampled under churn; mutation check fails three tests without the fix (RE-5.1-NESTED-PERMIT-LIFETIME) |
-| No new compatibility regressions | PASS locally (above); CI pending |
+| No new compatibility regressions | PASS (local and CI) |
 | No resource reservation leaks | PASS: every new test ends with nothing reserved (budget, permits, overdraft, commitments) |
 | Correct benchmark methodology | PASS: perf scope established and recorded; the invalid image workload's cause found and guarded; strict validation; new workloads valid; exhaustion and recovery checked (RE-5.1-BENCHMARK-METHODOLOGY) |
 | No production default changes | PASS |
@@ -52,8 +52,8 @@
 
 | Area | Verdict | Basis |
 |---|---|---|
-| Implementation readiness | **PASS WITH CONDITIONS** | all of the above; conditions: the PR's CI (compat and the new job at 1 and 4 isolates), owner review |
-| Correctness and compatibility | **PASS WITH CONDITIONS** | 581 + 37 tests, 36 comparison suites with controls on, controls off unchanged; condition: CI |
+| Implementation readiness | **PASS** | all of the above; merged by the owner as PR #60 (`9193ab3`); CI green on main (`263f278`) |
+| Correctness and compatibility | **PASS** | 581 + 37 tests, 36 comparison suites with controls on locally, every CI job on main including the new one at 1 and 4 isolates |
 | Resource enforcement (native budget, nested permits) | **PASS** (process level) | the two documented gaps closed; review fixes tested |
 | Benchmark methodology | **PASS** | attributable sources only; RE-5's conclusions unchanged, two statements corrected |
 | Native Linux campaign | **BLOCKED** | RE-7-ENVIRONMENT-VALIDATION |
@@ -71,6 +71,6 @@
 
 ## Owner decisions
 
-1. Review and merge the RE-5.1 PR (not merged here).
+1. Done by the owner: PR #60 merged (`9193ab3`). `263f278` (CI fix) went to main without a PR (RE-5.1-RESOURCE-CONTROL-CI §4); revert or keep is the owner's call.
 2. Whether the `resource controls on` job becomes a required check.
 3. The RE-7 host session (RE-7-MILESTONE-GATE).

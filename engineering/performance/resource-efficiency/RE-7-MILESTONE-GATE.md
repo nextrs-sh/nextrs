@@ -16,8 +16,8 @@ milestone was started. RE-6 was not started.
 
 | Area | Verdict | Basis |
 |---|---|---|
-| Implementation readiness | **PASS WITH CONDITIONS** | RE-5.1 gate (RE-5.1-MILESTONE-GATE); conditions: owner review of the PR, CI on the PR |
-| Correctness and compatibility | **PASS WITH CONDITIONS** | every workspace, fixture and comparison check passes locally, controls off and on; condition: the PR's CI (new resource job at 1 and 4 isolates) |
+| Implementation readiness | **PASS** | RE-5.1 gate; merged as PR #60; CI green on main |
+| Correctness and compatibility | **PASS** | every workspace, fixture and comparison check, controls off and on, locally and in CI (main run 46251200277) |
 | RAM efficiency | **BLOCKED** | only process-level evidence (RE-5); no container measurement |
 | CPU efficiency | **BLOCKED** | process level only; RE-5's per-request target was not met there |
 | Throughput and latency | **BLOCKED** | process level only |
