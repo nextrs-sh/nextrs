@@ -5,7 +5,7 @@ name: Microbenchmarks
 # runner. Shared runners vary from run to run, so the result is a signal
 # for a reviewer, never a gate (no thresholds; the job cannot fail the
 # pull request). End-to-end performance is measured on a controlled host
-# with benchmarks/phase3a (see engineering/benchmarks.md).
+# with benchmarks/phase3a (see benchmarks/methodology.md).
 
 on:
   pull_request:

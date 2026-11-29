@@ -4,8 +4,8 @@ Controlled, local versions of the two workloads of Velasia Airways' first
 Railway benchmark series (2026-11-25): `static-assets` and `rsc`. They
 compare `next start`'s server (Next.js standalone `server.js` on Node.js
 24.18.0), NextRS 0.1.0-rc.2 and later NextRS builds on **one application
-build**. The findings are in
-[`engineering/performance/series1/`](../../engineering/performance/series1/).
+build**. The published findings are in
+[performance](../../docs/performance.md#a-real-application-static-assets-and-rsc-payloads-2026-11-26).
 
 ## What runs
 

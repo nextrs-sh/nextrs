@@ -13,7 +13,7 @@
 //
 //   node benchmarks/resource/prerender-scale.mjs --bin target/re5-cand-rel/release/nextrs
 //     [--sizes 100,1000,10000,50000] [--modes eager,cache0,cache32,cache0r] [--rounds 1]
-//     [--out engineering/performance/resource-efficiency/results/re5/prerender]
+//     [--out benchmarks/results/resource/prerender]
 //
 // The page cache (file pages read from the build) is charged to a
 // container's cgroup but is reclaimable; RssFile shows only what the
@@ -32,7 +32,7 @@ const bin = resolve(args.bin ?? join(ROOT, "target/release/nextrs"));
 const sizes = String(args.sizes ?? "100,1000,10000,50000").split(",").map(Number);
 const modes = String(args.modes ?? "eager,cache0,cache32").split(",");
 const rounds = Number(args.rounds ?? 1);
-const out = resolve(args.out ?? join(ROOT, "engineering/performance/resource-efficiency/results/re5/prerender"));
+const out = resolve(args.out ?? join(ROOT, "benchmarks/results/resource/prerender"));
 mkdirSync(out, { recursive: true });
 const fixture = join(ROOT, "fixtures/next-prerender-scale");
 let port = 7300 + Math.floor(Math.random() * 500);

@@ -36,7 +36,7 @@ const traffics = String(args.traffic ?? "none,probe,low").split(",");
 const settle = Number(args.settle ?? 15);
 const windowS = Number(args.window ?? 60);
 const extra = args.args ? String(args.args).split(" ").filter(Boolean) : [];
-const out = resolve(args.out ?? join(ROOT, "engineering/performance/resource-efficiency/results/re5/idle-cpu"));
+const out = resolve(args.out ?? join(ROOT, "benchmarks/results/resource/idle-cpu"));
 mkdirSync(out, { recursive: true });
 const project = join(ROOT, "fixtures/next-app");
 const TICK_MS = 10; // USER_HZ = 100
