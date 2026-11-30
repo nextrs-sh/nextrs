@@ -189,7 +189,9 @@ async fn the_builds_handlers_load_and_nothing_else_does() {
 #[tokio::test]
 async fn an_es_module_handler_fails_the_start_with_its_error() {
     let p = project("esm", "export default { marker: 'esm' };\n");
-    let error = start(&p.0).err().expect("refused");
+    let Err(error) = start(&p.0) else {
+        panic!("an ES module handler must stop the start");
+    };
     assert!(
         error.contains("handlers/default.js could not be loaded"),
         "{error}"
