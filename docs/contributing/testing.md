@@ -49,7 +49,7 @@ temporary copy) and runs the suites against both servers:
 
 ```bash
 scripts/compat-suite.sh --isolates 1 --out compat-out \
-  --browser --cache-components --proxy --proxy-combinations --images --pages
+  --browser --cache-components --intercept --proxy --proxy-combinations --images --pages
 scripts/realworld-suite.sh --isolates 1 --out realworld-out --browser
 ```
 
@@ -73,6 +73,7 @@ the same suites on those builds (next start serving the same build).
 | [`data.mjs`](../../tests/compat/data.mjs) | Server-side `fetch` and the data cache through a local upstream ([`upstream.mjs`](../../tests/compat/upstream.mjs)) that counts requests: caching modes, revalidation, tags, cache identity, dedupe, errors, cancellation, sharing across isolates |
 | [`restart.mjs`](../../tests/compat/restart.mjs) | Cache persistence across a restart of both servers: data entries and an ISR page |
 | [`isr.mjs`](../../tests/compat/isr.mjs) | Fresh and stale serving, background regeneration, on-demand params, ISR route handlers, 100 concurrent requests on a stale page, failed regeneration, Server Actions that revalidate, visibility in every isolate, private routes and cache poisoning attempts |
+| [`intercept.mjs`](../../tests/compat/intercept.mjs) | Interception routes ([`next-intercept`](../../fixtures/next-intercept/), default and `basePath` builds): document and RSC requests with and without `Next-URL` from each intercepting level, prefetches and segment prefetches, the intercepting routes' own paths, `Vary`, `x-nextjs-rewritten-path`, a dynamic-segment marker, a Server Action and route handler in the same build, and 240 overlapping requests that differ only by `Next-URL` and identity |
 | [`cache-components.mjs`](../../tests/compat/cache-components.mjs) | `"use cache"`, `cacheLife` and `cacheTag`, sharing across isolates, and an entry across a restart |
 | [`actions.mjs`](../../tests/compat/actions.mjs) | Server Actions: origin (CSRF) and method checks, invalid and foreign action IDs, encrypted closures (valid and tampered), body limits, hostile payloads, concurrent mutations, disconnects, cache invalidation; NextRS's own limits, isolate failure (no replay) and deadlines |
 | [`proxy.mjs`](../../tests/compat/proxy.mjs) | `proxy.ts`: continue, redirects, rewrites, header and cookie changes, matchers with `has`/`missing`, direct responses, errors, bodies, protected prerendered and ISR pages, Server Actions through the proxy (checked against an upstream ledger), internal-header and path-normalization bypass attempts; timeout, stall and abort handling |
@@ -101,6 +102,7 @@ the same suites on those builds (next start serving the same build).
 | [`browser/pages.mjs`](../../tests/browser/pages.mjs) | The Pages Router in Chromium: hydration with the custom App, Document and global CSS, client navigation through `/_next/data`, back/forward and reload, redirects and `notFound` during client navigation, fallback pages, Preview Mode, a protected page reached by the client router |
 | [`browser/pages-i18n.mjs`](../../tests/browser/pages-i18n.mjs) | Native i18n in Chromium: hydration under a locale, switching with `next/link`, client navigation through localized data routes, history, detection from the browser language and the cookie, a protected page, the localized 404 |
 | [`browser/pages-app-gip.mjs`](../../tests/browser/pages-app-gip.mjs) | A custom App's `getInitialProps` in Chromium: hydration, client navigation (initial props computed in the browser or carried by the data route), the redirect, history, the error page |
+| [`browser/intercept.mjs`](../../tests/browser/intercept.mjs) | Interception routes in Chromium: a modal opened by soft navigation, the same URL loaded directly and reloaded, back and forward, closing the modal, a nested slot, a catch-all, interception from nested layouts and a dynamic-segment marker, each also asserted |
 | [`browser/hybrid.mjs`](../../tests/browser/hybrid.mjs) | Navigation between the App Router and the Pages Router: links both ways, back/forward, reload, cookie continuity, authenticated pages in each router, an optimized image |
 
 Each script documents its usage in its header comment. Recorded runs are kept

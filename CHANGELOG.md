@@ -6,6 +6,27 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
+## Unreleased
+
+### Added
+
+- **Interception routes** (experimental): `(.)`, `(..)`, `(..)(..)` and
+  `(...)` segments, with parallel slots and default pages, dynamic and
+  catch-all params and a marker on a dynamic segment. Soft navigations
+  are rewritten to the intercepting route from the `Next-URL` header as
+  `next start` rewrites them; the executor no longer answers `501` for
+  builds that contain them, and Server Actions are routed in them.
+
+### Fixed
+
+- A soft navigation (an RSC request with `Next-URL`) to a path an
+  interception route intercepts answered `500`, even for a build served
+  without the executor: the intercepting route's destination did not
+  compile.
+- Prerendered pages and RSC payloads for paths that could be intercepted
+  now vary on `Next-URL`, as with `next start`, so the client router does
+  not reuse a modal's payload for the page or the page's for the modal.
+
 ## 0.1.0-rc.3
 
 Notes: [`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).

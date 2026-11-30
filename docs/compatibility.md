@@ -62,6 +62,7 @@ use code paths none of them reach.
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
+| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages (also built with `basePath`) |
 
 The suites that compare these fixtures are described in
 [testing.md](contributing/testing.md).
@@ -84,7 +85,7 @@ The suites that compare these fixtures are described in
 | `generateStaticParams` | 🧪 Experimental | Listed params are served prerendered; with the executor, other params are rendered on their first request and cached, or answer `404` with `dynamicParams = false` |
 | Draft Mode (`draftMode()`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Requests with the draft cookie go to Next's handler (on-demand rendering; invalid cookies cleared) instead of the prerender |
 | `instrumentation.ts` (`register`, `onRequestError`) | 🧪 Experimental | Registered by Next's compiled handlers and proxy before they run: once per isolate (N registrations with `--isolates N`) |
-| Server Actions (forms, client calls, bound and closure actions, uploads, redirects, cookies) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal); Node.js runtime only; also on ISR pages; not with interception routes |
+| Server Actions (forms, client calls, bound and closure actions, uploads, redirects, cookies) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal); Node.js runtime only; also on ISR pages and in builds with interception routes |
 | `proxy.ts` / `middleware.ts` (Node.js runtime) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal). Next's compiled proxy runs in the isolate pool before every matched request, prerendered and cached pages included: redirects, rewrites, request and response headers, cookies, direct responses. A proxy error, timeout or isolate failure never falls through to the route |
 | ISR (`revalidate`, on-demand `revalidatePath`/`revalidateTag`/`updateTag`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Next's handler regenerates; pages are stored in the shared cache (persisted with `--cache-dir`) and seen by every isolate |
 | Cache Components (`"use cache"`, `cacheLife`, `cacheTag`) | 🧪 Partial | `"use cache"` functions share one cache across isolates; Partial Prerendering shells are completed by Next's handler. `"use cache: private"` and custom `cacheHandlers` are untested |
@@ -98,10 +99,10 @@ The suites that compare these fixtures are described in
 | Image optimization (`/_next/image`, `next/image`) | 🧪 Experimental | Answered in Rust, no executor needed for public files and static imports: Next's validation, cache keys, headers and 304s; JPEG, PNG, WebP, GIF and TIFF sources; WebP, AVIF, JPEG and PNG output; EXIF orientation and colour profiles; remote sources only where both `images.remotePatterns` and `--net-allow` allow them. AVIF/HEIF and JPEG-compressed TIFF sources are served unchanged (see [Known gaps](#known-gaps)) |
 | Pages Router (`pages/`): pages, `getServerSideProps`, `getStaticProps`/`getStaticPaths`, API routes, `/_next/data` | 🧪 Experimental | Pages without data functions are served from Rust as `next start` serves them; everything else runs Next's compiled page and API handlers (requires `--js-runtime embedded-v8`, otherwise `501`): every `fallback` mode, ISR and on-demand `res.revalidate`, Preview Mode, `getInitialProps`, the custom App, Document, 404, 500 and `_error` pages. Hybrid `app/` + `pages/` builds are supported, as are builds made with a deployment adapter (`NEXT_ADAPTER_PATH`; checked against the build's manifests at startup). Not with the edge runtime |
 | Next's `i18n` config (Pages Router) | 🧪 Experimental | Sub-path and domain locales, `localeDetection`, the `NEXT_LOCALE` cookie and `Accept-Language` (Next's own matching), locale-prefixed pages, data routes, ISR and 404 pages, `basePath` and `trailingSlash`, the proxy, as next start applies them; also from deployment-adapter builds. Domain locales follow the `Host` header only, as in next start |
+| Interception routes (`(.)`, `(..)`, `(..)(..)`, `(...)`) | 🧪 Experimental | A soft navigation's `Next-URL` header selects the intercepting route through the build's interception rewrites, as in `next start`: prerendered intercepting pages are served from Rust, dynamic ones by Next's handler; responses for paths that could be intercepted vary on `Next-URL`. Tested with parallel and nested slots, default pages, dynamic and catch-all params, a marker on a dynamic segment and `basePath`, over HTTP and in Chromium |
 | Edge runtime routes | ⛔ Unsupported | Answers `501` |
 | Edge-runtime middleware | ⛔ Unsupported | Startup refusal |
 | Next's `i18n` config with App Router routes | ⛔ Unsupported | Startup refusal (Next itself deprecates `i18n` with `app/`). Locale routing with `next-intl`'s middleware (no `i18n` config) works |
-| Interception routes (with the executor) | ⛔ Unsupported | Answers `501` |
 
 Every refusal is a `501` response with an `x-nextrs-unsupported` header that
 names the missing feature. NextRS returns this rather than an answer that
@@ -204,6 +205,17 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   the proxy.
   `node:crypto` ciphers other than AES-GCM, and asymmetric `KeyObject`s,
   are not implemented.
+- **Interception routes:** `Next-URL` is a request header any client can
+  send, so it selects which existing intercepting route answers, as with
+  `next start`, also for a document request (which then gets the
+  intercepting route's HTML for the page's URL); it reaches no route that
+  does not exist. Such responses carry `Vary: Next-URL`: a shared cache or
+  CDN in front must honour it (or remove `Next-URL` from document
+  requests). With a
+  `basePath`, `next start` (and NextRS, reproducing it) does not add
+  `Next-URL` to `Vary` for the intercepted page's own path, only for the
+  intercepting route's response. Only the fixture's route shapes have
+  been verified.
 - **Execution limits are per isolate, not per request:** many requests share
   an isolate. A request that keeps the CPU busy past `--js-stall-timeout`
   is stopped by terminating its **whole isolate**, which fails the other
@@ -283,9 +295,10 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   what its handlers render but not its routing headers; NextRS keeps the
   build's throughout. Start both with the build's ID.
 - **Browser verification:** Server Actions, proxies, real-world proxy
-  applications, `next/image`, the Pages Router and navigation between the
-  App Router and the Pages Router are tested in Chromium against
-  `next start`. The other fixture pages are compared by their HTML and RSC
+  applications, `next/image`, the Pages Router, navigation between the
+  App Router and the Pages Router, and interception routes (soft and hard
+  navigation, refresh, history, closing a modal) are tested in Chromium
+  against `next start`. The other fixture pages are compared by their HTML and RSC
   bytes only.
 
 ## Unsupported features
@@ -297,7 +310,6 @@ with Server Actions, ISR or a proxy is refused at startup (unless
 | Edge-runtime middleware | Startup refusal |
 | Edge runtime routes | `501` |
 | Server Actions on the edge runtime | Startup refusal |
-| Interception routes | `501` |
 | `skipProxyUrlNormalize` with a proxy | Startup refusal |
 | WebSocket upgrades on external rewrites | `501` |
 
