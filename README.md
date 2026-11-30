@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="#why-nextrs"><b>Why NextRS?</b></a> ·
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="docs/compatibility.md"><b>Compatibility</b></a> ·
   <a href="#documentation"><b>Docs</b></a> ·
@@ -66,6 +67,44 @@ to run the parts of Next.js that must execute JavaScript. It reads the same
 reference: a response counts as compatible only when it matches what the
 official server returns for the same build.
 
+## Why NextRS?
+
+Node.js is a mature, reliable runtime and remains the standard choice for
+Next.js. NextRS is not an attempt to replace Node.js. It asks a narrower
+question: can a purpose-built production runtime serve Next.js applications
+more efficiently while preserving the framework's behavior?
+
+A production server does more than execute JavaScript. It handles HTTP,
+serves static assets, manages caches, compresses responses and manages
+system resources. Many of these responsibilities do not inherently require
+JavaScript execution. NextRS handles supported serving paths in Rust and
+uses embedded V8 for the Next.js handlers that need JavaScript.
+
+**What we are working toward:**
+
+- **Lower memory consumption.** Reduce runtime overhead and make memory
+  use more predictable, especially in resource-constrained containers.
+- **Better CPU efficiency.** Reduce unnecessary JavaScript work and
+  request-processing overhead.
+- **Predictable performance.** Improve latency consistency and throughput
+  under concurrent workloads.
+- **Lower infrastructure costs.** Explore whether applications can meet
+  the same service requirements with smaller resource budgets.
+- **Next.js compatibility.** Keep `next dev` and `next build`, with no
+  application rewrite for supported features, and use `next start` as the
+  behavioral reference.
+- **Operational simplicity.** Provide explicit controls for concurrency,
+  queues, deadlines, memory, caches and outbound network access, with
+  supervised V8 isolates. See [configuration](docs/configuration.md).
+
+These are engineering goals, not guarantees. NextRS is experimental, and
+some workloads are slower or use more resources than `next start`.
+Compatibility and efficiency must be demonstrated through comparison tests
+and reproducible [benchmarks](#performance).
+
+The goal is not to rewrite Next.js in Rust, but to use Rust where it makes
+sense and JavaScript where it is needed.
+
 ## Quick start
 
 **Requirements:** Linux x86_64 with glibc 2.35 or later (Ubuntu 22.04+,
@@ -104,27 +143,6 @@ NextRS listens on <http://127.0.0.1:3000> by default (`--port`, `--host`).
   Every option is in
   `nextrs start --help` and the
   [configuration reference](docs/configuration.md).
-
-## Why NextRS?
-
-- **The same Next.js workflow.** No new framework, no rewrite and no
-  adapter code in your application. You build with Next.js and keep
-  `next dev`.
-- **A Rust serving layer.** HTTP, routing, static and prerendered responses,
-  compression and image optimization run in a Rust server, without
-  JavaScript on those paths.
-- **Supervised JavaScript execution.** Next.js's handlers run in a pool of
-  embedded V8 isolates with bounded admission, deadlines, a CPU stall
-  watchdog and automatic restart.
-- **Explicit resource controls.** Concurrency, queues, timeouts, request
-  bodies, heap size, caches and outbound network access are each bounded
-  and set from the command line. Outbound network access is off by default.
-  Memory settings for containers are opt-in, and the further resource
-  controls are experimental ([configuration](docs/configuration.md#memory)).
-- **Measured, not assumed.** CI compares NextRS with `next start` response
-  by response on every pull request, and performance is measured against
-  it on published workloads, including the ones where NextRS is slower
-  ([Performance](#performance)).
 
 ## How it works
 
