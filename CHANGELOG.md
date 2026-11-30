@@ -32,6 +32,9 @@ of rc.2 and later are also in [`release/`](release/README.md).
 - Prerendered pages and RSC payloads for paths that could be intercepted
   now vary on `Next-URL`, as with `next start`, so the client router does
   not reuse a modal's payload for the page or the page's for the modal.
+- A promise rejected inside `vm.runInNewContext` (even one handled later)
+  crashed the whole process with a segmentation fault; vm contexts now
+  share the main realm's rejection tracking, as in Node.
 
 ## 0.1.0-rc.3
 
