@@ -15,7 +15,10 @@
 # and npm. --browser also runs the browser-driven Server Action suite
 # (tests/browser: npm ci there, and a Chromium for playwright-core).
 # --cache-components also builds fixtures/next-cache-components (Cache
-# Components on) and runs tests/compat/cache-components.mjs against it.
+# Components on) and runs tests/compat/cache-components.mjs and
+# tests/compat/cache-private.mjs against it, then fixtures/next-cache-handlers
+# (custom cacheHandlers and cacheHandler) three times (default, no-memory,
+# legacy-only) with tests/compat/cache-handlers.mjs.
 # --proxy also builds fixtures/next-proxy (proxy.ts and next.config
 # headers/redirects/rewrites) three times (default, basePath, trailingSlash)
 # and runs tests/compat/proxy.mjs and tests/compat/routing-config.mjs on
@@ -302,6 +305,8 @@ if [[ $cache_components == 1 ]]; then
   start_servers
   run cache-components tests/compat/cache-components.mjs --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --isolates "$isolates" --json "$out/cache-components.json"
+  run cache-private tests/compat/cache-private.mjs --baseline "$baseline" --candidate "$candidate" \
+    --upstream "$NEXTRS_UPSTREAM" --cache-dir "$out/nextrs-cache" --json "$out/cache-private.json"
   cc_ns="cc-$RANDOM"
   node tests/compat/cache-components.mjs --phase prepare --ns "$cc_ns" --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --json "$out/cc-restart-prepare.json" > "$out/cc-restart.txt" 2>&1
@@ -310,6 +315,48 @@ if [[ $cache_components == 1 ]]; then
   node tests/compat/cache-components.mjs --phase verify --ns "$cc_ns" --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --prepared "$out/cc-restart-prepare.json" --json "$out/cc-restart.json" >> "$out/cc-restart.txt" 2>&1
   tail -1 "$out/cc-restart.txt"
+
+  # Custom cache handlers (fixtures/next-cache-handlers): three builds,
+  # each served fresh (handler state is in memory). NextRS runs one
+  # isolate here: a handler's module state is per isolate, as it is per
+  # process in next start, so more isolates are more instances to it.
+  stop_servers
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-cache-handlers"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-cache-handlers"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-cache-handlers" && cp -r app cache-handlers next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  for variant in default no-memory legacy-only; do
+    dist=".next"; [[ $variant != default ]] && dist=".next-$variant"
+    (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-cache-handlers-$variant.log" 2>&1) || {
+      tail -40 "$out/build-cache-handlers-$variant.log"; exit 1;
+    }
+    for port in "$next_port" "$nextrs_port"; do
+      if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+    done
+    (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-cache-handlers.log" 2>&1 &
+    next_pid=$!
+    pids+=($next_pid)
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates 1 \
+      --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" --net-allow-addr 127.0.0.1 \
+      >> "$out/nextrs-cache-handlers.log" 2>&1 &
+    nextrs_pid=$!
+    pids+=($nextrs_pid)
+    for port in "$next_port" "$nextrs_port"; do
+      for _ in $(seq 1 120); do
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" && break
+        sleep 0.25
+      done
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*cache-handlers.log; exit 1; }
+    done
+    run "cache-handlers-$variant" tests/compat/cache-handlers.mjs --baseline "$baseline" --candidate "$candidate" \
+      --upstream "$NEXTRS_UPSTREAM" --variant "$variant" --json "$out/cache-handlers-$variant.json"
+    stop_servers
+  done
 fi
 
 if [[ $proxy == 1 ]]; then
