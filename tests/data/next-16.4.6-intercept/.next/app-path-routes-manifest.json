@@ -1,0 +1,23 @@
+{
+  "/@modal/(.)docs/[...slug]/page": "/(.)docs/[...slug]",
+  "/@modal/(.)photo/[id]/page": "/(.)photo/[id]",
+  "/_global-error/page": "/_global-error",
+  "/_not-found/page": "/_not-found",
+  "/actions/page": "/actions",
+  "/api/health/route": "/api/health",
+  "/api/ping/route": "/api/ping",
+  "/deep/nested/(...)photo/[id]/page": "/deep/nested/(...)photo/[id]",
+  "/deep/nested/page": "/deep/nested",
+  "/docs/[...slug]/page": "/docs/[...slug]",
+  "/feed/(..)photo/[id]/page": "/feed/(..)photo/[id]",
+  "/feed/@panel/(.)item/[id]/page": "/feed/(.)item/[id]",
+  "/feed/item/[id]/page": "/feed/item/[id]",
+  "/feed/page": "/feed",
+  "/page": "/",
+  "/photo/[id]/page": "/photo/[id]",
+  "/shop/cat/(..)(..)photo/[id]/page": "/shop/cat/(..)(..)photo/[id]",
+  "/shop/cat/page": "/shop/cat",
+  "/team/@modal/(.)[member]/page": "/team/(.)[member]",
+  "/team/[member]/page": "/team/[member]",
+  "/team/page": "/team"
+}

@@ -1,0 +1,23 @@
+{
+  "/@modal/(.)docs/[...slug]/page": "app/@modal/(.)docs/[...slug]/page.js",
+  "/@modal/(.)photo/[id]/page": "app/@modal/(.)photo/[id]/page.js",
+  "/_global-error/page": "app/_global-error/page.js",
+  "/_not-found/page": "app/_not-found/page.js",
+  "/actions/page": "app/actions/page.js",
+  "/api/health/route": "app/api/health/route.js",
+  "/api/ping/route": "app/api/ping/route.js",
+  "/deep/nested/(...)photo/[id]/page": "app/deep/nested/(...)photo/[id]/page.js",
+  "/deep/nested/page": "app/deep/nested/page.js",
+  "/docs/[...slug]/page": "app/docs/[...slug]/page.js",
+  "/feed/(..)photo/[id]/page": "app/feed/(..)photo/[id]/page.js",
+  "/feed/@panel/(.)item/[id]/page": "app/feed/@panel/(.)item/[id]/page.js",
+  "/feed/item/[id]/page": "app/feed/item/[id]/page.js",
+  "/feed/page": "app/feed/page.js",
+  "/page": "app/page.js",
+  "/photo/[id]/page": "app/photo/[id]/page.js",
+  "/shop/cat/(..)(..)photo/[id]/page": "app/shop/cat/(..)(..)photo/[id]/page.js",
+  "/shop/cat/page": "app/shop/cat/page.js",
+  "/team/@modal/(.)[member]/page": "app/team/@modal/(.)[member]/page.js",
+  "/team/[member]/page": "app/team/[member]/page.js",
+  "/team/page": "app/team/page.js"
+}
