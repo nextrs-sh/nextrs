@@ -256,8 +256,8 @@ version.
 | `NEXTRS-DOC-107` | `nextrs start` would fail to start (error), or its startup checks were not run (unknown) | Fix the rule, route or file the message names; when not run, start the build with `nextrs start` |
 | `NEXTRS-DOC-108` | Build metadata links outside the build | Run Doctor on a build whose `.next` holds its own files |
 | `NEXTRS-DOC-207`, `-212`, `-217` | Edge-runtime Server Actions, middleware or routes | Use the Node.js runtime (`proxy.ts` instead of edge middleware) |
-| `NEXTRS-DOC-218` | Interception routes (an error when the build runs JavaScript, a warning otherwise) | Not supported by the executor: every route it serves answers `501` |
-| `NEXTRS-DOC-219` | `i18n` config with App Router routes | Use `next-intl`'s middleware instead of Next's `i18n` config |
+| `NEXTRS-DOC-218` | Interception routes (info, experimental) | Nothing to change: soft navigations are rewritten to the intercepting route as `next start` rewrites them |
+| `NEXTRS-DOC-219` | `i18n` config with App Router routes (warning, experimental) | Served as `next start` serves it (App Router routes are not localized); for localized App Router routes use `next-intl`'s middleware instead of Next's `i18n` config |
 | `NEXTRS-DOC-301`, `-302`, `-303` | Native addons, TCP clients, process spawners in server code | Use pure-JavaScript, WebAssembly or `fetch`-based alternatives, or move the work behind an HTTP service |
 | `NEXTRS-DOC-401` | Dynamic routes require `--js-runtime embedded-v8` | Start with `--js-runtime embedded-v8` |
 | `NEXTRS-DOC-404`, `-405` | Cache directory unusable | Choose a directory outside the build and `node_modules`, writable by the service user |

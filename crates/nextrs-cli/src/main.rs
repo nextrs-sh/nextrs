@@ -1191,6 +1191,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 tracing::warn!(message = %d.message, "starting an unsupported Next.js build (--allow-unsupported)");
             }
+            // Next prints the same warning when it loads such a config.
+            if let Some(d) = info
+                .diagnostics
+                .iter()
+                .find(|d| d.code == "i18n-app-router")
+            {
+                tracing::warn!(message = %d.message, "i18n config with App Router routes");
+            }
             let image_options = images.options(network.clone(), &info.project_dir)?;
             if let Some(config) = &info.images
                 && (!config.remote_patterns.is_empty() || !config.domains.is_empty())

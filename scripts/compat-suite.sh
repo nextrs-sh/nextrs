@@ -3,7 +3,7 @@
 # HTTP-level comparison against `next start`:
 #
 #   scripts/compat-suite.sh [--next VERSION] [--isolates N] [--out DIR] [--browser]
-#                           [--cache-components] [--proxy] [--proxy-combinations]
+#                           [--cache-components] [--intercept] [--proxy] [--proxy-combinations]
 #                           [--images] [--only-images] [--pages] [--only-pages]
 #                           [--only-i18n] [--adapter] [--deployment-id ID]
 #
@@ -19,6 +19,10 @@
 # tests/compat/cache-private.mjs against it, then fixtures/next-cache-handlers
 # (custom cacheHandlers and cacheHandler) three times (default, no-memory,
 # legacy-only) with tests/compat/cache-handlers.mjs.
+# --intercept also builds fixtures/next-intercept (interception routes) twice
+# (default, and base-path: basePath "/base") and runs
+# tests/compat/intercept.mjs on each (with --browser,
+# tests/browser/intercept.mjs too).
 # --proxy also builds fixtures/next-proxy (proxy.ts and next.config
 # headers/redirects/rewrites) three times (default, basePath, trailingSlash)
 # and runs tests/compat/proxy.mjs and tests/compat/routing-config.mjs on
@@ -54,8 +58,11 @@
 # (default; no-detect: localeDetection false and no proxy; base-path:
 # basePath with trailingSlash; domains: domain locales) with
 # tests/compat/pages-i18n.mjs on each and, with --browser,
-# tests/browser/pages-i18n.mjs on the default build (--only-i18n runs
-# this last part alone). With --adapter, the next-pages default build and
+# tests/browser/pages-i18n.mjs on the default build; then
+# fixtures/next-i18n-app (the same i18n config beside App Router routes)
+# twice (default; domains) with tests/compat/i18n-app.mjs and, with
+# --browser, tests/browser/i18n-app.mjs on the default build
+# (--only-i18n runs this last part alone). With --adapter, the next-pages default build and
 # next-hybrid are also built with the NextRS deployment adapter
 # (NEXT_ADAPTER_PATH=packages/next-adapter/index.mjs, into .next-adapter)
 # and compared again (next start serving the same adapter build).
@@ -73,6 +80,7 @@ isolates=1
 out=""
 browser=0
 cache_components=0
+intercept=0
 proxy=0
 combinations=0
 images=0
@@ -89,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --out) out="$2"; shift 2 ;;
     --browser) browser=1; shift ;;
     --cache-components) cache_components=1; shift ;;
+    --intercept) intercept=1; shift ;;
     --proxy) proxy=1; shift ;;
     --proxy-combinations) combinations=1; shift ;;
     --images) images=1; shift ;;
@@ -359,6 +368,50 @@ if [[ $cache_components == 1 ]]; then
   done
 fi
 
+if [[ $intercept == 1 ]]; then
+  stop_servers
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-intercept"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-intercept"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-intercept" && cp -r app next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  for variant in default base-path; do
+    dist=".next"; prefix=""
+    [[ $variant != default ]] && dist=".next-$variant" && prefix="/base"
+    (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-intercept-$variant.log" 2>&1) || {
+      tail -40 "$out/build-intercept-$variant.log"; exit 1;
+    }
+    for port in "$next_port" "$nextrs_port"; do
+      if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+    done
+    (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-intercept.log" 2>&1 &
+    next_pid=$!
+    pids+=($next_pid)
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+      --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-intercept.log" 2>&1 &
+    nextrs_pid=$!
+    pids+=($nextrs_pid)
+    for port in "$next_port" "$nextrs_port"; do
+      for _ in $(seq 1 120); do
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$prefix/api/health" && break
+        sleep 0.25
+      done
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$prefix/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*intercept.log; exit 1; }
+    done
+    run "intercept-$variant" tests/compat/intercept.mjs --baseline "$baseline" --candidate "$candidate" \
+      --base-path "$prefix" --json "$out/intercept-$variant.json"
+    if [[ $browser == 1 ]]; then
+      run "browser-intercept-$variant" tests/browser/intercept.mjs --baseline "$baseline" --candidate "$candidate" \
+        --base-path "$prefix" --json "$out/browser-intercept-$variant.json"
+    fi
+    stop_servers
+  done
+fi
+
 if [[ $proxy == 1 ]]; then
   stop_servers
   if [[ -z "$next_version" ]]; then
@@ -598,6 +651,46 @@ if [[ $pages == 1 ]]; then
       --dist "$project/$dist" --variant "$suite_variant" --json "$out/pages-i18n-$variant.json"
     if [[ $browser == 1 && $variant == default ]]; then
       run browser-pages-i18n tests/browser/pages-i18n.mjs --baseline "$baseline" --candidate "$candidate" --json "$out/browser-pages-i18n.json"
+    fi
+    stop_servers
+  done
+
+  # Next's i18n config beside App Router routes (fixtures/next-i18n-app).
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-i18n-app"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-i18n-app"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-i18n-app" && cp -r app pages lib proxy.ts next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  for variant in default domains; do
+    dist=".next"; [[ $variant != default ]] && dist=".next-$variant"
+    (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-i18n-app-$variant.log" 2>&1) || {
+      tail -40 "$out/build-i18n-app-$variant.log"; exit 1;
+    }
+    for port in "$next_port" "$nextrs_port"; do
+      if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+    done
+    (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-i18n-app.log" 2>&1 &
+    next_pid=$!
+    pids+=($next_pid)
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+      --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-i18n-app.log" 2>&1 &
+    nextrs_pid=$!
+    pids+=($nextrs_pid)
+    for port in "$next_port" "$nextrs_port"; do
+      for _ in $(seq 1 120); do
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" && break
+        sleep 0.25
+      done
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*i18n-app.log; exit 1; }
+    done
+    run "i18n-app-$variant" tests/compat/i18n-app.mjs --baseline "$baseline" --candidate "$candidate" \
+      --variant "$variant" --json "$out/i18n-app-$variant.json"
+    if [[ $browser == 1 && $variant == default ]]; then
+      run browser-i18n-app tests/browser/i18n-app.mjs --baseline "$baseline" --candidate "$candidate" --json "$out/browser-i18n-app.json"
     fi
     stop_servers
   done

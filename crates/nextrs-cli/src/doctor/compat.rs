@@ -214,8 +214,7 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
                     "{} Server Actions detected (experimental)",
                     info.server_actions.count
                 ),
-                "Next's compiled action handler runs in embedded V8 (Node.js runtime only; not \
-                 with interception routes).",
+                "Next's compiled action handler runs in embedded V8 (Node.js runtime only).",
             )
             .support(Support::Experimental)
             .inspect_code("server-actions")
@@ -459,24 +458,18 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-218",
-                // Only executor-served routes answer 501: a build that runs
-                // no JavaScript is served as before.
-                if super::needs_javascript(info) {
-                    Level::Error
-                } else {
-                    Level::Warning
-                },
+                Level::Info,
                 c,
-                "Interception routes",
+                format!("{} interception routes (experimental)", intercepting.len()),
                 format!(
-                    "The executor does not support builds with interception routes ({}): their \
-                     dynamic routes answer 501 and Server Actions are not routed. Prerendered \
-                     pages are still served.",
+                    "Soft navigations carrying Next-URL are rewritten to the intercepting route as \
+                     next start rewrites them, and responses for paths that could be intercepted \
+                     vary on Next-URL: {}.",
                     listed(&intercepting, 5)
                 ),
             )
-            .support(Support::Unsupported)
-            .docs(DOCS_COMPAT_UNSUPPORTED),
+            .support(Support::Experimental)
+            .docs(DOCS_COMPAT_MATRIX),
         );
     }
 
@@ -485,18 +478,21 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-219",
-                Level::Error,
+                Level::Warning,
                 c,
-                "Next's i18n config with App Router routes",
-                format!("{}; nextrs start refuses this build.", d.message),
+                "Next's i18n config with App Router routes (experimental)",
+                format!("{}.", d.message),
             )
-            .support(Support::Unsupported)
+            .support(Support::Experimental)
             .inspect_code(d.code)
             .suggest("Use next-intl's middleware for App Router locale routing (no i18n config).")
-            .docs(DOCS_COMPAT_UNSUPPORTED),
+            .docs(DOCS_COMPAT_MATRIX),
         );
     }
-    if let Some(d) = diagnostic("i18n") {
+    // With App Router routes the warning above already reports the config.
+    if let Some(d) = diagnostic("i18n")
+        .filter(|d| d.severity == Severity::Unsupported || diagnostic("i18n-app-router").is_none())
+    {
         out.push(if d.severity == Severity::Unsupported {
             Finding::new(
                 "NEXTRS-DOC-219",
@@ -513,7 +509,7 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
                 "NEXTRS-DOC-219",
                 Level::Info,
                 c,
-                "Pages Router i18n (experimental)",
+                "Next's i18n config (experimental)",
                 d.message.clone(),
             )
             .support(Support::Experimental)

@@ -450,6 +450,7 @@ pub(crate) async fn not_found(
         vary: rsc_vary(state, ctx.headers),
         status: Some(404),
         invocation: locale_invocation(ctx.locale),
+        next_url: false,
     };
     let response = dynamic::render(executor, entry, &policy, ctx.incoming(Body::empty())).await;
     Some(dynamic::frame_for(ctx.version, response))
@@ -495,6 +496,7 @@ async fn server_error(
         vary: rsc_vary(state, ctx.headers),
         status: Some(500),
         invocation: locale_invocation(ctx.locale),
+        next_url: false,
     };
     let response = dynamic::render(executor, entry, &policy, ctx.incoming(Body::empty())).await;
     Some(dynamic::frame_for(ctx.version, response))
@@ -693,6 +695,7 @@ pub(crate) async fn serve(
         },
         status: None,
         invocation,
+        next_url: false,
     };
     #[cfg(feature = "negative-controls")]
     let wrong_uri;

@@ -250,7 +250,7 @@ impl BuildInfo {
     }
 
     /// Whether the build has interception routes (`(.)`, `(..)`,
-    /// `(...)` segments). The executor answers its dynamic routes `501`.
+    /// `(...)` segments).
     pub fn has_interception_routes(&self) -> bool {
         self.routes.iter().any(|route| route.page.contains("/(."))
     }
