@@ -43,6 +43,16 @@ pub(crate) struct BootConfig {
     pub cache_reuse_bytes: u64,
     /// See `ExecutorConfig::build_route_cache`.
     pub build_route_cache: Vec<String>,
+    /// The build's custom cache handler files (`modules.rs`).
+    pub cache_handlers: Vec<BootCacheHandler>,
+}
+
+/// A custom cache handler: its `cacheHandlers` kind, or `None` for the
+/// legacy incremental `cacheHandler`, and its absolute path.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct BootCacheHandler {
+    pub kind: Option<String>,
+    pub path: String,
 }
 
 pub(crate) struct Inbox(pub Rc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Box<Job>>>>);

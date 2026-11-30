@@ -1165,14 +1165,99 @@
     }
 
     async revalidateTag(tags, durations) {
-      tags = (typeof tags === "string" ? [tags] : [...tags]).map(String);
-      if (tags.length === 0) return;
-      const given = durations !== undefined && durations !== null;
-      await ops.op_nextrs_cache_revalidate(tags, given && typeof durations.expire === "number" ? durations.expire : -1, given);
-      syncTags();
+      await revalidateStore(tags, durations);
     }
 
     resetRequestCache() {}
+  }
+
+  // A revalidation recorded in the shared store, which every isolate and
+  // the Rust server (prerendered pages served from memory) read.
+  async function revalidateStore(tags, durations) {
+    tags = (typeof tags === "string" ? [tags] : [...tags]).map(String);
+    if (tags.length === 0) return;
+    const given = durations !== undefined && durations !== null;
+    await ops.op_nextrs_cache_revalidate(tags, given && typeof durations.expire === "number" ? durations.expire : -1, given);
+    syncTags();
+  }
+
+  // The build's custom cache handlers (next.config cacheHandlers and
+  // cacheHandler). Next loads them with import() of their file URL; the
+  // runtime's module loader (src/modules.rs) resolves only these files, to
+  // a synthetic module whose default export comes from this hook: the
+  // CommonJS module, required as every other module is. A legacy
+  // cacheHandler replaces the shared store for ISR and fetch entries, so
+  // the revalidations it receives would never reach the store, which the
+  // Rust server and the "use cache" handler read: its revalidateTag also
+  // records them there.
+  const cacheHandlerFiles = new Map((boot.cacheHandlers ?? []).map((handler) => [handler.path, handler]));
+  const revalidatingHandlers = new WeakMap();
+  // Next takes `(await import(url)).default || module`, then
+  // interopDefault's `.default || value`: the class it constructs is the
+  // CommonJS export's `default` when there is one, else the export.
+  function withStoreRevalidation(exported) {
+    const Handler = exported?.default || exported;
+    if (typeof Handler !== "function" || !boot.cache) return exported;
+    let wrapped = revalidatingHandlers.get(Handler);
+    if (!wrapped) {
+      // A Proxy keeps the class itself (statics, private members, name,
+      // instanceof); every instance's revalidateTag is wrapped after
+      // construction, so an own-property method or a constructor that
+      // returns another object is covered too.
+      wrapped = new Proxy(Handler, {
+        construct(target, args, newTarget) {
+          const instance = Reflect.construct(target, args, newTarget === wrapped ? target : newTarget);
+          const original = instance?.revalidateTag;
+          if (typeof original === "function") {
+            try {
+              Object.defineProperty(instance, "revalidateTag", {
+                value: async function revalidateTag(...tagArgs) {
+                  try {
+                    return await original.apply(this, tagArgs);
+                  } finally {
+                    await revalidateStore(...tagArgs);
+                  }
+                },
+                writable: true,
+                configurable: true,
+              });
+            } catch {
+              ops.op_nextrs_diagnostic("cache", "the cacheHandler instance cannot be extended: its revalidations do not reach NextRS's shared cache");
+            }
+          }
+          return instance;
+        },
+      });
+      revalidatingHandlers.set(Handler, wrapped);
+    }
+    return exported?.default ? { ...exported, default: wrapped } : wrapped;
+  }
+  function installCacheHandlerHook() {
+    if (cacheHandlerFiles.size === 0) return;
+    Object.defineProperty(globalThis, Symbol.for("nextrs.cacheHandlerModule"), {
+      value(file) {
+        const handler = cacheHandlerFiles.get(file);
+        if (!handler) throw new TypeError(`not a cache handler of this build: ${file}`);
+        const exported = rootRequire(file);
+        return handler.kind === null ? withStoreRevalidation(exported) : exported;
+      },
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    });
+  }
+  // Loaded once at startup: a handler that cannot load (an ES module, a
+  // missing package, a Node.js API NextRS does not provide) fails the
+  // isolate's start with its own error, instead of every request.
+  function preloadCacheHandlers() {
+    for (const file of cacheHandlerFiles.keys()) {
+      try {
+        rootRequire(file);
+      } catch (error) {
+        const message = error instanceof SyntaxError ? `${errorText(error)} (NextRS loads cache handlers as CommonJS modules)` : errorText(error);
+        throw new Error(`cache handler ${file} could not be loaded: ${message}`);
+      }
+    }
   }
 
   // The "use cache" handler (Cache Components), offered as DefaultCache on
@@ -1306,8 +1391,19 @@
     delete globalThis.__nextrsInternal;
     delete globalThis.Deno;
     if (boot.cache) {
+      // cacheMaxMemorySize: 0 makes Next's built-in "use cache" handler a
+      // no-op (createDefaultCacheHandler(0)): then none is offered, and
+      // Next creates that no-op itself.
+      let config;
+      try {
+        config = rootRequire(path.join(distDir, "required-server-files.json")).config;
+      } catch {
+        config = undefined;
+      }
+      const handlers = { FetchCache: NextRSCacheHandler };
+      if (config?.cacheMaxMemorySize !== 0) handlers.DefaultCache = nextrsUseCache;
       Object.defineProperty(globalThis, Symbol.for("@next/cache-handlers"), {
-        value: { FetchCache: NextRSCacheHandler, DefaultCache: nextrsUseCache },
+        value: handlers,
         writable: true,
         enumerable: false,
         configurable: true,
@@ -1317,6 +1413,7 @@
       // Next's official adapter bootstrap: AsyncLocalStorage global,
       // require hooks, crypto polyfills, error handling.
       if (boot.bootstrap) rootRequire(boot.bootstrap);
+      installCacheHandlerHook();
     } catch (error) {
       ops.op_nextrs_ready(errorText(error));
       return;
@@ -1329,6 +1426,13 @@
     }
     registerInstrumentation().then(
       () => {
+        // After register(), as next start loads them on the first request.
+        try {
+          preloadCacheHandlers();
+        } catch (error) {
+          ops.op_nextrs_ready(errorText(error));
+          return;
+        }
         ops.op_nextrs_ready(null);
         loop().catch((error) => core.reportUnhandledException(error));
       },
