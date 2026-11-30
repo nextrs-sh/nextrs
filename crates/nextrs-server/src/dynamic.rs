@@ -42,6 +42,11 @@ pub(crate) struct AppPathPolicy<'a> {
     /// The status before the handler runs (404 for the not-found page).
     pub status: Option<u16>,
     pub invocation: nextrs_runtime::Invocation,
+    /// The routed path could be intercepted (base-server's
+    /// `pathCouldBeIntercepted`): Next-URL then reaches the handler, which
+    /// renders the intercepting route's response from it. Otherwise next
+    /// start removes it before rendering.
+    pub next_url: bool,
 }
 
 pub(crate) struct Incoming<'a> {
@@ -133,14 +138,15 @@ async fn render_in_isolate(
     let request = RenderRequest {
         method: method.as_str().to_owned(),
         url,
-        // Fixture builds have no interception routes, so next start drops
-        // Next-URL before rendering; responses then cannot depend on it.
-        // The proxy sees it (it passes it on to the route's request, where
+        // next start drops Next-URL before rendering a path that cannot
+        // be intercepted, so such responses cannot depend on it. The proxy
+        // always sees it (it passes it on to the route's request, where
         // the RSC cache-busting check reads it).
         headers: headers
             .iter()
             .filter(|(name, _)| {
                 *name != "next-url"
+                    || policy.next_url
                     || matches!(policy.invocation, nextrs_runtime::Invocation::Proxy { .. })
             })
             .map(|(name, value)| {

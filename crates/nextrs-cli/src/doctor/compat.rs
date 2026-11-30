@@ -214,8 +214,7 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
                     "{} Server Actions detected (experimental)",
                     info.server_actions.count
                 ),
-                "Next's compiled action handler runs in embedded V8 (Node.js runtime only; not \
-                 with interception routes).",
+                "Next's compiled action handler runs in embedded V8 (Node.js runtime only).",
             )
             .support(Support::Experimental)
             .inspect_code("server-actions")
@@ -451,24 +450,18 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-218",
-                // Only executor-served routes answer 501: a build that runs
-                // no JavaScript is served as before.
-                if super::needs_javascript(info) {
-                    Level::Error
-                } else {
-                    Level::Warning
-                },
+                Level::Info,
                 c,
-                "Interception routes",
+                format!("{} interception routes (experimental)", intercepting.len()),
                 format!(
-                    "The executor does not support builds with interception routes ({}): their \
-                     dynamic routes answer 501 and Server Actions are not routed. Prerendered \
-                     pages are still served.",
+                    "Soft navigations carrying Next-URL are rewritten to the intercepting route as \
+                     next start rewrites them, and responses for paths that could be intercepted \
+                     vary on Next-URL: {}.",
                     listed(&intercepting, 5)
                 ),
             )
-            .support(Support::Unsupported)
-            .docs(DOCS_COMPAT_UNSUPPORTED),
+            .support(Support::Experimental)
+            .docs(DOCS_COMPAT_MATRIX),
         );
     }
 

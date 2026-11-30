@@ -1,0 +1,16 @@
+{
+  "node": {
+    "40b717f556f6629a13c560d8ef808eb1ea9b50f522": {
+      "workers": {
+        "app/actions/page": {
+          "moduleId": 21249,
+          "async": false
+        }
+      },
+      "filename": "app/actions/actions.ts",
+      "exportedName": "like"
+    }
+  },
+  "edge": {},
+  "encryptionKey": "redacted"
+}

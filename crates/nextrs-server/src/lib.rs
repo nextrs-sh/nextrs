@@ -474,9 +474,14 @@ struct AppState {
     /// `experimental.proxyTimeout` for external rewrites.
     proxy_timeout: Option<std::time::Duration>,
     forwarded: ForwardedHeaders,
-    /// `(.)`-style segments: responses then vary on `Next-URL`, which the
-    /// executor path does not implement.
-    has_interception_routes: bool,
+    /// The sources of the build's interception rewrites (base-server's
+    /// `interceptionRoutePatterns`: `beforeFiles` rewrites conditioned on
+    /// the `Next-URL` header). A response for a path one of them matches,
+    /// or for an intercepting route itself, varies on `Next-URL`.
+    interception_patterns: Vec<fancy_regex::Regex>,
+    /// `rsc.vary_header` with `next-url` appended, for those responses.
+    rsc_vary_intercepted: String,
+    rsc_vary_intercepted_value: Option<HeaderValue>,
     rules: CompiledRules,
     proxy: Option<ProxyRuntime>,
     /// A proxy or a `has`/`missing` rule reads the request's headers.
@@ -958,7 +963,14 @@ impl AppState {
             public_root,
             pages,
             not_found,
-            has_interception_routes: info.has_interception_routes(),
+            interception_patterns: interception_patterns(&info.routing),
+            rsc_vary_intercepted: format!("{}, {}", info.rsc.vary_header, rsc::NEXT_URL_HEADER),
+            rsc_vary_intercepted_value: HeaderValue::from_str(&format!(
+                "{}, {}",
+                info.rsc.vary_header,
+                rsc::NEXT_URL_HEADER
+            ))
+            .ok(),
             routes,
             executor: None,
             max_request_body: DEFAULT_MAX_REQUEST_BODY,
@@ -1468,6 +1480,7 @@ async fn serve_resolved(
                 true,
                 headers,
                 method,
+                state.rsc_vary.as_ref(),
             )
             .await
         }
@@ -1597,9 +1610,10 @@ async fn serve_resolved(
                        invocation: nextrs_runtime::Invocation| {
                 let policy = dynamic::AppPathPolicy {
                     headers: &initial,
-                    vary: Some(&state.rsc.vary_header),
+                    vary: Some(state.app_vary(path)),
                     status,
                     invocation,
+                    next_url: state.could_be_intercepted(path),
                 };
                 let entry = entry.to_path_buf();
                 let request_path = &request_path;
@@ -1684,7 +1698,16 @@ async fn serve_resolved(
                     }
                 }
                 if rsc::is_rsc_request(headers, &state.rsc.header) {
-                    return serve_rsc(state, page, &request_path, query, headers, method).await;
+                    return serve_rsc(
+                        state,
+                        page,
+                        &request_path,
+                        query,
+                        headers,
+                        method,
+                        state.app_vary_value(path),
+                    )
+                    .await;
                 }
                 if let Some(html) = &page.html {
                     let mut response = prerendered(
@@ -1696,6 +1719,7 @@ async fn serve_resolved(
                         true,
                         headers,
                         method,
+                        state.app_vary_value(path),
                     )
                     .await;
                     // Next's handler names the route a data request matched.
@@ -1710,12 +1734,6 @@ async fn serve_resolved(
                 }
             }
             if let (Some(_), Some(entry)) = (&state.executor, executable_entry(route)) {
-                if state.has_interception_routes {
-                    return unsupported(
-                        "interception-routes",
-                        "builds with interception routes are not supported by the NextRS executor",
-                    );
-                }
                 // base-server validates the cache-busting parameter of an
                 // RSC request before rendering any route module it serves:
                 // App Router pages and route handlers alike, for every
@@ -1848,7 +1866,6 @@ async fn not_found_render(
         || (readonly && rsc)
         || (readonly && state.not_found.is_none()))
         && let Some(executor) = &state.executor
-        && !state.has_interception_routes
         && let Some(entry) = state
             .routes
             .iter()
@@ -1863,9 +1880,10 @@ async fn not_found_render(
         }
         let policy = dynamic::AppPathPolicy {
             headers: &headers_404,
-            vary: Some(&state.rsc.vary_header),
+            vary: Some(state.app_vary(real)),
             status: Some(404),
             invocation: invocation_for(state, resolved, "/_not-found", real),
+            next_url: state.could_be_intercepted(real),
         };
         let response = dynamic::render(executor, entry, &policy, incoming).await;
         return dynamic::frame_for(version, response);
@@ -1931,6 +1949,7 @@ async fn not_found_render(
                 true,
                 headers,
                 method,
+                state.rsc_vary.as_ref(),
             )
             .await
         }
@@ -1968,6 +1987,7 @@ pub(crate) async fn render_not_found_for_handler(
             true,
             ctx.headers,
             ctx.method,
+            state.rsc_vary.as_ref(),
         )
         .await;
         let headers = response.headers_mut();
@@ -2191,6 +2211,40 @@ impl AppState {
         })
     }
 
+    /// base-server's `pathCouldBeIntercepted(resolvedPathname)`: `path`
+    /// (the routed path without the basePath, as base-server sees it) is
+    /// an intercepting route's own or matches a source of an interception
+    /// rewrite. Next tests the rewrites' basePath-prefixed sources against
+    /// the path without it, so with a basePath usually only intercepting
+    /// routes match; that is reproduced.
+    fn could_be_intercepted(&self, path: &str) -> bool {
+        // isInterceptionRouteAppPath, cheaply ruled out first: every marker
+        // contains "(.".
+        (path.contains("(.") && routing::is_interception_route_app_path(path))
+            || self
+                .interception_patterns
+                .iter()
+                .any(|regex| regex.is_match(path).unwrap_or(false))
+    }
+
+    /// The `Vary` base-server sets for an App Router response for `path`
+    /// (setVaryHeader).
+    fn app_vary(&self, path: &str) -> &str {
+        if self.could_be_intercepted(path) {
+            &self.rsc_vary_intercepted
+        } else {
+            &self.rsc.vary_header
+        }
+    }
+
+    fn app_vary_value(&self, path: &str) -> Option<&HeaderValue> {
+        if self.could_be_intercepted(path) {
+            self.rsc_vary_intercepted_value.as_ref()
+        } else {
+            self.rsc_vary.as_ref()
+        }
+    }
+
     /// The addressable route for `path`, as Next's router picks it: a
     /// route without parameters first, then dynamic routes in
     /// routes-manifest order (which Next sorts by specificity).
@@ -2228,14 +2282,35 @@ impl AppState {
     /// App Router page serving it (prerendered, ISR or dynamic) on the
     /// Node.js runtime.
     fn action_entry(&self, path: &str) -> Option<&Path> {
-        if self.has_interception_routes {
-            return None;
-        }
         let route = self.route_for(path)?;
         (route.kind == RouteKind::AppPage && route.runtime == Runtime::Nodejs)
             .then_some(route.entry.as_deref())
             .flatten()
     }
+}
+
+/// base-server's `interceptionRoutePatterns`: the source regexes of the
+/// `beforeFiles` rewrites whose first condition is the `Next-URL` header
+/// (`isInterceptionRouteRewrite`). A regex Rust cannot compile is skipped
+/// with a warning: its path then never varies on `Next-URL` here.
+fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_regex::Regex> {
+    routing
+        .before_files
+        .iter()
+        // `rewrite.has?.[0]?.key === NEXT_URL`, whatever the condition's type.
+        .filter(|rule| {
+            rule.has
+                .first()
+                .is_some_and(|has| has.key.as_deref() == Some(rsc::NEXT_URL_HEADER))
+        })
+        .filter_map(|rule| match fancy_regex::Regex::new(&rule.regex) {
+            Ok(regex) => Some(regex),
+            Err(error) => {
+                tracing::warn!(source = %rule.source, %error, "interception rewrite regex not usable");
+                None
+            }
+        })
+        .collect()
 }
 
 /// Routes the executor runs with Next's compiled handler: App Router pages
@@ -2292,6 +2367,7 @@ async fn serve_rsc(
     query: Option<&str>,
     headers: &HeaderMap,
     method: &Method,
+    vary: Option<&HeaderValue>,
 ) -> Response {
     let router = RouterHeaders::from_headers(
         headers,
@@ -2319,6 +2395,7 @@ async fn serve_rsc(
                 false,
                 headers,
                 method,
+                vary,
             )
             .await
         }
@@ -2339,13 +2416,14 @@ async fn prerendered(
     is_html: bool,
     request: &HeaderMap,
     method: &Method,
+    vary: Option<&HeaderValue>,
 ) -> Response {
     let mut response = Response::new(Body::empty());
     // Sized once for what follows (the stored headers, Vary, the cache
     // and type headers, ETag, length, X-Powered-By), instead of growing.
     *response.headers_mut() = HeaderMap::with_capacity(cached.headers.len() + 8);
     let headers = response.headers_mut();
-    if let Some(vary) = &state.rsc_vary {
+    if let Some(vary) = vary {
         headers.insert(header::VARY, vary.clone());
     }
     headers.insert("x-nextjs-cache", HeaderValue::from_static("HIT"));
