@@ -281,18 +281,20 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
             message.push_str(&format!("{ppr} Partial Prerendering shells. "));
         }
         message.push_str(
-            "\"use cache\" functions share one cache across isolates and Partial Prerendering \
-             shells are completed by Next's handler; \"use cache: private\" is untested.",
+            "\"use cache\" and \"use cache: remote\" functions share one cache across isolates \
+             (unless custom cacheHandlers replace it), \"use cache: private\" results stay in \
+             their request as in next start, and Partial Prerendering shells are completed by \
+             Next's handler.",
         );
         out.push(
             Finding::new(
                 "NEXTRS-DOC-209",
                 Level::Info,
                 c,
-                "Cache Components (partial support)",
+                "Cache Components (experimental)",
                 message,
             )
-            .support(Support::Partial)
+            .support(Support::Experimental)
             .docs(DOCS_COMPAT_MATRIX),
         );
     }
@@ -300,14 +302,20 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-210",
-                Level::Unknown,
+                Level::Warning,
                 c,
-                "Custom cache handler not tested",
-                "next.config sets cacheHandler or cacheHandlers; no NextRS compatibility suite \
-                 covers custom handlers.",
+                "Custom cache handlers (experimental)",
+                "next.config sets cacheHandler or cacheHandlers. NextRS loads them as CommonJS \
+                 modules in every isolate (refusing to start when one cannot load, such as an ES \
+                 module), so in-memory handler state is per isolate. A handler runs with NextRS's \
+                 Node.js layer: clients that need TCP sockets (Redis, databases) fail when they \
+                 connect.",
             )
-            .support(Support::Unknown)
-            .suggest("Test caching and revalidation against next start before relying on them.")
+            .support(Support::Experimental)
+            .suggest(
+                "Use a handler written in CommonJS that reaches its store over fetch, or keep \
+                 --isolates 1 for an in-memory handler.",
+            )
             .docs(DOCS_COMPAT_MATRIX),
         );
     }
