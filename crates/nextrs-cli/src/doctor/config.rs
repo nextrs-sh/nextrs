@@ -14,13 +14,13 @@ use super::{DOCS_CONFIG, DOCS_SECURITY, DoctorArgs, needs_javascript};
 use crate::JsRuntime;
 
 const DOCS_NETWORK: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md#outbound-network";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md#outbound-network";
 const DOCS_CACHE: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md#cache";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md#cache";
 const DOCS_PROXIES: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md#reverse-proxies";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md#reverse-proxies";
 const DOCS_IMAGES: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md#image-optimization";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md#image-optimization";
 
 /// `access(2)` for writing into a directory, without creating anything.
 fn writable_dir(path: &Path) -> bool {

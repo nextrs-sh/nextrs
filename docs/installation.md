@@ -12,10 +12,6 @@ compiler: every channel delivers the same precompiled binary.
 >   candidate by its exact version, as below.
 > - **GitHub:** [Releases](https://github.com/nextrs-sh/nextrs/releases),
 >   with the archive, its checksum and manifest.
->
-> The commands below name **0.1.0-rc.3**, the next release candidate,
-> which is not published yet. Until it is, use **0.1.0-rc.2**, the
-> current one (it has no `nextrs doctor`).
 
 ## Contents
 

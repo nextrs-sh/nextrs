@@ -52,16 +52,57 @@ async function waitFor(page, selector, expected) {
 // order varies from run to run).
 const distinct = (seen) => [...new Set(seen.map((d) => `${d.status} ${d.path}${d.search}`))].sort();
 
-// The /_next/data requests a page sent, and how they were answered.
+// The /_next/data requests a page sent, and how they were answered (`seen`),
+// with the requests not yet answered, for settle(). A request counts as
+// answered at its response, not when its body is read: Next leaves the body
+// of some prefetches unread (after a navigation to an ISR page, for one), and
+// the browser then never reports those requests as finished.
 function trackData(page) {
   const seen = [];
+  const unanswered = new Set();
+  let sent = 0;
+  const isData = (url) => new URL(url).pathname.includes("/_next/data/");
+  page.on("request", (request) => {
+    if (!isData(request.url())) return;
+    unanswered.add(request);
+    sent++;
+  });
+  page.on("requestfailed", (request) => unanswered.delete(request));
   page.on("response", (response) => {
     const url = new URL(response.url());
     if (!url.pathname.includes("/_next/data/")) return;
     const pathname = basePath && url.pathname.startsWith(`${basePath}/`) ? url.pathname.slice(basePath.length) : url.pathname;
     seen.push({ path: pathname.replace(/\/_next\/data\/[^/]+\//, "/_next/data/BUILD/"), search: url.search, status: response.status() });
+    unanswered.delete(response.request());
   });
-  return seen;
+  return { seen, idle: () => unanswered.size === 0, sent: () => sent };
+}
+
+// Waits until the page's /_next/data activity has settled: two rendering
+// frames and then an idle period pass with every data request answered and
+// none sent meanwhile. next/link prefetches the links in view from a React
+// effect that follows an IntersectionObserver notification, so when a
+// navigation finishes, a prefetch can still be unsent or unanswered: a
+// snapshot taken then depends on the browser's and the runner's timing,
+// not on the server. Intersection notifications are delivered in a frame's
+// rendering steps and the effects run in tasks before the next idle period,
+// so once a pass changes nothing, every prefetch the page makes for the
+// links in view has been sent and answered.
+async function settle(page, data) {
+  const deadline = Date.now() + TIMEOUT;
+  for (;;) {
+    const before = data.sent();
+    const starved = await page.evaluate(
+      (timeout) =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback((idle) => resolve(idle.didTimeout), { timeout }))),
+        ),
+      TIMEOUT,
+    );
+    if (starved) throw new Error(`the page was not idle for ${TIMEOUT} ms at ${pathOf(page)}`);
+    if (data.idle() && data.sent() === before) return;
+    if (Date.now() > deadline) throw new Error(`/_next/data requests did not settle at ${pathOf(page)}`);
+  }
 }
 
 // The Pages Router client is hydrated once its router exists and is ready
@@ -88,7 +129,8 @@ const scenarios = {
     await hydrated(page);
     await page.click("#link-book");
     await waitFor(page, "#title", "Book 42");
-    return { url: pathOf(page), slug: await text(page, "#slug"), query: await text(page, "#query"), data: distinct(data) };
+    await settle(page, data);
+    return { url: pathOf(page), slug: await text(page, "#slug"), query: await text(page, "#query"), data: distinct(data.seen) };
   },
   async "client-nav-ssg-and-isr"(page, base) {
     const data = trackData(page);
@@ -100,7 +142,8 @@ const scenarios = {
     await waitFor(page, "#title", "SSG static");
     await page.click("#link-isr");
     await waitFor(page, "#title", "Pages ISR");
-    return { url: pathOf(page), data: distinct(data) };
+    await settle(page, data);
+    return { url: pathOf(page), data: distinct(data.seen) };
   },
   async "back-forward-reload"(page, base) {
     await page.goto(`${base}${basePath}/`);

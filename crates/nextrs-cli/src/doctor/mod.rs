@@ -34,17 +34,18 @@ use nextrs_adapter::{BuildInfo, InspectOptions, MetadataSource, Rendering};
 use report::{EnvironmentInfo, Finding, ProjectInfo, Report};
 
 pub(crate) const DOCS_COMPAT_MATRIX: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/compatibility.md#capability-matrix";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/compatibility.md#capability-matrix";
 pub(crate) const DOCS_COMPAT_GAPS: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/compatibility.md#known-gaps";
-pub(crate) const DOCS_COMPAT_UNSUPPORTED: &str = "https://github.com/nextrs-sh/nextrs/blob/main/engineering/compatibility.md#unsupported-features";
-pub(crate) const DOCS_COMPAT_VERSIONS: &str = "https://github.com/nextrs-sh/nextrs/blob/main/engineering/compatibility.md#tested-versions-and-fixtures";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/compatibility.md#known-gaps";
+pub(crate) const DOCS_COMPAT_UNSUPPORTED: &str =
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/compatibility.md#unsupported-features";
+pub(crate) const DOCS_COMPAT_VERSIONS: &str = "https://github.com/nextrs-sh/nextrs/blob/main/docs/compatibility.md#tested-versions-and-fixtures";
 pub(crate) const DOCS_CONFIG: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/configuration.md";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/configuration.md";
 pub(crate) const DOCS_INSTALL: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/installation.md";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/installation.md";
 pub(crate) const DOCS_SECURITY: &str =
-    "https://github.com/nextrs-sh/nextrs/blob/main/engineering/security.md";
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/security.md";
 
 /// Exit code for invalid arguments or a check that could not run (clap
 /// uses it for argument errors too).

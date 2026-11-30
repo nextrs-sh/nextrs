@@ -77,7 +77,7 @@ In your Next.js application:
 
 ```bash
 # 1. Install the current release candidate (prereleases use exact versions)
-npm install --save-dev @nextrs/cli@0.1.0-rc.2
+npm install --save-dev @nextrs/cli@0.1.0-rc.3
 
 # 2. Build with Next.js, as usual
 npx next build
@@ -91,9 +91,9 @@ npx nextrs start . --js-runtime embedded-v8
 
 NextRS listens on <http://127.0.0.1:3000> by default (`--port`, `--host`).
 
-- **`nextrs doctor`**, a read-only compatibility check of your project,
-  build and planned options, arrives in **0.1.0-rc.3** (merged, not yet
-  published). It is not in rc.2. See [Doctor](docs/cli/doctor.md).
+- **`nextrs doctor .`** is a read-only check of your project, build and
+  planned options: what to change before you serve it. See
+  [Doctor](docs/cli/doctor.md).
 - **pnpm** works the same way: `pnpm add -D @nextrs/cli@<version>`, then
   `pnpm exec nextrs …`.
 - **In production,** start `./node_modules/.bin/nextrs` directly, not
@@ -119,6 +119,8 @@ NextRS listens on <http://127.0.0.1:3000> by default (`--port`, `--host`).
 - **Explicit resource controls.** Concurrency, queues, timeouts, request
   bodies, heap size, caches and outbound network access are each bounded
   and set from the command line. Outbound network access is off by default.
+  Memory settings for containers are opt-in, and the further resource
+  controls are experimental ([configuration](docs/configuration.md#memory)).
 - **Measured, not assumed.** CI compares NextRS with `next start` response
   by response on every pull request, and performance is measured against
   it on published workloads, including the ones where NextRS is slower
@@ -171,7 +173,8 @@ on the test applications, with the gaps the matrix lists.
 | **Images** | `/_next/image` in Rust, without `sharp`, within a memory budget | Experimental |
 | **HTTP** | gzip compression with a cache, byte ranges, conditional requests, `deploymentId` | Experimental |
 | **Operations** | Multi-isolate pool with supervision, outbound network policy, health and readiness probes, Prometheus metrics, JSON logs | Experimental |
-| **Diagnostics** | `nextrs doctor`: read-only checks of the project, build, Node.js API use and runtime options | In 0.1.0-rc.3 (unreleased) |
+| **Memory and resources** | Container-sized V8 heaps, memory reclamation and the `balanced` and `low-memory` profiles (opt-in); memory-aware admission, buffer budgets and file-backed prerendering (off by default) | Opt-in; experimental |
+| **Diagnostics** | `nextrs doctor`: read-only checks of the project, build, Node.js API use and runtime options | Experimental |
 
 **Not supported:** the edge runtime, interception routes, Next.js's `i18n`
 config with App Router routes, and WebSockets through external rewrites.
@@ -217,11 +220,11 @@ conclusions. [Results, environment and raw data →](docs/performance.md) · [Me
 | | |
 |---|---|
 | **Stage** | Experimental, developed in the open. Not production-ready; binds to `127.0.0.1` by default. |
-| **Published release** | [v0.1.0-rc.2](https://github.com/nextrs-sh/nextrs/releases), a prerelease, on GitHub Releases and on npm as `@nextrs/cli` (dist-tag `next`). |
+| **Published release** | [v0.1.0-rc.3](https://github.com/nextrs-sh/nextrs/releases), a prerelease, on GitHub Releases and on npm as `@nextrs/cli` (dist-tag `next`). |
 | **Platform** | Linux x86_64, glibc 2.35+. macOS, Windows, arm64 and musl are refused. |
 | **Next.js** | 16.4.6 (CI baseline) and 16.4.5, React 19.3.1. Other 16.x start with a warning; other majors are refused. |
 | **Tested on** | Test applications compared response by response with `next start`, independent sample applications, and the unchanged [Velasia Airways](https://github.com/nextrs-sh/velasia-airways) storefront: 101 of 111 browser tests passed at 1 and 4 isolates on November 18, 2026, with 10 mobile-only tests skipped by design ([results](benchmarks/certification/results/velasia-airways/)). |
-| **Not yet done** | Production use, cloud certification, per-request CPU limits. See [known gaps](docs/compatibility.md#known-gaps) and [security](docs/security.md). |
+| **Not yet done** | Production use, cloud certification, per-request CPU limits, a validated memory envelope for small containers. See [known gaps](docs/compatibility.md#known-gaps) and [security](docs/security.md). |
 
 ## Roadmap
 
@@ -233,10 +236,10 @@ what the comparison suites and measurements show.
 
 | Theme | Direction |
 |---|---|
-| **Developer experience** | `nextrs doctor` is implemented, ships in 0.1.0-rc.3, and will keep growing. **Planned:** `nextrs dev`, a development workflow built around the official Next.js tooling; `nextrs preview`, to run and check a production build locally; clearer CLI errors, simpler configuration, more examples. |
+| **Developer experience** | `nextrs doctor` is available and will keep growing. **Planned:** `nextrs dev`, a development workflow built around the official Next.js tooling; `nextrs preview`, to run and check a production build locally; clearer CLI errors, simpler configuration, more examples. |
 | **Next.js compatibility** | Broader App Router and Pages Router coverage, more Node.js APIs and third-party packages, authentication and database integrations, the features refused today (interception routes, `i18n` with the App Router), an investigation of the edge runtime, and new Next.js versions as they ship. Full compatibility is the aim, not a promise. |
 | **Performance and efficiency** | Throughput, latency, CPU and memory under load; isolate scheduling and multi-core use; startup time; static and image serving; allocation and memory retention, including bounding concurrent compression-cache fills, which current measurements motivate. |
-| **Reliability and security** | Per-request execution limits, predictable resource bounds, cache correctness, request isolation, graceful shutdown and recovery, network and dependency security, observability. |
+| **Reliability and security** | Per-request execution limits, predictable resource bounds and memory use in small containers, cache correctness, request isolation, graceful shutdown and recovery, network and dependency security, observability. |
 | **Testing and certification** | More and larger real-world applications, regression testing against `next start`, browser end-to-end runs, load, soak and fault-injection tests, cloud deployment validation, and performance regression tracking. |
 | **Deployment and platforms** | Docker and deployment recipes, CI/CD integration, cloud platform guides, broader Linux coverage, and other operating systems and architectures where feasible. |
 
@@ -261,8 +264,8 @@ Contributions are welcome, and some of the most useful ones need no Rust:
 
 - **Try NextRS on your application** and
   [open an issue](https://github.com/nextrs-sh/nextrs/issues) with what
-  worked and what did not. Include the output of `nextrs inspect` (and, from
-  0.1.0-rc.3, `nextrs doctor --json`).
+  worked and what did not. Include the output of `nextrs inspect` and
+  `nextrs doctor --json`.
 - **Report a compatibility difference** from `next start`, ideally with a
   small reproduction.
 - **Improve the documentation** where it confused you.
