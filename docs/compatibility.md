@@ -62,6 +62,7 @@ use code paths none of them reach.
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
+| [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales |
 | [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages (also built with `basePath`) |
 
 The suites that compare these fixtures are described in
@@ -102,7 +103,7 @@ The suites that compare these fixtures are described in
 | Interception routes (`(.)`, `(..)`, `(..)(..)`, `(...)`) | 🧪 Experimental | A soft navigation's `Next-URL` header selects the intercepting route through the build's interception rewrites, as in `next start`: prerendered intercepting pages are served from Rust, dynamic ones by Next's handler; responses for paths that could be intercepted vary on `Next-URL`. Tested with parallel and nested slots, default pages, dynamic and catch-all params, a marker on a dynamic segment and `basePath`, over HTTP and in Chromium |
 | Edge runtime routes | ⛔ Unsupported | Answers `501` |
 | Edge-runtime middleware | ⛔ Unsupported | Startup refusal |
-| Next's `i18n` config with App Router routes | ⛔ Unsupported | Startup refusal (Next itself deprecates `i18n` with `app/`). Locale routing with `next-intl`'s middleware (no `i18n` config) works |
+| Next's `i18n` config with App Router routes | 🧪 Experimental | Next builds it with a warning ("i18n configuration ... is unsupported in App Router") and does not localize App Router routes; NextRS serves the build as `next start` does: the locale redirect and detection for `/`, Pages Router routes under every locale, App Router routes only without a locale prefix or under the default locale (static routes), or only without a locale prefix (dynamic routes), the App Router not-found page for the rest. On a domain whose default locale is not the config's, static App Router routes are not found at all and dynamic ones are served. Not a way to localize App Router routes: use a middleware such as `next-intl`'s (no `i18n` config) for that |
 
 Every refusal is a `501` response with an `x-nextrs-unsupported` header that
 names the missing feature. NextRS returns this rather than an answer that
@@ -194,7 +195,8 @@ with Server Actions, ISR or a proxy is refused at startup (unless
 - **Pages Router gaps:** edge-runtime pages and API routes are not
   supported. Each `getStaticProps` cache hit runs Next's handler (only
   pages without data functions are answered without JavaScript). Next's
-  `i18n` config is supported for the Pages Router only, not with an
+  `i18n` config localizes Pages Router routes only (App Router routes beside
+  it are served as `next start` serves them, see the matrix), not with an
   `assetPrefix`; pages whose names need percent-encoding are untested under
   a locale. With `--cache-dir`, `getStaticProps` redirects and not-found
   results survive a restart (next start runs `getStaticProps` again for
@@ -305,7 +307,6 @@ with Server Actions, ISR or a proxy is refused at startup (unless
 
 | Feature | Behavior |
 |---|---|
-| Next's `i18n` config with App Router routes | Startup refusal (use `next-intl`'s middleware instead) |
 | A deployment-adapter build whose Pages Router output disagrees with its manifests | Startup refusal (`pages-adapter-mismatch`) |
 | Edge-runtime middleware | Startup refusal |
 | Edge runtime routes | `501` |

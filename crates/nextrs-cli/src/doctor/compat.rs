@@ -470,18 +470,21 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-219",
-                Level::Error,
+                Level::Warning,
                 c,
-                "Next's i18n config with App Router routes",
-                format!("{}; nextrs start refuses this build.", d.message),
+                "Next's i18n config with App Router routes (experimental)",
+                format!("{}.", d.message),
             )
-            .support(Support::Unsupported)
+            .support(Support::Experimental)
             .inspect_code(d.code)
             .suggest("Use next-intl's middleware for App Router locale routing (no i18n config).")
-            .docs(DOCS_COMPAT_UNSUPPORTED),
+            .docs(DOCS_COMPAT_MATRIX),
         );
     }
-    if let Some(d) = diagnostic("i18n") {
+    // With App Router routes the warning above already reports the config.
+    if let Some(d) = diagnostic("i18n")
+        .filter(|d| d.severity == Severity::Unsupported || diagnostic("i18n-app-router").is_none())
+    {
         out.push(if d.severity == Severity::Unsupported {
             Finding::new(
                 "NEXTRS-DOC-219",
@@ -498,7 +501,7 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
                 "NEXTRS-DOC-219",
                 Level::Info,
                 c,
-                "Pages Router i18n (experimental)",
+                "Next's i18n config (experimental)",
                 d.message.clone(),
             )
             .support(Support::Experimental)

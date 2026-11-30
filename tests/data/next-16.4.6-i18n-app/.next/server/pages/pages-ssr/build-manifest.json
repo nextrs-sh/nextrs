@@ -1,0 +1,19 @@
+{
+  "devFiles": [],
+  "ampDevFiles": [],
+  "polyfillFiles": [],
+  "lowPriorityFiles": [],
+  "rootMainFiles": [],
+  "pages": {
+    "/pages-ssr": [
+      "static/chunks/3thlgy44ed727.js",
+      "static/chunks/turbopack-2u1d16houkiyo.js"
+    ]
+  },
+  "ampFirstPages": [],
+  "rootMainFilesTree": {},
+  "pagesChunkGroupBootstrapParams": {
+    "/pages-ssr": {"otherChunks":["static/chunks/3thlgy44ed727.js"],"runtimeModuleIds":[10783,44462]}
+  },
+  "chunkLoadingGlobal": "TURBOPACK"
+}

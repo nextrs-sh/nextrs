@@ -10,6 +10,12 @@ of rc.2 and later are also in [`release/`](release/README.md).
 
 ### Added
 
+- **Next's `i18n` config with App Router routes** (experimental): such a
+  build is no longer refused at startup. Next builds it with a warning and
+  does not localize App Router routes; NextRS serves it as `next start`
+  does, App Router routes only without a locale prefix or under the
+  default locale, Pages Router routes under every locale. `nextrs start`
+  logs the warning and `nextrs doctor` reports it (`NEXTRS-DOC-219`).
 - **Interception routes** (experimental): `(.)`, `(..)`, `(..)(..)` and
   `(...)` segments, with parallel slots and default pages, dynamic and
   catch-all params and a marker on a dynamic segment. Soft navigations
