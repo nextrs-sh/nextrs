@@ -51,8 +51,11 @@
 # (default; no-detect: localeDetection false and no proxy; base-path:
 # basePath with trailingSlash; domains: domain locales) with
 # tests/compat/pages-i18n.mjs on each and, with --browser,
-# tests/browser/pages-i18n.mjs on the default build (--only-i18n runs
-# this last part alone). With --adapter, the next-pages default build and
+# tests/browser/pages-i18n.mjs on the default build; then
+# fixtures/next-i18n-app (the same i18n config beside App Router routes)
+# twice (default; domains) with tests/compat/i18n-app.mjs and, with
+# --browser, tests/browser/i18n-app.mjs on the default build
+# (--only-i18n runs this last part alone). With --adapter, the next-pages default build and
 # next-hybrid are also built with the NextRS deployment adapter
 # (NEXT_ADAPTER_PATH=packages/next-adapter/index.mjs, into .next-adapter)
 # and compared again (next start serving the same adapter build).
@@ -551,6 +554,46 @@ if [[ $pages == 1 ]]; then
       --dist "$project/$dist" --variant "$suite_variant" --json "$out/pages-i18n-$variant.json"
     if [[ $browser == 1 && $variant == default ]]; then
       run browser-pages-i18n tests/browser/pages-i18n.mjs --baseline "$baseline" --candidate "$candidate" --json "$out/browser-pages-i18n.json"
+    fi
+    stop_servers
+  done
+
+  # Next's i18n config beside App Router routes (fixtures/next-i18n-app).
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-i18n-app"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-i18n-app"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-i18n-app" && cp -r app pages lib proxy.ts next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  for variant in default domains; do
+    dist=".next"; [[ $variant != default ]] && dist=".next-$variant"
+    (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-i18n-app-$variant.log" 2>&1) || {
+      tail -40 "$out/build-i18n-app-$variant.log"; exit 1;
+    }
+    for port in "$next_port" "$nextrs_port"; do
+      if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+    done
+    (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-i18n-app.log" 2>&1 &
+    next_pid=$!
+    pids+=($next_pid)
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+      --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-i18n-app.log" 2>&1 &
+    nextrs_pid=$!
+    pids+=($nextrs_pid)
+    for port in "$next_port" "$nextrs_port"; do
+      for _ in $(seq 1 120); do
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" && break
+        sleep 0.25
+      done
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*i18n-app.log; exit 1; }
+    done
+    run "i18n-app-$variant" tests/compat/i18n-app.mjs --baseline "$baseline" --candidate "$candidate" \
+      --variant "$variant" --json "$out/i18n-app-$variant.json"
+    if [[ $browser == 1 && $variant == default ]]; then
+      run browser-i18n-app tests/browser/i18n-app.mjs --baseline "$baseline" --candidate "$candidate" --json "$out/browser-i18n-app.json"
     fi
     stop_servers
   done
