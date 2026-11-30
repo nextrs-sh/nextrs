@@ -85,15 +85,23 @@ npm_publish() {
   [[ $PRERELEASE == false || $NPM_TAG != latest ]] || die "refusing to publish prerelease $V as latest"
   run npm publish "$path" --tag "$NPM_TAG" --access public --provenance
   [[ $DRY_RUN == 1 ]] && return
-  # The registry can take a few seconds to show the new tag.
-  local got=""
-  for _ in 1 2 3 4 5 6; do
-    got=$(npm view @nextrs/cli "dist-tags.$NPM_TAG" 2>/dev/null || true)
+  # The registry can take minutes to show a new version: 0.1.0-rc.3 appeared
+  # after about 4.5 minutes, past the 60 s this used to wait, and the job
+  # failed although the publish had succeeded. Wait up to NPM_TAG_WAIT
+  # seconds (default 600), reading every NPM_TAG_POLL seconds (default 15);
+  # --prefer-online keeps npm's own cache from answering.
+  local wait=${NPM_TAG_WAIT:-600} poll=${NPM_TAG_POLL:-15} waited=0 got=""
+  [[ $wait =~ ^[0-9]+$ && $poll =~ ^[1-9][0-9]*$ ]] || die "NPM_TAG_WAIT and NPM_TAG_POLL are whole seconds (NPM_TAG_POLL at least 1)"
+  while :; do
+    got=$(npm view @nextrs/cli "dist-tags.$NPM_TAG" --prefer-online 2>/dev/null || true)
     [[ $got == "$V" ]] && break
-    sleep 10
+    ((waited < wait)) || break
+    sleep "$poll"
+    waited=$((waited + poll))
   done
-  npm view @nextrs/cli dist-tags
-  [[ $got == "$V" ]] || die "npm dist-tag $NPM_TAG is '$got', expected $V"
+  npm view @nextrs/cli dist-tags --prefer-online || true
+  [[ $got == "$V" ]] || die "npm dist-tag $NPM_TAG is '$got' after ${waited}s, expected $V. The publish itself may have succeeded: check 'npm view @nextrs/cli versions' before running this again (npm refuses to publish a version twice)."
+  echo "npm dist-tag $NPM_TAG is $V (after ${waited}s)"
 }
 
 cmd=${1:-}; V=${2:-}

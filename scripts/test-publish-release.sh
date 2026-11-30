@@ -142,5 +142,39 @@ expect_fail "unknown option is refused" "unknown option" "$script" npm "$v" --ta
 # Nothing above may have run gh or npm.
 if [[ -s $tmp/called ]]; then bad "dry runs never call gh or npm" "$(cat "$tmp/called")"; else ok "dry runs never call gh or npm"; fi
 
+# --- npm dist-tag read-back after a publish (fake npm) --------------------
+# A fake npm whose `publish` succeeds and whose registry shows the new
+# version only from the SHOW_AFTER-th read of the dist-tag, as when the
+# registry takes minutes to show a release. Nothing reaches the registry.
+mkdir -p "$tmp/pub/bin"
+cat > "$tmp/pub/bin/npm" <<'EOF'
+#!/bin/sh
+state=${FAKE_NPM_STATE:?}
+case "$1" in
+  publish) echo "publish $*" >> "$state.log"; exit 0 ;;
+  view)
+    case "$3" in
+      dist-tags.*)
+        n=$(($(cat "$state.reads" 2>/dev/null || echo 0) + 1)); echo "$n" > "$state.reads"
+        if [ "$n" -ge "${SHOW_AFTER:-1}" ]; then echo "$FAKE_NEW"; else echo "$FAKE_OLD"; fi ;;
+      *) echo "{ next: '...' }" ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/pub/bin/npm"
+# pub_npm NAME SHOW_AFTER WAIT POLL: publish 9.9.9-rc.1 with that registry delay.
+pub_npm() {
+  rm -f "$tmp/pub/state".*; rm -rf "$tmp/pubd"; make_dist "$tmp/pubd" 9.9.9-rc.1
+  PATH="$tmp/pub/bin:$PATH" FAKE_NPM_STATE="$tmp/pub/state" FAKE_OLD=9.9.9-rc.0 FAKE_NEW=9.9.9-rc.1 \
+    SHOW_AFTER=$2 NPM_TAG_WAIT=$3 NPM_TAG_POLL=$4 "$script" npm 9.9.9-rc.1 --dist "$tmp/pubd"
+}
+# Shown at the 8th read: past the six reads the script used to make (0.1.0-rc.3).
+out=$(pub_npm late 8 20 1 2>&1) && expect_has "dist-tag read-back waits for a slow registry" "$out" "npm dist-tag next is 9.9.9-rc.1 (after 7s)" \
+  || bad "dist-tag read-back waits for a slow registry" "$out"
+expect_has "the publish ran once, to next" "$(cat "$tmp/pub/state.log")" "publish" "--tag next" "--provenance"
+expect_fail "a registry that never shows the version fails with what to check" "The publish itself may have succeeded" pub_npm never 99 2 1
+expect_fail "a zero poll interval is refused" "NPM_TAG_POLL at least 1" pub_npm bad 1 10 0
+
 echo "$passes passed, $fails failed"
 [[ $fails == 0 ]]
