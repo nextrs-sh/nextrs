@@ -273,7 +273,8 @@ async fn promises_settled_in_vm_contexts() {
             out,
             serde_json::json!({
                 "resolved": 1, "awaited": 2, "caught": 3, "rejected": "rejected", "thrown": "thrown",
-                "unhandled": true
+                "late": "late", "importCode": "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING",
+                "unhandled": ["unhandled"]
             })
         );
     }

@@ -783,16 +783,22 @@ fn op_nextrs_random_fill(#[buffer] buf: &mut [u8]) -> Result<(), JsErrorBox> {
 /// there too. A vm context borrows the main context's: its rejections and
 /// imports are the main realm's, as Node's vm contexts share the process's
 /// rejection tracking. The pointers are borrowed, not owned: deno_core
-/// releases them only through the main realm, which outlives every script
-/// of the isolate.
+/// releases them only through the main realm (`JsRealm::destroy`, never
+/// called for a vm context), when the runtime is dropped, and disposes the
+/// isolate right after without running JavaScript (deno_core 0.413's
+/// teardown order, and no snapshot is ever taken of an isolate that runs
+/// vm scripts; re-check both on a deno_core upgrade).
 fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
-    // deno_core's CONTEXT_STATE_SLOT_INDEX and MODULE_MAP_SLOT_INDEX.
-    for slot in [1, 2] {
+    for slot in [
+        deno_core::CONTEXT_STATE_SLOT_INDEX,
+        deno_core::MODULE_MAP_SLOT_INDEX,
+    ] {
         // SAFETY: both contexts belong to this isolate and this thread; the
         // main context's slots were set by deno_core when it created its
         // realm and stay valid while the isolate runs scripts.
         unsafe {
             let pointer = from.get_aligned_pointer_from_embedder_data(slot);
+            debug_assert!(!pointer.is_null(), "the main context has no realm state");
             to.set_aligned_pointer_in_embedder_data(slot, pointer);
         }
     }
@@ -832,6 +838,14 @@ fn op_nextrs_vm_run_in_new_context<'s>(
     else {
         return out.into();
     };
+    // Tagged as Node's vm tags a script compiled without an
+    // importModuleDynamically callback: import() in it rejects with
+    // ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING instead of reaching the
+    // runtime's module loader.
+    let host_options = deno_core::create_host_defined_options_with_kind(
+        tc,
+        deno_core::host_defined_options_kind::VM_DYNAMIC_IMPORT_MISSING,
+    );
     let origin = v8::ScriptOrigin::new(
         tc,
         name.into(),
@@ -843,7 +857,7 @@ fn op_nextrs_vm_run_in_new_context<'s>(
         false,
         false,
         false,
-        None,
+        Some(host_options),
     );
     let result = v8::Script::compile(tc, source, Some(&origin)).and_then(|s| s.run(tc));
     match result {
