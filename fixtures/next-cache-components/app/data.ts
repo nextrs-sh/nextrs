@@ -23,3 +23,26 @@ export async function getShort(key: string) {
   cacheTag("short");
   return { key, hit: await upstreamHit(`cc-short-${key}`), at: Date.now() };
 }
+
+// "use cache: private": may read cookies() and headers(); in production
+// the result lives only in the request's resume data cache (never in a
+// cache handler), so another user never sees it. Called twice per render:
+// the second call is served from the request's own cache.
+export async function getPrivate(tag: string) {
+  "use cache: private";
+  cacheLife({ stale: 60, revalidate: 120, expire: 300 });
+  cacheTag("private");
+  const { cookies, headers } = await import("next/headers");
+  const user = (await cookies()).get("user")?.value ?? "anonymous";
+  const via = (await headers()).get("x-user") ?? "";
+  return { tag, user, via, hit: await upstreamHit(`cc-private-${user}-${tag}`), at: Date.now() };
+}
+
+// "use cache: remote": the remote handler (the default one unless
+// cacheHandlers.remote is configured).
+export async function getRemote(key: string) {
+  "use cache: remote";
+  cacheLife("minutes");
+  cacheTag("remote", `remote-${key}`);
+  return { key, hit: await upstreamHit(`cc-remote-${key}`), at: Date.now() };
+}

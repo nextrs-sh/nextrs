@@ -31,7 +31,10 @@ warning for any other address.
   application per process. Running untrusted applications side by side
   would also require operating-system sandboxing.
 - **The executor's sandbox is narrow.** JavaScript can read only `.next` and
-  `node_modules`. It cannot write files or spawn processes. It sees only
+  `node_modules`; with custom cache handlers (next.config `cacheHandlers`
+  or `cacheHandler`), also the handler files and the local modules they
+  require through a literal relative path, and nothing else of the
+  project. It cannot write files or spawn processes. It sees only
   `NODE_ENV=production`, the variables passed with `--js-env NAME`, and
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
   reads it).

@@ -1651,8 +1651,12 @@ async fn serve_resolved(
                 // Revalidated since the build: Next's handler serves it from
                 // the shared cache (regenerating it first if needed), as next
                 // start would, instead of the stale prerender.
+                // With a legacy cacheHandler, next start reads no prerender
+                // from disk: Next's handler serves the page from the custom
+                // handler, rendering it first if needed.
                 if readonly
-                    && page.is_revalidated(state.executor.as_deref())
+                    && (page.is_revalidated(state.executor.as_deref())
+                        || state.config.custom_cache_handler)
                     && state.executor.is_some()
                     && let Some(entry) = state.action_entry(path)
                 {

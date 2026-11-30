@@ -1319,6 +1319,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .enable_all()
                 .build()?;
             let max_request_body = limits.max_request_body * 1024 * 1024;
+            // A custom handler's module state is per isolate, as next
+            // start's is per process: N isolates are N instances to it.
+            if let Some(executor) = &executor
+                && executor.limits().isolates > 1
+                && let Some(d) = info.diagnostics.iter().find(|d| d.code == "cache-handlers")
+            {
+                tracing::warn!(
+                    isolates = executor.limits().isolates,
+                    message = %d.message,
+                    "custom cache handlers with more than one isolate"
+                );
+            }
             if let Some(executor) = &executor
                 && !executor.has_shared_cache()
             {

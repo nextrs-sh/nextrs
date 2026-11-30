@@ -200,6 +200,7 @@ pub fn inspect_with(path: &Path, options: &InspectOptions) -> Result<BuildInfo, 
                 compress: compress_flag(required.as_ref()),
                 deployment: DeploymentConfig::from_config(required.as_ref().map(|r| &r.config)),
                 skip_rsc_header_validation: skip_rsc_header_validation(required.as_ref()),
+                custom_cache_handler: custom_cache_handler(required.as_ref()),
             };
             let tables = adapter_output::tables(&project_dir, output, &mut diagnostics);
             // One model for both sources: the Pages Router's routes and
@@ -352,6 +353,19 @@ pub fn inspect_with(path: &Path, options: &InspectOptions) -> Result<BuildInfo, 
             message: format!("the i18n config could not be read: {error}"),
         });
     }
+    let handlers = custom_cache_handlers(required.as_ref());
+    if !handlers.is_empty() {
+        info.diagnostics.push(Diagnostic {
+            severity: Severity::Info,
+            code: "cache-handlers",
+            message: format!(
+                "custom cache handlers ({}) are loaded in every isolate as CommonJS modules: \
+                 their in-memory state is per isolate (next start: per process); share state \
+                 through a service for more than one isolate",
+                handlers.join(", ")
+            ),
+        });
+    }
     detect_features(&mut info, &routes_manifest)?;
     info.server_actions = server_actions_info(&info, required.as_ref())?;
     Ok(info)
@@ -434,7 +448,40 @@ fn routing_config(required: Option<&RequiredServerFiles>, base_path: &str) -> Ro
         compress: compress_flag(required),
         deployment: DeploymentConfig::from_config(config),
         skip_rsc_header_validation: skip_rsc_header_validation(required),
+        custom_cache_handler: custom_cache_handler(required),
     }
+}
+
+/// next.config `cacheHandler` (the legacy incremental cache handler) is
+/// set to a module.
+fn custom_cache_handler(required: Option<&RequiredServerFiles>) -> bool {
+    required
+        .and_then(|r| r.config.get("cacheHandler"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| !v.is_empty())
+}
+
+/// The custom cache handlers next.config names: `cacheHandlers` kinds and
+/// `cacheHandler` (legacy).
+fn custom_cache_handlers(required: Option<&RequiredServerFiles>) -> Vec<String> {
+    let Some(config) = required.map(|r| &r.config) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = config
+        .get("cacheHandlers")
+        .and_then(|v| v.as_object())
+        .map(|handlers| {
+            handlers
+                .iter()
+                .filter(|(_, v)| v.as_str().is_some_and(|v| !v.is_empty()))
+                .map(|(kind, _)| format!("cacheHandlers.{kind}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    if custom_cache_handler(required) {
+        names.push("cacheHandler".to_owned());
+    }
+    names
 }
 
 /// base-server checks `experimental.validateRSCRequestHeaders` (default

@@ -305,6 +305,11 @@ pub struct RoutingConfig {
     /// answers RSC requests without checking their `_rsc` parameter
     /// (default: it redirects a mismatch with 307).
     pub skip_rsc_header_validation: bool,
+    /// A legacy `cacheHandler` is configured: it replaces next start's
+    /// file-system cache, so the build's prerendered pages are not read
+    /// from disk (Next's handler renders them on their first request and
+    /// stores them in the custom handler).
+    pub custom_cache_handler: bool,
 }
 
 /// `deploymentId` and the options that change how next start uses it

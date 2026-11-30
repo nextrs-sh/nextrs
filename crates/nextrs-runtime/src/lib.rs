@@ -25,6 +25,7 @@ mod external;
 mod internal;
 mod memory;
 mod metrics;
+mod modules;
 mod multipart;
 mod net;
 mod ops;
@@ -61,6 +62,7 @@ pub use crate::metrics::{
     AdmissionSnapshot, CacheSnapshot, ExecutorSnapshot, FetchSnapshot, HeapLimitEpisode,
     MallocSnapshot, MemorySnapshot, MetricsSnapshot, UpstreamSnapshot, set_malloc_mmap_threshold,
 };
+pub use crate::modules::{CacheHandlerFile, cache_handler_files};
 pub use crate::net::{
     AddrRange, AllowRule, Denied, NetworkConfig, NetworkLimits, NetworkPolicy, Upstream,
     UpstreamBody, UpstreamBodyStream, UpstreamError, UpstreamRequest, UpstreamResponse,
@@ -142,18 +144,27 @@ impl ExecutorConfig {
     }
 
     /// Read access: the build output and the installed packages (the
-    /// project's and, in a monorepo, the workspace root's). The project
-    /// and workspace roots themselves (`.env*`, sources, `next.config.*`)
-    /// are excluded.
+    /// project's and, in a monorepo, the workspace root's), and for a
+    /// build with custom cache handlers the handler files and the local
+    /// modules they require (`modules::handler_read_files`). The rest of
+    /// the project and workspace roots (`.env*`, sources, `next.config.*`)
+    /// is excluded.
     pub fn fs_policy(&self) -> FsPolicy {
         let workspace_packages = self
             .workspace_dir
             .as_ref()
             .map(|root| root.join("node_modules"));
+        // A build's custom cache handlers and their own modules (outside
+        // the dist directory and node_modules); none without them.
+        let handlers = crate::modules::handler_read_files(
+            &self.dist_dir,
+            &crate::modules::cache_handler_files(&self.dist_dir),
+        );
         FsPolicy::new(
             [self.dist_dir.clone(), self.project_dir.join("node_modules")]
                 .into_iter()
-                .chain(workspace_packages),
+                .chain(workspace_packages)
+                .chain(handlers),
         )
     }
 }

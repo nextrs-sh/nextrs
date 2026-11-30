@@ -103,6 +103,7 @@ fn run(
         })
         .build()
         .map_err(|e| e.to_string())?;
+    let cache_handlers = crate::modules::cache_handler_files(&config.dist_dir);
     tokio.block_on(async move {
         let boot = ops::BootConfig {
             project_dir: config.project_dir.to_string_lossy().into_owned(),
@@ -126,6 +127,13 @@ fn run(
                 .build_route_cache
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            cache_handlers: cache_handlers
+                .iter()
+                .map(|file| ops::BootCacheHandler {
+                    kind: file.kind.clone(),
+                    path: file.path.to_string_lossy().into_owned(),
+                })
                 .collect(),
         };
         let mut create_params = heap_params(&config.limits);
@@ -160,6 +168,10 @@ fn run(
                 ),
             ],
             create_params,
+            // Only for Next's import() of the build's custom cache handlers.
+            module_loader: Some(Rc::new(crate::modules::CacheHandlerLoader::new(
+                &cache_handlers,
+            ))),
             ..Default::default()
         });
         // Test hook: a slow isolate creation (a cold machine), so the

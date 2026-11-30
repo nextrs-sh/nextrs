@@ -31,6 +31,9 @@ pub enum Level {
 pub enum Support {
     Supported,
     Experimental,
+    /// Part of the JSON schema (`"partial"`); no finding uses it since
+    /// Cache Components became experimental.
+    #[allow(dead_code)]
     Partial,
     Unsupported,
     /// Not covered by the compatibility suites, or not determinable.
