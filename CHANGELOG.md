@@ -6,6 +6,29 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
+## Unreleased
+
+### Added
+
+- **Custom cache handlers** (experimental): next.config `cacheHandlers`
+  and the legacy `cacheHandler`, written in CommonJS as Next's
+  documentation writes them, are loaded and called as `next start` calls
+  them. With a legacy `cacheHandler`, prerendered pages are served through
+  it, as `next start` does, and its revalidations also reach `"use cache"`
+  entries. A handler that cannot load (an ES module) stops `nextrs start`
+  with its error; clients that need TCP sockets fail when they connect.
+  `nextrs doctor` reports custom handlers (`NEXTRS-DOC-210`).
+- **`"use cache: private"` and `"use cache: remote"`** are certified:
+  private results stay in their request, as with `next start`, and never
+  reach the shared cache (tested with concurrent users, soft navigations
+  and runtime prefetches, and a scan of the persisted cache).
+
+### Fixed
+
+- A build with custom cache handlers answered `500` on every App Router
+  request ("Module loading is not supported").
+- `cacheMaxMemorySize: 0` did not turn `"use cache"` caching off.
+
 ## 0.1.0-rc.3
 
 Notes: [`release/v0.1.0-rc.3-release-notes.md`](release/v0.1.0-rc.3-release-notes.md).

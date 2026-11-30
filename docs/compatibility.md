@@ -49,7 +49,8 @@ use code paths none of them reach.
 | Fixture | Covers |
 |---|---|
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
-| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `cacheLife`, `cacheTag`, Partial Prerendering shells |
+| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells |
+| [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0` |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
 | [`next-jwks-proxy`](../fixtures/next-jwks-proxy/) | `jose` verifying tokens against an OpenID provider's JWKS |
@@ -87,7 +88,8 @@ The suites that compare these fixtures are described in
 | Server Actions (forms, client calls, bound and closure actions, uploads, redirects, cookies) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal); Node.js runtime only; also on ISR pages; not with interception routes |
 | `proxy.ts` / `middleware.ts` (Node.js runtime) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal). Next's compiled proxy runs in the isolate pool before every matched request, prerendered and cached pages included: redirects, rewrites, request and response headers, cookies, direct responses. A proxy error, timeout or isolate failure never falls through to the route |
 | ISR (`revalidate`, on-demand `revalidatePath`/`revalidateTag`/`updateTag`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Next's handler regenerates; pages are stored in the shared cache (persisted with `--cache-dir`) and seen by every isolate |
-| Cache Components (`"use cache"`, `cacheLife`, `cacheTag`) | 🧪 Partial | `"use cache"` functions share one cache across isolates; Partial Prerendering shells are completed by Next's handler. `"use cache: private"` and custom `cacheHandlers` are untested |
+| Cache Components (`"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`) | 🧪 Experimental | `"use cache"` and `"use cache: remote"` functions share one cache across isolates; `"use cache: private"` results stay in their request (also for soft navigations and runtime prefetches), as with `next start`, and never reach the shared cache; Partial Prerendering shells are completed by Next's handler. `cacheMaxMemorySize: 0` turns `"use cache"` caching off, as in Next |
+| Custom cache handlers (`cacheHandlers`, `cacheHandler`) | 🧪 Experimental | Loaded as CommonJS modules (as Next's documentation writes them) in every isolate; Next calls them as in `next start`. A legacy `cacheHandler` replaces the shared cache for ISR and `fetch` entries, and prerendered pages are then served through it, as `next start` does; its revalidations also reach `"use cache"` entries in the shared cache. Not supported: ES module handlers (startup refusal), handlers that require local modules by a computed path (startup refusal), and handlers whose clients need TCP sockets (they fail when they connect) |
 | `next.config` headers, redirects, rewrites (beforeFiles, afterFiles, fallback; `has`/`missing`) | 🧪 Experimental | Applied in Rust in `next start`'s order from `routes-manifest.json`; no executor needed |
 | Rewrites to another origin (config or proxy) | 🧪 Experimental | Forwarded as `next start` forwards them, only to destinations `--net-allow` permits (the same policy as `fetch`, checked for every connection); otherwise `502` (`external-rewrite-denied`) and nothing is sent. WebSocket upgrades answer `501` |
 | Response compression (`compress`) | 🧪 Experimental | gzip, decided as `next start`'s compression middleware decides it; on unless `compress: false`. Streaming is preserved. `/_next/static` files and prerendered pages are compressed once and the copy reused (bounded by `--compression-cache`). Differences from `next start` under [Known gaps](#known-gaps); details in [configuration.md](configuration.md#response-compression) |
@@ -216,7 +218,15 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   build-time fetch cache (`.next/cache/fetch-cache`) is not reused. Cache
   entries and revalidated tags survive a restart with `--cache-dir`, where
   `next start` forgets its tags and `"use cache"` entries. Module state is
-  per isolate.
+  per isolate, custom cache handlers' included: with `--isolates N` an
+  in-memory handler is N handlers (as with N `next start` processes), and
+  a handler sees only its isolate's calls; share their state through a
+  service, or keep one isolate. Cache handlers written as ES modules are
+  refused at startup (`next start` loads them), and so are handlers whose
+  local modules are required by a computed path (NextRS makes only the
+  handler files and their literally required local modules readable).
+  Clients that need TCP sockets (Redis's, database drivers) load but fail
+  when they connect, on the first cache call of a request.
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
   HTTP/2. Private certificate authorities are added with `--net-ca-file`. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as

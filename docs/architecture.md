@@ -134,8 +134,10 @@ not used.
   replayed.
 - **Bootstrap:** loading Next's bundles is judged by
   `--js-bootstrap-timeout`, not the stall limit.
-- **Sandbox:** JavaScript can read only `.next` and `node_modules`, cannot
-  write files or spawn processes, and sees only the environment variables it
+- **Sandbox:** JavaScript can read only `.next` and `node_modules` (plus,
+  for a build with custom cache handlers, the handler files and the local
+  modules they require by a literal path), cannot write files or spawn
+  processes, and sees only the environment variables it
   is given. See [security.md](security.md).
 
 Module state is per isolate: `instrumentation.ts` registers once per
