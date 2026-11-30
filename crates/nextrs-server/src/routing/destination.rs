@@ -224,20 +224,101 @@ pub fn compile_non_path(value: &str, params: &JsMap) -> Result<String, String> {
     Ok(compiled.get(1..).unwrap_or_default().to_owned())
 }
 
-/// `safeCompile`: Next's normalization of adjacent parameters
-/// (`:a:b`, `(.):x`) is not ported; such patterns are refused.
+/// `safeCompile`: a pattern with adjacent parameters (`:a:b`, an
+/// interception marker before a parameter, `(.):x`) is compiled from its
+/// normalized form and the separators are stripped from the result, as
+/// route-match-utils does.
 fn safe_compile(
     pattern: &str,
     params: &JsMap,
     encode: impl Fn(&str) -> String,
 ) -> Result<String, String> {
+    let (tokens, normalized) = safe_parse(pattern)?;
+    let compiled = path_to_regexp::compile(&tokens, params, encode)?;
+    Ok(if normalized {
+        strip_normalized_separators(&compiled)
+    } else {
+        compiled
+    })
+}
+
+/// The tokens `safeCompile` and `safePathToRegexp` compile: those of the
+/// normalized pattern when it has adjacent parameters, or when the pattern
+/// itself does not parse and its normalized form does (then the original
+/// error is kept if neither parses). The flag says which was used.
+fn safe_parse(pattern: &str) -> Result<(Vec<path_to_regexp::Token>, bool), String> {
     if has_adjacent_parameter_issues(pattern) {
-        return Err(format!(
-            "destination {pattern:?} uses adjacent parameters, which NextRS does not compile"
+        return Ok((
+            path_to_regexp::parse(&normalize_adjacent_parameters(pattern))?,
+            true,
         ));
     }
-    let tokens = path_to_regexp::parse(pattern)?;
-    path_to_regexp::compile(&tokens, params, encode)
+    match path_to_regexp::parse(pattern) {
+        Ok(tokens) => Ok((tokens, false)),
+        Err(error) => path_to_regexp::parse(&normalize_adjacent_parameters(pattern))
+            .map(|tokens| (tokens, true))
+            .map_err(|_| error),
+    }
+}
+
+/// route-pattern-normalizer's `PARAM_SEPARATOR`.
+const PARAM_SEPARATOR: &str = "_NEXTSEP_";
+
+/// `normalizeAdjacentParameters`: `(.):param` becomes
+/// `(.)_NEXTSEP_:param`, and `:a:b` becomes `:a_NEXTSEP_:b`.
+fn normalize_adjacent_parameters(route: &str) -> String {
+    // /(\([^)]*\)):([^/\s]+)/g -> `$1_NEXTSEP_:$2`
+    static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(\([^)]*\)):([^/\s]+)").expect("static regex")
+    });
+    let route = MARKER.replace_all(route, format!("${{1}}{PARAM_SEPARATOR}:${{2}}"));
+    // /:([^:/\s)]+)(?=:)/g -> `:$1_NEXTSEP_`
+    let chars: Vec<char> = route.chars().collect();
+    let mut out = String::with_capacity(route.len() + PARAM_SEPARATOR.len());
+    let mut i = 0;
+    while i < chars.len() {
+        out.push(chars[i]);
+        if chars[i] != ':' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while chars
+            .get(end)
+            .is_some_and(|c| !matches!(c, ':' | '/' | ')') && !c.is_whitespace())
+        {
+            end += 1;
+        }
+        if end > start && chars.get(end) == Some(&':') {
+            out.extend(&chars[start..end]);
+            out.push_str(PARAM_SEPARATOR);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `stripNormalizedSeparators`: only the separator after an interception
+/// marker's closing parenthesis is removed (`:a_NEXTSEP_:b` keeps its
+/// separator in Next too).
+fn strip_normalized_separators(pathname: &str) -> String {
+    pathname.replace(&format!("){PARAM_SEPARATOR}"), ")")
+}
+
+/// Next's interception route markers (`INTERCEPTION_ROUTE_MARKERS`), in
+/// the order Next tests them.
+const INTERCEPTION_ROUTE_MARKERS: [&str; 4] = ["(..)(..)", "(.)", "(..)", "(...)"];
+
+/// `isInterceptionRouteAppPath`: some segment starts with a marker.
+pub fn is_interception_route_app_path(path: &str) -> bool {
+    path.split('/').any(|segment| {
+        INTERCEPTION_ROUTE_MARKERS
+            .iter()
+            .any(|m| segment.starts_with(m))
+    })
 }
 
 /// `hasAdjacentParameterIssues` (route-pattern-normalizer.js).
@@ -331,13 +412,7 @@ pub fn prepare_destination(
     }
 
     let mut dest_params: Vec<String> = Vec::new();
-    let path_tokens = if has_adjacent_parameter_issues(&dest_path) {
-        return Err(format!(
-            "destination {dest_path:?} uses adjacent parameters, which NextRS does not compile"
-        ));
-    } else {
-        path_to_regexp::parse(&dest_path)?
-    };
+    let (path_tokens, path_normalized) = safe_parse(&dest_path)?;
     dest_params.extend(
         path_to_regexp::keys(&path_tokens)
             .iter()
@@ -345,9 +420,9 @@ pub fn prepare_destination(
     );
     let host_tokens = match &dest_hostname {
         Some(hostname) => {
-            let tokens = path_to_regexp::parse(hostname)?;
+            let tokens = safe_parse(hostname)?;
             dest_params.extend(
-                path_to_regexp::keys(&tokens)
+                path_to_regexp::keys(&tokens.0)
                     .iter()
                     .map(|k| k.name.as_key()),
             );
@@ -391,7 +466,38 @@ pub fn prepare_destination(
         }
     }
 
-    let new_url = path_to_regexp::compile(&path_tokens, params, str::to_owned).map_err(|error| {
+    // The interception marker of an intercepting route's destination is an
+    // unnamed group of the pattern (`(..)` is the group `0`): Next adds it
+    // to the params before compiling, so the marker comes out unchanged.
+    let marker = dest_path.split('/').find_map(|segment| {
+        INTERCEPTION_ROUTE_MARKERS
+            .iter()
+            .find(|m| segment.starts_with(**m))
+    });
+    let with_marker;
+    let params = match marker {
+        Some(marker) => {
+            let mut filled = params.clone();
+            if *marker == "(..)(..)" {
+                filled.insert("0", Value::Str("(..)".into()));
+                filled.insert("1", Value::Str("(..)".into()));
+            } else {
+                filled.insert("0", Value::Str((*marker).into()));
+            }
+            with_marker = filled;
+            &with_marker
+        }
+        None => params,
+    };
+    let new_url = path_to_regexp::compile(&path_tokens, params, str::to_owned)
+        .map(|url| {
+            if path_normalized {
+                strip_normalized_separators(&url)
+            } else {
+                url
+            }
+        })
+        .map_err(|error| {
         if error.contains("to not repeat, but got an array") {
             "To use a multi-match in the destination you must add `*` at the end of the param name to signify it should repeat. https://nextjs.org/docs/messages/invalid-multi-match".to_owned()
         } else {
@@ -403,11 +509,13 @@ pub fn prepare_destination(
     let pathname = pieces.next().unwrap_or_default().to_owned();
     let hash = pieces.next().unwrap_or_default().to_owned();
     if let Some(tokens) = host_tokens {
-        parsed.hostname = Some(path_to_regexp::compile(
-            &tokens,
-            params,
-            encode_uri_component,
-        )?);
+        let (tokens, normalized) = tokens;
+        let host = path_to_regexp::compile(&tokens, params, encode_uri_component)?;
+        parsed.hostname = Some(if normalized {
+            strip_normalized_separators(&host)
+        } else {
+            host
+        });
     }
     parsed.pathname = pathname;
     parsed.hash = if hash.is_empty() {
@@ -467,6 +575,76 @@ mod tests {
         assert_eq!(d.query.get("slug"), Some(&Value::Str("x".into())));
         let d = prepare_destination("https://:slug.example.com/p", &p, &q, false).unwrap();
         assert_eq!(d.hostname.as_deref(), Some("x.example.com"));
+    }
+
+    /// Interception rewrites as routes-manifest lists them (Next 16.4.6
+    /// build of fixtures/next-intercept): the marker is an unnamed group
+    /// of the destination pattern, filled in as Next's prepareDestination
+    /// fills it.
+    #[test]
+    fn interception_destinations_keep_their_markers() {
+        let p = params(&[("nxtPid", Value::Str("7".into()))]);
+        let q = JsMap::new();
+        for (destination, expected) in [
+            ("/(.)photo/:nxtPid", "/(.)photo/7"),
+            ("/feed/(..)photo/:nxtPid", "/feed/(..)photo/7"),
+            (
+                "/shop/cat/(..)(..)photo/:nxtPid",
+                "/shop/cat/(..)(..)photo/7",
+            ),
+            (
+                "/deep/nested/(...)photo/:nxtPid",
+                "/deep/nested/(...)photo/7",
+            ),
+        ] {
+            let d = prepare_destination(destination, &p, &q, true).unwrap();
+            assert_eq!(d.pathname, expected, "{destination}");
+            // The marker's group is not a param passed on in the query;
+            // the path param is (the destination uses it, so not here).
+            assert!(!d.query.contains_key("0"), "{destination}");
+            assert!(!d.query.contains_key("nxtPid"), "{destination}");
+        }
+        let slug = params(&[("nxtPslug", Value::Arr(vec!["a".into(), "b".into()]))]);
+        let d = prepare_destination("/(.)docs/:nxtPslug+", &slug, &q, true).unwrap();
+        assert_eq!(d.pathname, "/(.)docs/a/b");
+    }
+
+    /// A marker on a dynamic segment (`app/@modal/(.)[id]`) gives the
+    /// destination `/(.):nxtIid`, which Next compiles from its normalized
+    /// form (`(.)_NEXTSEP_:nxtIid`) and strips the separator again.
+    #[test]
+    fn interception_marker_before_a_param() {
+        assert!(has_adjacent_parameter_issues("/(.):nxtIid"));
+        assert_eq!(
+            normalize_adjacent_parameters("/(.):nxtIid"),
+            "/(.)_NEXTSEP_:nxtIid"
+        );
+        assert_eq!(
+            normalize_adjacent_parameters("/x/(..)(..):nxtIa"),
+            "/x/(..)(..)_NEXTSEP_:nxtIa"
+        );
+        assert_eq!(
+            normalize_adjacent_parameters("/:a:b:c"),
+            "/:a_NEXTSEP_:b_NEXTSEP_:c"
+        );
+        let p = params(&[("nxtIid", Value::Str("42".into()))]);
+        let d = prepare_destination("/(.):nxtIid", &p, &JsMap::new(), true).unwrap();
+        assert_eq!(d.pathname, "/(.)42");
+        let d = prepare_destination("/team/(..):nxtIid", &p, &JsMap::new(), true).unwrap();
+        assert_eq!(d.pathname, "/team/(..)42");
+        // Only the separator after a marker is stripped, as in Next.
+        assert_eq!(strip_normalized_separators("/(.)_NEXTSEP_1"), "/(.)1");
+        assert_eq!(strip_normalized_separators("/a_NEXTSEP_b"), "/a_NEXTSEP_b");
+    }
+
+    #[test]
+    fn interception_app_paths() {
+        assert!(is_interception_route_app_path("/(.)photo/1"));
+        assert!(is_interception_route_app_path("/feed/(..)photo/1"));
+        assert!(is_interception_route_app_path("/a/(..)(..)b"));
+        assert!(is_interception_route_app_path("/a/(...)b"));
+        assert!(!is_interception_route_app_path("/photo/1"));
+        assert!(!is_interception_route_app_path("/(group)/x"));
     }
 
     #[test]

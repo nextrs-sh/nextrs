@@ -1241,6 +1241,7 @@ async fn run_proxy(
         vary: None,
         status: None,
         invocation: Invocation::Proxy { url },
+        next_url: false,
     };
     let incoming = dynamic::Incoming {
         method,

@@ -1,0 +1,10 @@
+3:"$Sreact.fragment"
+5:X
+2:[["modal",{"s":"__DEFAULT__","d":{"r":["$","$3","c",{"children":[null,null,null]}],"p":"$@4","v":null,"s":"$5"}}]]
+1:[["children",{"s":"team","h":96,"c":"$Q2"}]]
+0:{"t":{"t":{"s":"","h":80,"c":"$Q1"}},"a":"$@6","u":"$@7","b":"Ury9oEIbCkepANNLNlub0"}
+7:true
+5:300
+5:C
+6:0
+4:"$undefined"

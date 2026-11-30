@@ -176,7 +176,7 @@ on the test applications, with the gaps the matrix lists.
 | **Memory and resources** | Container-sized V8 heaps, memory reclamation and the `balanced` and `low-memory` profiles (opt-in); memory-aware admission, buffer budgets and file-backed prerendering (off by default) | Opt-in; experimental |
 | **Diagnostics** | `nextrs doctor`: read-only checks of the project, build, Node.js API use and runtime options | Experimental |
 
-**Not supported:** the edge runtime, interception routes, Next.js's `i18n`
+**Not supported:** the edge runtime, Next.js's `i18n`
 config with App Router routes, and WebSockets through external rewrites.
 Node.js support is a narrow layer: `http`, `net`, TCP sockets,
 `child_process`, `worker_threads` and native addons are unavailable, so
@@ -237,7 +237,7 @@ what the comparison suites and measurements show.
 | Theme | Direction |
 |---|---|
 | **Developer experience** | `nextrs doctor` is available and will keep growing. **Planned:** `nextrs dev`, a development workflow built around the official Next.js tooling; `nextrs preview`, to run and check a production build locally; clearer CLI errors, simpler configuration, more examples. |
-| **Next.js compatibility** | Broader App Router and Pages Router coverage, more Node.js APIs and third-party packages, authentication and database integrations, the features refused today (interception routes, `i18n` with the App Router), an investigation of the edge runtime, and new Next.js versions as they ship. Full compatibility is the aim, not a promise. |
+| **Next.js compatibility** | Broader App Router and Pages Router coverage, more Node.js APIs and third-party packages, authentication and database integrations, the features refused today (`i18n` with the App Router), an investigation of the edge runtime, and new Next.js versions as they ship. Full compatibility is the aim, not a promise. |
 | **Performance and efficiency** | Throughput, latency, CPU and memory under load; isolate scheduling and multi-core use; startup time; static and image serving; allocation and memory retention, including bounding concurrent compression-cache fills, which current measurements motivate. |
 | **Reliability and security** | Per-request execution limits, predictable resource bounds and memory use in small containers, cache correctness, request isolation, graceful shutdown and recovery, network and dependency security, observability. |
 | **Testing and certification** | More and larger real-world applications, regression testing against `next start`, browser end-to-end runs, load, soak and fault-injection tests, cloud deployment validation, and performance regression tracking. |

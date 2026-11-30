@@ -15,6 +15,7 @@ pub mod url;
 use fancy_regex::{Regex, RegexBuilder};
 use nextrs_adapter::{HasSpec, ProxyMatcher, RuleSpec};
 
+pub use self::destination::is_interception_route_app_path;
 use self::destination::{HasCondition, HasKind, RequestView, match_has};
 use self::path_to_regexp::Key;
 use self::query::{JsMap, decode_uri_component};

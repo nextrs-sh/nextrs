@@ -1,0 +1,279 @@
+{
+  "version": 3,
+  "pages404": true,
+  "appType": "app",
+  "caseSensitive": false,
+  "basePath": "",
+  "redirects": [
+    {
+      "source": "/:path+/",
+      "destination": "/:path+",
+      "internal": true,
+      "priority": true,
+      "statusCode": 308,
+      "regex": "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))/$"
+    }
+  ],
+  "headers": [],
+  "onMatchHeaders": [],
+  "rewrites": {
+    "beforeFiles": [
+      {
+        "source": "/docs/:nxtPslug+",
+        "destination": "/(.)docs/:nxtPslug+",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/.*"
+          }
+        ],
+        "regex": "^/docs(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))(?:/)?$"
+      },
+      {
+        "source": "/photo/:nxtPid",
+        "destination": "/(.)photo/:nxtPid",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/.*"
+          }
+        ],
+        "regex": "^/photo(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/photo/:nxtPid",
+        "destination": "/deep/nested/(...)photo/:nxtPid",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/deep/nested(?:/.*)?"
+          }
+        ],
+        "regex": "^/photo(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/photo/:nxtPid",
+        "destination": "/feed/(..)photo/:nxtPid",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/feed(?:/.*)?"
+          }
+        ],
+        "regex": "^/photo(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/feed/item/:nxtPid",
+        "destination": "/feed/(.)item/:nxtPid",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/feed(?:/.*)?"
+          }
+        ],
+        "regex": "^/feed/item(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/photo/:nxtPid",
+        "destination": "/shop/cat/(..)(..)photo/:nxtPid",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/shop/cat(?:/.*)?"
+          }
+        ],
+        "regex": "^/photo(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/team/:nxtImember",
+        "destination": "/team/(.):nxtImember",
+        "has": [
+          {
+            "type": "header",
+            "key": "next-url",
+            "value": "/team(?:/.*)?"
+          }
+        ],
+        "regex": "^/team(?:/([^/]+?))(?:/)?$"
+      }
+    ],
+    "afterFiles": [],
+    "fallback": []
+  },
+  "dynamicRoutes": [
+    {
+      "page": "/(.)docs/[...slug]",
+      "regex": "^/\\(\\.\\)docs/(.+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/\\(\\.\\)docs/(?<nxtPslug>.+?)(?:/)?$"
+    },
+    {
+      "page": "/(.)photo/[id]",
+      "regex": "^/\\(\\.\\)photo/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/\\(\\.\\)photo/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/deep/nested/(...)photo/[id]",
+      "regex": "^/deep/nested/\\(\\.\\.\\.\\)photo/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/deep/nested/\\(\\.\\.\\.\\)photo/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/docs/[...slug]",
+      "regex": "^/docs/(.+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/docs/(?<nxtPslug>.+?)(?:/)?$"
+    },
+    {
+      "page": "/feed/(..)photo/[id]",
+      "regex": "^/feed/\\(\\.\\.\\)photo/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/feed/\\(\\.\\.\\)photo/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/feed/(.)item/[id]",
+      "regex": "^/feed/\\(\\.\\)item/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/feed/\\(\\.\\)item/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/feed/item/[id]",
+      "regex": "^/feed/item/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/feed/item/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/photo/[id]",
+      "regex": "^/photo/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/photo/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/shop/cat/(..)(..)photo/[id]",
+      "regex": "^/shop/cat/\\(\\.\\.\\)\\(\\.\\.\\)photo/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/shop/cat/\\(\\.\\.\\)\\(\\.\\.\\)photo/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/team/(.)[member]",
+      "regex": "^/team/\\(\\.\\)([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtImember": "nxtImember"
+      },
+      "namedRegex": "^/team/\\(\\.\\)(?<nxtImember>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/team/[member]",
+      "regex": "^/team/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPmember": "nxtPmember"
+      },
+      "namedRegex": "^/team/(?<nxtPmember>[^/]+?)(?:/)?$"
+    }
+  ],
+  "staticRoutes": [
+    {
+      "page": "/",
+      "regex": "^/(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/(?:/)?$"
+    },
+    {
+      "page": "/_global-error",
+      "regex": "^/_global\\-error(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_global\\-error(?:/)?$"
+    },
+    {
+      "page": "/_not-found",
+      "regex": "^/_not\\-found(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_not\\-found(?:/)?$"
+    },
+    {
+      "page": "/actions",
+      "regex": "^/actions(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/actions(?:/)?$"
+    },
+    {
+      "page": "/api/health",
+      "regex": "^/api/health(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/health(?:/)?$"
+    },
+    {
+      "page": "/api/ping",
+      "regex": "^/api/ping(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/ping(?:/)?$"
+    },
+    {
+      "page": "/deep/nested",
+      "regex": "^/deep/nested(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/deep/nested(?:/)?$"
+    },
+    {
+      "page": "/feed",
+      "regex": "^/feed(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/feed(?:/)?$"
+    },
+    {
+      "page": "/shop/cat",
+      "regex": "^/shop/cat(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/shop/cat(?:/)?$"
+    },
+    {
+      "page": "/team",
+      "regex": "^/team(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/team(?:/)?$"
+    }
+  ],
+  "dataRoutes": [],
+  "rsc": {
+    "header": "rsc",
+    "varyHeader": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch",
+    "prefetchHeader": "next-router-prefetch",
+    "didPostponeHeader": "x-nextjs-postponed",
+    "contentTypeHeader": "text/x-component",
+    "suffix": ".rsc",
+    "prefetchSegmentHeader": "next-router-segment-prefetch",
+    "prefetchSegmentSuffix": ".segment.rsc",
+    "prefetchSegmentDirSuffix": ".segments",
+    "clientParamParsing": false,
+    "dynamicRSCPrerender": false
+  },
+  "rewriteHeaders": {
+    "pathHeader": "x-nextjs-rewritten-path",
+    "queryHeader": "x-nextjs-rewritten-query"
+  }
+}

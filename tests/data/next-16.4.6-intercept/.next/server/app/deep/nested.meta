@@ -1,0 +1,44 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/deep/layout,_N_T_/deep/nested/layout,_N_T_/deep/nested/page,_N_T_/deep/nested"
+  },
+  "segmentPaths": [
+    "/_tree",
+    "/_full",
+    "/deep/nested/__PAGE__",
+    "/@modal/__DEFAULT__"
+  ],
+  "prefetchHints": {
+    "hints": 64,
+    "slots": {
+      "children": {
+        "hints": 96,
+        "slots": {
+          "children": {
+            "hints": 96,
+            "slots": {
+              "children": {
+                "hints": 160,
+                "slots": null
+              }
+            }
+          }
+        }
+      },
+      "modal": {
+        "hints": 0,
+        "slots": null
+      }
+    }
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/27e9d4594a635b8e2824e08fcb3bd55261e49176f5ec72e4499eeb5c8b6717a0/$/deep/nested",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/deep/nested/page"
+    },
+    "isFallback": false
+  }
+}

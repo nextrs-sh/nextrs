@@ -1,0 +1,49 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/@modal/layout,_N_T_/@modal/(.)photo/layout,_N_T_/@modal/(.)photo/[id]/layout,_N_T_/@modal/(.)photo/[id]/page,_N_T_/(.)photo/1"
+  },
+  "segmentPaths": [
+    "/_tree",
+    "/_full",
+    "/__DEFAULT__",
+    "/@modal/!KF9fU0xPVF9fKQ/!KC4pcGhvdG8/$d$id/__PAGE__"
+  ],
+  "prefetchHints": {
+    "hints": 64,
+    "slots": {
+      "children": {
+        "hints": 32,
+        "slots": null
+      },
+      "modal": {
+        "hints": 64,
+        "slots": {
+          "children": {
+            "hints": 96,
+            "slots": {
+              "children": {
+                "hints": 96,
+                "slots": {
+                  "children": {
+                    "hints": 160,
+                    "slots": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/8924a0ed4369939d61df5a57bda87c34b6c51acd3a0ff0281e1026d6c7d2e9d2/$/(.)photo/1",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/@modal/(.)photo/[id]/page"
+    },
+    "isFallback": false
+  }
+}
