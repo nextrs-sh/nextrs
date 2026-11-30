@@ -775,6 +775,29 @@ fn op_nextrs_random_fill(#[buffer] buf: &mut [u8]) -> Result<(), JsErrorBox> {
     getrandom::fill(buf).map_err(|e| JsErrorBox::generic(format!("getrandom failed: {e}")))
 }
 
+/// deno_core keeps its per-realm state (the context state and the module
+/// map) in two embedder data slots of each context it creates, and its
+/// isolate-wide callbacks read them from whichever context is current
+/// without a check: a promise rejected in a context without them (even one
+/// handled later) dereferences a null pointer, and a dynamic `import()`
+/// there too. A vm context borrows the main context's: its rejections and
+/// imports are the main realm's, as Node's vm contexts share the process's
+/// rejection tracking. The pointers are borrowed, not owned: deno_core
+/// releases them only through the main realm, which outlives every script
+/// of the isolate.
+fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
+    // deno_core's CONTEXT_STATE_SLOT_INDEX and MODULE_MAP_SLOT_INDEX.
+    for slot in [1, 2] {
+        // SAFETY: both contexts belong to this isolate and this thread; the
+        // main context's slots were set by deno_core when it created its
+        // realm and stay valid while the isolate runs scripts.
+        unsafe {
+            let pointer = from.get_aligned_pointer_from_embedder_data(slot);
+            to.set_aligned_pointer_in_embedder_data(slot, pointer);
+        }
+    }
+}
+
 /// `vm.runInNewContext` for scripts that only assign data onto their global,
 /// which is how Next.js evaluates `*_client-reference-manifest.js`.
 ///
@@ -799,6 +822,7 @@ fn op_nextrs_vm_run_in_new_context<'s>(
     // Same token as the main context, as Node does for vm contexts, so
     // objects can cross between the two without access-check failures.
     context.set_security_token(token);
+    share_realm_state(outer, context);
     let scope = &mut v8::ContextScope::new(scope, context);
     let global = context.global(scope);
     copy_own_properties(scope, sandbox, global);

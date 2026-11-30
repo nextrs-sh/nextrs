@@ -253,6 +253,34 @@ async fn unsupported_apis_fail_explicitly() {
     );
 }
 
+/// Promises settled inside a vm context (resolved, awaited, rejected with
+/// and without a handler, an async function that throws): each behaves as
+/// in Node, and the isolate keeps serving. Before, the first rejection in a
+/// vm context crashed the process (segmentation fault in deno_core's
+/// rejection callback, which read the context's missing realm state).
+#[tokio::test(flavor = "multi_thread")]
+async fn promises_settled_in_vm_contexts() {
+    let executor = executor();
+    for _ in 0..3 {
+        let response = collect(&executor, request("vm-promises.js", &[])).await;
+        assert_eq!(
+            response.status, 200,
+            "{} {:?}",
+            response.body, response.error
+        );
+        let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!({
+                "resolved": 1, "awaited": 2, "caught": 3, "rejected": "rejected", "thrown": "thrown",
+                "unhandled": true
+            })
+        );
+    }
+    let response = collect(&executor, request("echo.js", &[])).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn application_code_only_reaches_granted_capabilities() {
     let executor = executor();
