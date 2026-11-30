@@ -779,8 +779,10 @@ fn detect_features(
         );
     }
     if let Some(i18n) = &info.config.i18n {
-        // Next warns that i18n does not apply to app/ and routes its pages
-        // only under the default locale; that combination is untested here.
+        // Next accepts i18n beside app/ with a warning ("i18n configuration
+        // in next.config is unsupported in App Router"): it routes App
+        // Router routes only without a locale prefix or under the default
+        // locale, which the server reproduces.
         let app_routes = info
             .routes
             .iter()
@@ -788,33 +790,42 @@ fn detect_features(
             .count();
         if app_routes > 0 {
             push(
-                Severity::Unsupported,
+                Severity::Warning,
                 "i18n-app-router",
                 format!(
-                    "Next's i18n config with {app_routes} App Router routes is not supported (Pages Router only)"
-                ),
-            );
-        } else {
-            push(
-                Severity::Info,
-                "i18n",
-                format!(
-                    "Pages Router i18n: locales {} (default {}){}{}",
-                    i18n.locales.join(", "),
-                    i18n.default_locale,
-                    if i18n.domains.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {} locale domains", i18n.domains.len())
-                    },
-                    if i18n.locale_detection {
-                        ""
-                    } else {
-                        ", no locale detection"
-                    }
+                    "Next's i18n config is unsupported in App Router (Next's own warning): its \
+                     {app_routes} App Router routes are served, as next start serves them, only \
+                     without a locale prefix or under the default locale {} (on a domain with \
+                     another default locale, only the dynamic ones); App Router locale routing \
+                     needs a middleware such as next-intl's",
+                    i18n.default_locale
                 ),
             );
         }
+        push(
+            Severity::Info,
+            "i18n",
+            format!(
+                "{}locales {} (default {}){}{}",
+                if app_routes > 0 {
+                    ""
+                } else {
+                    "Pages Router i18n: "
+                },
+                i18n.locales.join(", "),
+                i18n.default_locale,
+                if i18n.domains.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} locale domains", i18n.domains.len())
+                },
+                if i18n.locale_detection {
+                    ""
+                } else {
+                    ", no locale detection"
+                }
+            ),
+        );
     } else if routes_manifest.i18n.as_ref().is_some_and(|v| !v.is_null()) {
         push(Severity::Unsupported, "i18n", "i18n routing".into());
     }
