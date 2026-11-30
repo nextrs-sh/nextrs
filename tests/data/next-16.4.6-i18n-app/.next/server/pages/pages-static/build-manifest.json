@@ -1,0 +1,19 @@
+{
+  "devFiles": [],
+  "ampDevFiles": [],
+  "polyfillFiles": [],
+  "lowPriorityFiles": [],
+  "rootMainFiles": [],
+  "pages": {
+    "/pages-static": [
+      "static/chunks/2qb_gkyibwt05.js",
+      "static/chunks/turbopack-2u1d16houkiyo.js"
+    ]
+  },
+  "ampFirstPages": [],
+  "rootMainFilesTree": {},
+  "pagesChunkGroupBootstrapParams": {
+    "/pages-static": {"otherChunks":["static/chunks/2qb_gkyibwt05.js"],"runtimeModuleIds":[10783,61376]}
+  },
+  "chunkLoadingGlobal": "TURBOPACK"
+}

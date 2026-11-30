@@ -786,6 +786,11 @@ enum CompiledMatcher {
 }
 
 impl CompiledRoute {
+    /// An App Router page or route handler.
+    fn is_app_router(&self) -> bool {
+        matches!(self.kind, RouteKind::AppPage | RouteKind::AppRoute)
+    }
+
     fn matches(&self, path: &str) -> bool {
         match &self.matcher {
             CompiledMatcher::Exact(pathname) => pathname == path,
@@ -2171,12 +2176,18 @@ impl AppState {
         })
     }
 
-    /// The first dynamic route matching `path`, in Next's order.
-    fn dynamic_route(&self, path: &str) -> Option<usize> {
+    /// The first dynamic route matching `path`, in Next's order, among
+    /// those `keep` accepts.
+    fn dynamic_route_where(
+        &self,
+        path: &str,
+        keep: impl Fn(&CompiledRoute) -> bool,
+    ) -> Option<usize> {
         self.routes.iter().position(|route| {
             !route.internal
                 && matches!(route.matcher, CompiledMatcher::Pattern(_))
                 && route.matches(path)
+                && keep(route)
         })
     }
 

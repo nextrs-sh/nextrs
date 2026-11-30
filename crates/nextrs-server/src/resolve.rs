@@ -257,6 +257,12 @@ struct Router<'s> {
 }
 
 impl Router<'_> {
+    /// resolve-routes' `initialLocaleResult.detectedLocale` is set: the
+    /// request's URL (without basePath) began with a locale.
+    fn url_has_locale(&self) -> bool {
+        self.locale.as_ref().is_some_and(|l| l.url_locale.is_some())
+    }
+
     fn view(&self) -> RequestView<'_> {
         RequestView {
             headers: &self.headers,
@@ -627,7 +633,8 @@ pub(crate) async fn resolve(
         }
     }
     if !router.locale_api(&router.parsed.pathname, &url_no_query)
-        && let Some(output) = check_true(state, &router.parsed.pathname).await
+        && let Some(output) =
+            check_true(state, &router.parsed.pathname, router.url_has_locale()).await
     {
         return done(Outcome::Output(output), Some(router), body);
     }
@@ -666,7 +673,11 @@ pub(crate) async fn direct(
         .and_then(|q| parse_relative_url(&format!("/?{q}")).ok())
         .map(|parsed| parsed.query)
         .unwrap_or_default();
-    let outcome = match check_true(state, &lookup).await {
+    // next-server's own matching (getRouteMatch), not resolve-routes': no
+    // URL-locale rule for dynamic routes. (getRouteMatch never matches an
+    // App Router route under a locale prefix; a revalidation of such a
+    // path is untested.)
+    let outcome = match check_true(state, &lookup, false).await {
         Some(output) => Outcome::Output(output),
         None => Outcome::NotFound,
     };
@@ -784,7 +795,7 @@ async fn rewrite_and_check(
     if router.locale_api(&router.parsed.pathname, url_no_query) {
         return None;
     }
-    check_true(state, &router.parsed.pathname)
+    check_true(state, &router.parsed.pathname, router.url_has_locale())
         .await
         .map(|output| Ok(Outcome::Output(output)))
 }
@@ -807,9 +818,16 @@ pub(crate) async fn get_item(state: &AppState, pathname: &str) -> Option<Output>
         Some(i18n) => i18n.split_file(item).0,
         None => item,
     };
-    let page_item = match &state.i18n {
-        Some(i18n) => i18n.split(item).0,
-        None => item,
+    let (page_item, page_locale) = match &state.i18n {
+        Some(i18n) => i18n.split(item),
+        None => (item, None),
+    };
+    // "i18n locales aren't matched for app dir": an App Router route is
+    // found under no locale or the default one only (the config's, not a
+    // domain's), as fsChecker.getItem skips its app files otherwise.
+    let app_locale_ok = match (&state.i18n, page_locale) {
+        (Some(i18n), Some(locale)) => locale == i18n.config.default_locale,
+        _ => true,
     };
     let item = file_item;
     let decoded = decode_uri_component(item).unwrap_or_else(|| item.to_owned());
@@ -839,7 +857,9 @@ pub(crate) async fn get_item(state: &AppState, pathname: &str) -> Option<Output>
     // result carries the locale).
     let item = page_item;
     let decoded = decode_uri_component(item).unwrap_or_else(|| item.to_owned());
-    if let Some(route) = state.exact_route(item) {
+    if let Some(route) = state.exact_route(item)
+        && (app_locale_ok || !state.routes[route].is_app_router())
+    {
         return Some(Output::App {
             route,
             item_path: item.to_owned(),
@@ -856,14 +876,25 @@ pub(crate) async fn get_item(state: &AppState, pathname: &str) -> Option<Output>
             data: Some(crate::pages::DataMatch::Static),
         });
     }
-    ((decoded != item && state.exact_route(&decoded).is_some())
+    ((decoded != item
+        && state
+            .exact_route(&decoded)
+            .is_some_and(|route| app_locale_ok || !state.routes[route].is_app_router()))
         || crate::pages::encoded_data_page(state, item))
     .then_some(Output::EncodedApp)
 }
 
 /// `checkTrue()`: the filesystem, then dynamic routes on the pathname
-/// without basePath.
-pub(crate) async fn check_true(state: &AppState, pathname: &str) -> Option<Output> {
+/// without basePath. `url_locale`: the request's URL named a locale
+/// (resolve-routes' `initialLocaleResult.detectedLocale`); App Router
+/// dynamic routes are then skipped and the scan goes on, as in next start
+/// ("i18n locales aren't matched for app dir"), even for the default
+/// locale.
+pub(crate) async fn check_true(
+    state: &AppState,
+    pathname: &str,
+    url_locale: bool,
+) -> Option<Output> {
     if let Some(output) = get_item(state, pathname).await {
         return Some(output);
     }
@@ -890,7 +921,23 @@ pub(crate) async fn check_true(state: &AppState, pathname: &str) -> Option<Outpu
             data: Some(crate::pages::DataMatch::Dynamic),
         });
     }
-    state.dynamic_route(path).map(|route| Output::App {
+    // next start looks each matching route's page up with getItem, which
+    // strips a leading locale: a page whose first segment is a locale name
+    // (`app/fr/[slug]`) is then not found, and the scan ends there with no
+    // match.
+    let locale_named = |page: &str| {
+        state
+            .i18n
+            .as_ref()
+            .is_some_and(|i18n| i18n.split(page).1.is_some())
+    };
+    let route = state.dynamic_route_where(path, |route| {
+        !(url_locale && route.is_app_router()) || locale_named(&route.page)
+    })?;
+    if locale_named(&state.routes[route].page) {
+        return None;
+    }
+    Some(Output::App {
         route,
         item_path: path.to_owned(),
         data: None,

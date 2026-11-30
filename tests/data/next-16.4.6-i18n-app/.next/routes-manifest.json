@@ -1,0 +1,214 @@
+{
+  "version": 3,
+  "pages404": true,
+  "appType": "hybrid",
+  "caseSensitive": false,
+  "basePath": "",
+  "redirects": [
+    {
+      "source": "/:path+/",
+      "destination": "/:path+",
+      "locale": false,
+      "internal": true,
+      "priority": true,
+      "statusCode": 308,
+      "regex": "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))/$"
+    },
+    {
+      "source": "/en/old-about",
+      "destination": "/about",
+      "statusCode": 307,
+      "regex": "^(?!/_next)/en/old-about(?:/)?$"
+    },
+    {
+      "source": "/:nextInternalLocale(en|fr|de)/old-about",
+      "destination": "/:nextInternalLocale/about",
+      "statusCode": 307,
+      "regex": "^(?!/_next)(?:/(en|fr|de))/old-about(?:/)?$"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/:nextInternalLocale(en|fr|de)/about",
+      "headers": [
+        {
+          "key": "x-config-about",
+          "value": "1"
+        }
+      ],
+      "regex": "^(?:/(en|fr|de))/about(?:/)?$"
+    }
+  ],
+  "onMatchHeaders": [],
+  "rewrites": {
+    "beforeFiles": [],
+    "afterFiles": [
+      {
+        "source": "/:nextInternalLocale(en|fr|de)/rw-blog/:slug",
+        "destination": "/:nextInternalLocale/blog/:slug",
+        "regex": "^(?:/(en|fr|de))/rw-blog(?:/([^/]+?))(?:/)?$"
+      },
+      {
+        "source": "/:nextInternalLocale(en|fr|de)/rw-pages",
+        "destination": "/:nextInternalLocale/pages-ssr",
+        "regex": "^(?:/(en|fr|de))/rw-pages(?:/)?$"
+      }
+    ],
+    "fallback": []
+  },
+  "dynamicRoutes": [
+    {
+      "page": "/blog/[slug]",
+      "regex": "^/blog/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/blog/(?<nxtPslug>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/de/[slug]",
+      "regex": "^/de/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/de/(?<nxtPslug>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/[section]/[slug]",
+      "regex": "^/([^/]+?)/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPsection": "nxtPsection",
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/(?<nxtPsection>[^/]+?)/(?<nxtPslug>[^/]+?)(?:/)?$"
+    }
+  ],
+  "staticRoutes": [
+    {
+      "page": "/",
+      "regex": "^/(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/(?:/)?$"
+    },
+    {
+      "page": "/_not-found",
+      "regex": "^/_not\\-found(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_not\\-found(?:/)?$"
+    },
+    {
+      "page": "/about",
+      "regex": "^/about(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/about(?:/)?$"
+    },
+    {
+      "page": "/api/app-hello",
+      "regex": "^/api/app\\-hello(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/app\\-hello(?:/)?$"
+    },
+    {
+      "page": "/api/health",
+      "regex": "^/api/health(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/health(?:/)?$"
+    },
+    {
+      "page": "/api/pages-hello",
+      "regex": "^/api/pages\\-hello(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/pages\\-hello(?:/)?$"
+    },
+    {
+      "page": "/app-api",
+      "regex": "^/app\\-api(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/app\\-api(?:/)?$"
+    },
+    {
+      "page": "/fr",
+      "regex": "^/fr(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/fr(?:/)?$"
+    },
+    {
+      "page": "/pages-ssr",
+      "regex": "^/pages\\-ssr(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/pages\\-ssr(?:/)?$"
+    },
+    {
+      "page": "/pages-static",
+      "regex": "^/pages\\-static(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/pages\\-static(?:/)?$"
+    },
+    {
+      "page": "/secret-app",
+      "regex": "^/secret\\-app(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/secret\\-app(?:/)?$"
+    },
+    {
+      "page": "/secret-pages",
+      "regex": "^/secret\\-pages(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/secret\\-pages(?:/)?$"
+    },
+    {
+      "page": "/static-handler",
+      "regex": "^/static\\-handler(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/static\\-handler(?:/)?$"
+    }
+  ],
+  "dataRoutes": [
+    {
+      "page": "/pages-ssr",
+      "dataRouteRegex": "^/_next/data/xQKdd7eBTUDaAGFmNxgtF/pages-ssr\\.json$"
+    },
+    {
+      "page": "/pages-static",
+      "dataRouteRegex": "^/_next/data/xQKdd7eBTUDaAGFmNxgtF/pages-static\\.json$"
+    },
+    {
+      "page": "/secret-pages",
+      "dataRouteRegex": "^/_next/data/xQKdd7eBTUDaAGFmNxgtF/secret-pages\\.json$"
+    },
+    {
+      "page": "/[section]/[slug]",
+      "routeKeys": {
+        "nxtPsection": "nxtPsection",
+        "nxtPslug": "nxtPslug"
+      },
+      "dataRouteRegex": "^/_next/data/xQKdd7eBTUDaAGFmNxgtF/([^/]+?)/([^/]+?)\\.json$",
+      "namedDataRouteRegex": "^/_next/data/xQKdd7eBTUDaAGFmNxgtF/(?<nxtPsection>[^/]+?)/(?<nxtPslug>[^/]+?)\\.json$"
+    }
+  ],
+  "i18n": {
+    "locales": [
+      "en",
+      "fr",
+      "de"
+    ],
+    "defaultLocale": "en"
+  },
+  "rsc": {
+    "header": "rsc",
+    "varyHeader": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch",
+    "prefetchHeader": "next-router-prefetch",
+    "didPostponeHeader": "x-nextjs-postponed",
+    "contentTypeHeader": "text/x-component",
+    "suffix": ".rsc",
+    "prefetchSegmentHeader": "next-router-segment-prefetch",
+    "prefetchSegmentSuffix": ".segment.rsc",
+    "prefetchSegmentDirSuffix": ".segments",
+    "clientParamParsing": false,
+    "dynamicRSCPrerender": false
+  },
+  "rewriteHeaders": {
+    "pathHeader": "x-nextjs-rewritten-path",
+    "queryHeader": "x-nextjs-rewritten-query"
+  }
+}

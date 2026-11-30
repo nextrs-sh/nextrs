@@ -1,0 +1,14 @@
+{
+  "/_global-error/page": "/_global-error",
+  "/_not-found/page": "/_not-found",
+  "/about/page": "/about",
+  "/api/app-hello/route": "/api/app-hello",
+  "/api/health/route": "/api/health",
+  "/app-api/route": "/app-api",
+  "/blog/[slug]/page": "/blog/[slug]",
+  "/de/[slug]/page": "/de/[slug]",
+  "/fr/page": "/fr",
+  "/page": "/",
+  "/secret-app/page": "/secret-app",
+  "/static-handler/route": "/static-handler"
+}
