@@ -3,7 +3,7 @@
 # HTTP-level comparison against `next start`:
 #
 #   scripts/compat-suite.sh [--next VERSION] [--isolates N] [--out DIR] [--browser]
-#                           [--cache-components] [--proxy] [--proxy-combinations]
+#                           [--cache-components] [--intercept] [--proxy] [--proxy-combinations]
 #                           [--images] [--only-images] [--pages] [--only-pages]
 #                           [--only-i18n] [--adapter] [--deployment-id ID]
 #
@@ -16,6 +16,10 @@
 # (tests/browser: npm ci there, and a Chromium for playwright-core).
 # --cache-components also builds fixtures/next-cache-components (Cache
 # Components on) and runs tests/compat/cache-components.mjs against it.
+# --intercept also builds fixtures/next-intercept (interception routes) twice
+# (default, and base-path: basePath "/base") and runs
+# tests/compat/intercept.mjs on each (with --browser,
+# tests/browser/intercept.mjs too).
 # --proxy also builds fixtures/next-proxy (proxy.ts and next.config
 # headers/redirects/rewrites) three times (default, basePath, trailingSlash)
 # and runs tests/compat/proxy.mjs and tests/compat/routing-config.mjs on
@@ -70,6 +74,7 @@ isolates=1
 out=""
 browser=0
 cache_components=0
+intercept=0
 proxy=0
 combinations=0
 images=0
@@ -86,6 +91,7 @@ while [[ $# -gt 0 ]]; do
     --out) out="$2"; shift 2 ;;
     --browser) browser=1; shift ;;
     --cache-components) cache_components=1; shift ;;
+    --intercept) intercept=1; shift ;;
     --proxy) proxy=1; shift ;;
     --proxy-combinations) combinations=1; shift ;;
     --images) images=1; shift ;;
@@ -310,6 +316,50 @@ if [[ $cache_components == 1 ]]; then
   node tests/compat/cache-components.mjs --phase verify --ns "$cc_ns" --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --prepared "$out/cc-restart-prepare.json" --json "$out/cc-restart.json" >> "$out/cc-restart.txt" 2>&1
   tail -1 "$out/cc-restart.txt"
+fi
+
+if [[ $intercept == 1 ]]; then
+  stop_servers
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-intercept"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-intercept"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-intercept" && cp -r app next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  for variant in default base-path; do
+    dist=".next"; prefix=""
+    [[ $variant != default ]] && dist=".next-$variant" && prefix="/base"
+    (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-intercept-$variant.log" 2>&1) || {
+      tail -40 "$out/build-intercept-$variant.log"; exit 1;
+    }
+    for port in "$next_port" "$nextrs_port"; do
+      if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+    done
+    (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-intercept.log" 2>&1 &
+    next_pid=$!
+    pids+=($next_pid)
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+      --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-intercept.log" 2>&1 &
+    nextrs_pid=$!
+    pids+=($nextrs_pid)
+    for port in "$next_port" "$nextrs_port"; do
+      for _ in $(seq 1 120); do
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$prefix/api/health" && break
+        sleep 0.25
+      done
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$prefix/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*intercept.log; exit 1; }
+    done
+    run "intercept-$variant" tests/compat/intercept.mjs --baseline "$baseline" --candidate "$candidate" \
+      --base-path "$prefix" --json "$out/intercept-$variant.json"
+    if [[ $browser == 1 ]]; then
+      run "browser-intercept-$variant" tests/browser/intercept.mjs --baseline "$baseline" --candidate "$candidate" \
+        --base-path "$prefix" --json "$out/browser-intercept-$variant.json"
+    fi
+    stop_servers
+  done
 fi
 
 if [[ $proxy == 1 ]]; then
