@@ -8,7 +8,7 @@
 // and /api paths are not routed under a locale. Compared with next start
 // and asserted (expected values recorded from next start 16.4.6).
 //
-//   node tests/compat/i18n-app.mjs --baseline URL --candidate URL [--variant default|domains] [--json out.json] [--only a,b]
+//   node tests/compat/i18n-app.mjs --baseline URL --candidate URL [--variant default|domains|base-path-slash] [--json out.json] [--only a,b]
 import { observe, parseArgs, runScenarios } from "./routing-lib.mjs";
 
 const args = parseArgs();
@@ -134,6 +134,52 @@ if (variant === "domains") {
   add("domain-fr-handler", { path: "/app-api", ...host("example.fr") }, () => null);
   add("domain-en-root-fr-language", { path: "/", ...host("example.com", { "accept-language": "fr" }) }, () => null);
   add("domain-unknown-host", { path: "/about", ...host("elsewhere.test") }, (o) => all(status(o, 200), title(o, "app-about")));
+}
+
+if (variant === "base-path-slash") {
+  // The same application under basePath "/base" with trailingSlash: the
+  // locale prefix sits after the basePath, every path gains a slash (308
+  // without it), and the i18n/App Router rules above must hold the same
+  // way. Compared with next start; asserted only where the outcome is
+  // certain (no server error, no protected content without a session).
+  const ok = (o) => is(o.status < 500, `status ${o.status}`);
+  const noSecret = (o) => all(ok(o), is(!JSON.stringify(o.body).includes("top-secret"), "no secret"));
+  const paths = [
+    "/base", "/base/", "/base/en/", "/base/fr/", "/base/fr", "/base/de/",
+    "/base/about", "/base/about/", "/base/en/about/", "/base/fr/about/",
+    "/base/blog/x/", "/base/en/blog/x/", "/base/fr/blog/x/", "/base/fr/other/y/",
+    "/base/pages-ssr/", "/base/fr/pages-ssr/", "/base/de/pages-static/", "/base/pages-static",
+    "/base/app-api/", "/base/fr/app-api/", "/base/static-handler/",
+    "/base/api/app-hello", "/base/api/app-hello/", "/base/api/pages-hello/", "/base/fr/api/pages-hello/",
+    "/base/nope/", "/base/fr/nope/", "/base/old-about/", "/base/fr/old-about/",
+    "/base/rw-blog/y/", "/base/fr/rw-blog/y/", "/base/rw-pages/", "/base/fr/rw-pages/",
+    "/about", "/about/", "/fr/about/", "/base/FR/about/", "/base/%66r/about/",
+  ];
+  for (const p of paths) add(`bps${p.replaceAll("/", "-").replaceAll("%", "pct")}`, p, ok);
+  add("bps-root-accept-language", { path: "/base/", headers: lang("fr-FR,fr;q=0.9") }, ok);
+  add("bps-root-cookie", { path: "/base/", headers: { cookie: "NEXT_LOCALE=de" } }, ok);
+  add("bps-app-static-rsc", { path: "/base/about/", headers: { rsc: "1" } }, ok);
+  add("bps-app-dynamic-rsc-other-locale", { path: "/base/fr/blog/x/", headers: { rsc: "1" } }, ok);
+  add("bps-secret-app-anon", "/base/secret-app/", noSecret);
+  add("bps-secret-app-anon-locale", "/base/fr/secret-app/", noSecret);
+  add("bps-secret-pages-anon", "/base/secret-pages/", noSecret);
+  // Recorded from next start 16.4.6: under another locale the proxy's
+  // request.nextUrl.pathname keeps the basePath and the locale
+  // ("/base/de/secret-pages/"), so the fixture's startsWith("/secret")
+  // check does not fire and the page is served without a session. NextRS
+  // must do exactly the same (compared); see docs/security.md.
+  add("bps-secret-pages-anon-locale", "/base/de/secret-pages/", (o) => all(ok(o), is(o.headers["x-proxy-path"] === "/base/de/secret-pages/", `proxy path ${o.headers["x-proxy-path"]}`)));
+  add("bps-secret-app-session", { path: "/base/secret-app/", headers: { cookie: "session=1" } }, ok);
+  add("bps-secret-pages-session-locale", { path: "/base/de/secret-pages/", headers: { cookie: "session=1" } }, ok);
+  scenarios["bps-pages-data-locale"] = {
+    kind: "compare",
+    run: async (base) => {
+      const html = await (await fetch(`${base}/base/fr/pages-ssr/`)).text();
+      const buildId = /"buildId":"([^"]+)"/.exec(html)?.[1];
+      return observe(base, { path: `/base/_next/data/${buildId}/fr/pages-ssr.json`, headers: { "x-nextjs-data": "1" } });
+    },
+    expect: (o) => all(status(o, 200), is(json(o)?.pageProps?.locale === "fr", "data locale")),
+  };
 }
 
 const failures = await runScenarios(`i18n-app-${variant}`, scenarios, { baseline: args.baseline, candidate: args.candidate, json: args.json, only });

@@ -31,6 +31,7 @@ const MARKERS = [
 const KEPT = [
   "location", "vary", "cache-control", "content-type", "x-nextjs-postponed", "x-nextrs-unsupported",
   "x-nextjs-rewritten-path", "x-nextjs-rewritten-query", "x-nextjs-cache", "x-nextjs-prerender", "x-nextjs-stale-time",
+  "x-proxy-next-url",
 ];
 
 // RSC payloads write attributes as `"id":"x"`, HTML as `id="x"`.
@@ -203,6 +204,63 @@ scenarios["server-action-form"] = {
     return { status: r.status, setCookie: r.headers.getSetCookie().map((c) => c.split(";")[0]), body: markers(await r.text()) };
   },
   expect: (o) => all(is(o.status === 200 || o.status === 303, `status ${o.status}`), is(o.setCookie.includes("liked=7"), `cookies ${o.setCookie}`)),
+};
+
+// A proxy (proxy.ts, matcher /via-proxy/:path*) rewriting onto the
+// interception routes: the rewritten request must be routed, intercepted
+// or not, as next start routes it, with the Next-URL header reaching the
+// proxy unchanged, and paths outside the matcher must not see the proxy.
+//
+// Soft navigations are sent as the client router sends them: to the
+// requested path with the `_rsc` value the server expects (read from its
+// cache-busting redirect). The redirect itself differs (known-diff below).
+const proxied = (o) => is(o.headers["x-proxy-next-url"] !== undefined, "the proxy did not run");
+const notProxied = (o) => is(o.headers["x-proxy-next-url"] === undefined, "the proxy ran outside its matcher");
+const viaRouter = (path, nextUrl, extra = {}) => async (base) => {
+  const request = soft(path, nextUrl, extra);
+  const first = await once(base, request);
+  const search = first.status === 307 && first.headers.location ? new URL(first.headers.location, "http://x").search : "";
+  const second = await once(base, { ...request, path: `${path}${search}` });
+  delete second.text;
+  return { cacheBusting: first.status === 307 && /[?&]_rsc/.test(search), ...second };
+};
+const addRouter = (name, path, nextUrl, expect, extra) => (scenarios[name] = { kind: "compare", run: viaRouter(path, nextUrl, extra), expect });
+add("proxy-hard-photo", "/via-proxy/photo/3", (o) => all(status(o, 200), proxied(o), shows(o, "photo-page"), hides(o, "photo-modal"), ids(o, "3")));
+add("proxy-hard-photo-prerendered", "/via-proxy/photo/1", (o) => all(status(o, 200), proxied(o), shows(o, "photo-page"), ids(o, "1")));
+addRouter("proxy-soft-photo-from-root", "/via-proxy/photo/3", "/", (o) => all(rsc(o), proxied(o), is(o.headers["x-proxy-next-url"] === "/", "next-url at the proxy")));
+addRouter("proxy-soft-photo-from-feed", "/via-proxy/photo/2", "/feed", (o) => all(rsc(o), proxied(o)));
+addRouter("proxy-soft-docs", "/via-proxy/docs/a/b", "/", (o) => all(rsc(o), proxied(o)));
+addRouter("proxy-prefetch-photo", "/via-proxy/photo/2", "/", (o) => all(proxied(o), is(o.status < 500, `status ${o.status}`)), { "next-router-prefetch": "1" });
+addRouter("proxy-to-intercepting-path", "/via-proxy/(.)photo/2", "/", (o) => all(proxied(o), is(o.status < 500, `status ${o.status}`)));
+add("proxy-redirect", "/via-proxy/to-photo", (o) => all(is([307, 308].includes(o.status), `status ${o.status}`), is(o.headers.location === `${basePath}/photo/1`, `location ${o.headers.location}`)));
+add("proxy-outside-matcher", soft("/photo/3", "/"), (o) => all(notProxied(o), shows(o, "photo-modal")));
+// Known difference (not specific to interception routes; NextRS 0.1.0-rc.3
+// does the same): an RSC request without the expected `_rsc` value is
+// redirected by next start to the path the proxy rewrote it to, and by
+// NextRS to the requested path (where the proxy runs again). The client
+// router sends the expected value, so it does not follow this redirect.
+scenarios["proxy-rsc-redirect-target"] = {
+  kind: "known-diff",
+  reason: "the _rsc cache-busting redirect after a proxy rewrite names the requested path in NextRS, the rewritten path in next start",
+  run: async (base) => {
+    const r = await once(base, soft("/via-proxy/photo/3", "/"));
+    return { status: r.status, location: r.headers.location ?? null };
+  },
+  expectCandidate: (o) => all(status(o, 307), is(/^(\/base)?\/via-proxy\/photo\/3\?_rsc=/.test(o.location ?? ""), `location ${o.location}`)),
+};
+// The same difference with no router headers at all (an empty expected
+// `_rsc`, which no client router sends): next start answers the requested
+// path with `?_rsc` by redirecting to the rewritten path again; NextRS
+// serves it through the proxy as the full page.
+scenarios["proxy-rsc-empty-value"] = {
+  kind: "known-diff",
+  reason: "after a proxy rewrite, next start redirects an RSC request with an empty _rsc to the rewritten path; NextRS serves it",
+  run: async (base) => {
+    const r = await once(base, soft("/via-proxy/photo/3?_rsc", null));
+    delete r.text;
+    return r;
+  },
+  expectCandidate: (o) => all(status(o, 200), rsc(o), proxied(o), shows(o, "photo-page"), hides(o, "photo-modal")),
 };
 
 const failures = await runScenarios("intercept", scenarios, { baseline: args.baseline, candidate: args.candidate, json: args.json, only });
