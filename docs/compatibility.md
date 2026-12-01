@@ -49,8 +49,8 @@ use code paths none of them reach.
 | Fixture | Covers |
 |---|---|
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
-| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells |
-| [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0` |
+| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, an interception route whose page and intercepting modal share a cached entry |
+| [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0`; the handlers across an isolate replacement |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
 | [`next-jwks-proxy`](../fixtures/next-jwks-proxy/) | `jose` verifying tokens against an OpenID provider's JWKS |
@@ -63,8 +63,8 @@ use code paths none of them reach.
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
-| [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales |
-| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages (also built with `basePath`) |
+| [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales (also built with `basePath` + `trailingSlash`) |
+| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, a proxy rewriting onto them (also built with `basePath`) |
 
 The suites that compare these fixtures are described in
 [testing.md](contributing/testing.md).
@@ -219,7 +219,13 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `basePath`, `next start` (and NextRS, reproducing it) does not add
   `Next-URL` to `Vary` for the intercepted page's own path, only for the
   intercepting route's response. Only the fixture's route shapes have
-  been verified.
+  been verified, and these combinations with other features: a proxy
+  rewriting onto interception routes, interception routes in a Cache
+  Components build (a page and its intercepting route sharing a `"use
+  cache"` entry, `"use cache: private"` values per user), and `basePath`.
+  Not tested together with interception routes: Next's `i18n` config,
+  custom cache handlers, Server Actions that revalidate an intercepted
+  page, and route groups nested inside intercepting segments.
 - **Execution limits are per isolate, not per request:** many requests share
   an isolate. A request that keeps the CPU busy past `--js-stall-timeout`
   is stopped by terminating its **whole isolate**, which fails the other
@@ -262,7 +268,11 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   Each proxied request takes one more trip through an isolate. External
   rewrites do not forward hop-by-hop headers or Next's internal headers,
   and do not proxy WebSockets. `waitUntil` work ends with its request's
-  deadline. Only the fixtures' proxies and rules have been verified.
+  deadline. An RSC request without the expected `_rsc` value to a path
+  the proxy rewrites is redirected to the requested path, where `next
+  start` redirects it to the rewritten one; the client router sends the
+  expected value, so it never follows this redirect. Only the fixtures'
+  proxies and rules have been verified.
 - **Image optimization gaps:** AVIF/HEIF and JPEG-compressed TIFF sources
   are served unchanged (no decoder), where `next start` converts them.
   PNG output is lossless (indexed only when the image has at most 256

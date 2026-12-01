@@ -57,7 +57,11 @@ The data cache is written by Rust, not by JavaScript. JavaScript passes cache
 keys and values; file names are hashes of the keys, files are private to the
 user, and the directory must be outside the paths JavaScript can read.
 Cached responses can contain user data, so treat `--cache-dir` and
-`--image-cache-dir` like application data.
+`--image-cache-dir` like application data. With `--cache-dir`, this
+includes `"use cache"` and `"use cache: remote"` entries, which `next
+start`'s built-in handler keeps in memory only: a cached function keyed by
+a user's id stores that user's result on disk (mode 0700).
+`"use cache: private"` results never reach the cache.
 
 ## Resource limits
 
@@ -128,6 +132,31 @@ NextRS runs `proxy.ts` exactly where and as `next start` does, including
 Next's matcher semantics, so a matcher that misses a path misses it here
 too. Check the session in Server Actions and route handlers as well.
 
+With interception routes, the proxy sees the path the client requested,
+never the intercepting route a soft navigation is rewritten to, and an
+intercepting route's own path (`/(.)photo/1`, `/feed/(..)photo/1`) can be
+requested directly, as with `next start`. A matcher written for
+`/photo/:path*` does not run for those paths: cover them in the matcher
+too, or, better, check authorization in the intercepting page or its
+layout.
+
+With a `basePath` and Next's `i18n` config, `request.nextUrl.pathname` in
+the proxy is not always the path without them: on a Next.js 16.4.6 build
+with `basePath`, `i18n` and `trailingSlash`, a request to
+`/base/de/secret-pages/` (a locale other than the default) reaches the
+proxy as `/base/de/secret-pages/`, while `/base/secret-pages/` reaches it
+as `/secret-pages/`. NextRS runs Next's own proxy code and does the same
+as `next start`. A check such as `pathname.startsWith("/secret")` then
+misses the localized path: match both forms, or authorize in the page.
+
+`Next-URL` is a request header, so a client can send it on any request,
+and the response then is the intercepting view; such responses carry
+`Vary: next-url`, as with `next start`. A CDN or shared cache in front of
+NextRS that ignores `Vary` can store that view and serve it for the page:
+make it key on `Next-URL`, or not cache those paths. (With a `basePath`,
+the page's own responses do not vary on `Next-URL`, as with `next
+start`.)
+
 ## Metrics endpoint
 
 `--metrics-addr` exposes counters, per-isolate state, process memory and the
@@ -140,10 +169,11 @@ the public.
 ## Unsupported-feature bypass
 
 `--allow-unsupported` removes a safety check. It lets NextRS start a build
-that uses features it cannot apply (edge middleware, Next's `i18n` config
-with App Router routes, deployment-adapter output that disagrees with the
-build's manifests). It does **not** implement
-them. A build with a proxy
+that uses features it cannot apply (edge middleware, deployment-adapter
+output that disagrees with the build's manifests). It does **not**
+implement them. (Next's `i18n` config with App Router routes no longer
+needs it: such a build starts with a warning and is served as `next
+start` serves it; see [compatibility](compatibility.md).) A build with a proxy
 started without the executor answers `501` for every request the proxy
 matches, rather than skipping the proxy.
 

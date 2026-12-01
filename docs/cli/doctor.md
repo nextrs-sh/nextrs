@@ -256,6 +256,8 @@ version.
 | `NEXTRS-DOC-107` | `nextrs start` would fail to start (error), or its startup checks were not run (unknown) | Fix the rule, route or file the message names; when not run, start the build with `nextrs start` |
 | `NEXTRS-DOC-108` | Build metadata links outside the build | Run Doctor on a build whose `.next` holds its own files |
 | `NEXTRS-DOC-207`, `-212`, `-217` | Edge-runtime Server Actions, middleware or routes | Use the Node.js runtime (`proxy.ts` instead of edge middleware) |
+| `NEXTRS-DOC-209` | Cache Components (info, experimental) | Nothing to change: `"use cache"` and `"use cache: remote"` share one cache across isolates (unless custom handlers replace it), `"use cache: private"` results stay in their request |
+| `NEXTRS-DOC-210` | Custom cache handlers (warning, experimental) | Write the handler in CommonJS; reach its store over `fetch` (TCP clients such as Redis's fail when they connect), or keep `--isolates 1` for an in-memory handler (its state is per isolate). An ES module handler stops `nextrs start` |
 | `NEXTRS-DOC-218` | Interception routes (info, experimental) | Nothing to change: soft navigations are rewritten to the intercepting route as `next start` rewrites them |
 | `NEXTRS-DOC-219` | `i18n` config with App Router routes (warning, experimental) | Served as `next start` serves it (App Router routes are not localized); for localized App Router routes use `next-intl`'s middleware instead of Next's `i18n` config |
 | `NEXTRS-DOC-301`, `-302`, `-303` | Native addons, TCP clients, process spawners in server code | Use pure-JavaScript, WebAssembly or `fetch`-based alternatives, or move the work behind an HTTP service |
