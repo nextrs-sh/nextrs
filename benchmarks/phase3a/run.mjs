@@ -136,6 +136,14 @@ async function measure(ctx, s, w, mode, rate) {
   // Oracle preflight: every request in the spec at least twice, checked.
   const pre = await lg({ connections: 1, requests: spec.requests.length * 2, duration: 60, warmup: 0 });
   const preOk = pre.ok === pre.completed && pre.completed > 0 && pre.io_errors === 0;
+  // The load generator reports which check failed, not the body: keep the
+  // start of one failing response so an invalid run can be diagnosed.
+  let preBody = null;
+  if (!preOk && !spec.requests[0].templated) {
+    const q = spec.requests[0];
+    const r = await L.request(s.port, { method: q.method ?? "GET", path: q.path, headers: Object.fromEntries(q.headers ?? []) });
+    preBody = { status: r.status, excerpt: r.body.toString("utf8").replace(/\s+/g, " ").slice(0, 600) };
+  }
   // Cold: the first requests after this workload starts (closed, 1 connection).
   const cold = mode === "closed" && ctx.firstOfServer ? await lg({ connections: 1, requests: 20, duration: 60, warmup: 0 }) : null;
   await lg({ rate, duration: warmup, warmup: 0 });
@@ -159,7 +167,7 @@ async function measure(ctx, s, w, mode, rate) {
   return {
     group: ctx.group.id, workload: w.id, label: w.label, config: ctx.config.id, kind: ctx.config.kind, isolates: ctx.config.isolates ?? null,
     round: ctx.round, mode, offered_rate: rate, connections, valid,
-    preflight: { ok: preOk, completed: pre.completed, failures: pre.check_failure_samples },
+    preflight: { ok: preOk, completed: pre.completed, failures: pre.check_failure_samples, ...(preBody ? { body: preBody } : {}) },
     cold: cold && { p50_ms: cold.service.p50_ms, max_ms: cold.service.max_ms, ok: cold.ok === cold.completed },
     rps: res.achieved_rps, completed: res.completed,
     latency: res.latency, service: res.service, ttfb: res.ttfb,

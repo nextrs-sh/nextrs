@@ -100,9 +100,13 @@ function exactlyOnce(key, mutationIndexes) {
   };
 }
 
+// The ledger's execution count for a key, or null when it cannot be read.
+// The ledger answers {"key","hits","aborted"} (tests/compat/upstream.mjs);
+// until 2026-12 this parsed that JSON as a number and always returned 0.
 async function hits(key) {
   try {
-    return Number((await (await fetch(`${LEDGER}/hits?key=${key}`)).text()).trim()) || 0;
+    const n = (await (await fetch(`${LEDGER}/hits?key=${encodeURIComponent(key)}`)).json()).hits;
+    return Number.isInteger(n) ? n : null;
   } catch {
     return null;
   }
@@ -110,24 +114,45 @@ async function hits(key) {
 
 // ---------------------------------------------------------------- services
 
-function startNode(ctx, args, readyUrl) {
+const answers = async (url) => {
+  try { return Boolean((await fetch(url, { signal: AbortSignal.timeout(2000) })).status); } catch { return false; }
+};
+
+// A helper service (the ledger, the image upstream). Each server process
+// gets its own: a service left over from the previous one (still exiting,
+// or orphaned) would answer the readiness probe while the new one failed
+// to bind, and its state (the ledger's hit counts) would leak into the next
+// measurement. So the port must be free before the start, the probe only
+// counts while our child is alive, and stop() waits for the exit.
+async function startNode(ctx, args, readyUrl) {
+  if (await answers(readyUrl)) throw new Error(`service ${args[0]}: ${readyUrl} answers before the service started (a leftover process?)`);
   const child = spawn(ctx.node, args, { stdio: "ignore", detached: true, cwd: ctx.root });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
   return {
     child,
     async ready() {
       for (let i = 0; i < 100; i++) {
-        try { if ((await fetch(readyUrl)).status) return; } catch {}
+        if (child.exitCode !== null || child.signalCode !== null) throw new Error(`service ${args[0]} exited before it was ready (${child.exitCode ?? child.signalCode})`);
+        if (await answers(readyUrl)) {
+          if (child.exitCode === null && child.signalCode === null) return;
+        }
         await sleep(100);
       }
       throw new Error(`service ${args[0]} did not start`);
     },
-    stop: async () => { try { process.kill(-child.pid, "SIGTERM"); } catch {} await sleep(200); },
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try { process.kill(-child.pid, "SIGTERM"); } catch {}
+      if (await Promise.race([exited.then(() => true), sleep(5000).then(() => false)])) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      await Promise.race([exited, sleep(5000)]);
+    },
   };
 }
 
 /** The mutation/hit ledger (tests/compat/upstream.mjs). */
 async function ledger(ctx) {
-  const s = startNode(ctx, [join(ctx.root, "tests/compat/upstream.mjs"), "--port", String(LEDGER_PORT)], `${LEDGER}/hits?key=ping`);
+  const s = await startNode(ctx, [join(ctx.root, "tests/compat/upstream.mjs"), "--port", String(LEDGER_PORT)], `${LEDGER}/hits?key=ping`);
   await s.ready();
   return s;
 }
@@ -136,7 +161,7 @@ async function ledger(ctx) {
 async function ledgerAndImages(ctx, fixture) {
   const l = await ledger(ctx);
   const script = `import { startUpstream } from ${JSON.stringify(join(ctx.root, "tests/compat/image-upstream.mjs"))}; startUpstream(${JSON.stringify(join(ctx.root, fixture, "public/photos"))}, ${IMAGE_PORT}, "127.0.0.1");`;
-  const img = startNode(ctx, ["--input-type=module", "-e", script], `http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg`);
+  const img = await startNode(ctx, ["--input-type=module", "-e", script], `http://127.0.0.1:${IMAGE_PORT}/img/photo.jpg`);
   await img.ready();
   return { stop: async () => { await img.stop(); await l.stop(); } };
 }
@@ -260,7 +285,20 @@ export const groups = [
       {
         id: "use-cache-hit",
         label: 'Cache Components ("use cache" hit, dynamic shell)',
-        spec: { requests: [{ path: "/cached?shelf=bench", headers: [["accept", "text/html"]], expect_body: ["shelf=bench hit=1 at="] }] },
+        // A shelf of this server process alone: the cached function runs
+        // once for it (hit=1 in every response) and every later request is
+        // a cache hit. A shared "bench" shelf made the check depend on the
+        // ledger's history outside this server (RC4: invalid rounds in both
+        // builds); the postcheck also asserts the single execution on the
+        // ledger's side.
+        spec: (ctx) => {
+          ctx.cacheShelf = `b${ctx.port}r${ctx.round ?? 0}${Date.now().toString(36)}`;
+          return { requests: [{ path: `/cached?shelf=${ctx.cacheShelf}`, headers: [["accept", "text/html"]], expect_body: [`shelf=${ctx.cacheShelf} hit=1 at=`] }] };
+        },
+        postcheck: async (ctx) => {
+          const n = await hits(`cc-books-${ctx.cacheShelf}`);
+          return { ok: n === 1, executions: n };
+        },
       },
     ],
   },
