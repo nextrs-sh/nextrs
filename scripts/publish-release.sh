@@ -57,6 +57,7 @@ verify() {
   [[ $(json "$NPM_JSON" dist_tag) == "$NPM_TAG" ]] || die "$(basename "$NPM_JSON"): dist_tag is $(json "$NPM_JSON" dist_tag), $V needs $NPM_TAG"
   [[ $(json "$NPM_JSON" tarball_sha256) == "$(cut -d' ' -f1 "$TARBALL.sha256")" ]] || die "$(basename "$NPM_JSON"): tarball_sha256 is not the tarball's"
   [[ $(json "$NPM_JSON" archive_sha256) == "$(json "$MANIFEST" archive_sha256)" ]] || die "the npm tarball was not packed from this archive"
+  [[ $(json "$NPM_JSON" integrity) == sha512-* ]] || die "$(basename "$NPM_JSON"): no sha512 integrity (npm pack's), needed to check the published package"
   echo "verified: v$V ($([[ $PRERELEASE == true ]] && echo prerelease || echo stable), npm $NPM_TAG)"
 }
 
@@ -102,6 +103,20 @@ npm_publish() {
   npm view @nextrs/cli dist-tags --prefer-online || true
   [[ $got == "$V" ]] || die "npm dist-tag $NPM_TAG is '$got' after ${waited}s, expected $V. The publish itself may have succeeded: check 'npm view @nextrs/cli versions' before running this again (npm refuses to publish a version twice)."
   echo "npm dist-tag $NPM_TAG is $V (after ${waited}s)"
+  # The right tag on the version is not enough: the registry must hold the
+  # tarball this job verified (npm pack's sha512 integrity), and a
+  # prerelease must not have moved `latest`.
+  local want_integrity reg_integrity latest
+  want_integrity=$(json "$NPM_JSON" integrity)
+  reg_integrity=$(npm view "@nextrs/cli@$V" dist.integrity --prefer-online 2>/dev/null || true)
+  [[ $reg_integrity == "$want_integrity" ]] || die "npm @nextrs/cli@$V: registry integrity is '$reg_integrity', the verified tarball's is $want_integrity"
+  echo "npm @nextrs/cli@$V: integrity matches the verified tarball"
+  if [[ $PRERELEASE == true ]]; then
+    latest=$(npm view @nextrs/cli dist-tags.latest --prefer-online 2>/dev/null || true)
+    [[ -n $latest ]] || die "npm dist-tag latest could not be read after publishing prerelease $V"
+    [[ $latest != "$V" ]] || die "npm dist-tag latest is $V: a prerelease must never be latest"
+    echo "npm dist-tag latest is $latest (unchanged by the prerelease)"
+  fi
 }
 
 cmd=${1:-}; V=${2:-}
