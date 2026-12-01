@@ -7,10 +7,14 @@ import type { NextConfig } from "next";
 // kind of route. NEXTRS_VARIANT (also given to `next start`):
 //   default   sub-path locales en (default), fr, de
 //   domains   domain locales: example.com (en), example.fr (fr)
+//   base-path-slash  sub-path locales under basePath "/base" with
+//             trailingSlash (combination coverage)
 const variant = process.env.NEXTRS_VARIANT ?? "default";
 
 const nextConfig: NextConfig = {
   distDir: variant === "default" ? ".next" : `.next-${variant}`,
+  basePath: variant === "base-path-slash" ? "/base" : undefined,
+  trailingSlash: variant === "base-path-slash",
   i18n: {
     locales: ["en", "fr", "de"],
     defaultLocale: "en",

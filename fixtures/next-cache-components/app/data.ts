@@ -46,3 +46,12 @@ export async function getRemote(key: string) {
   cacheTag("remote", `remote-${key}`);
   return { key, hit: await upstreamHit(`cc-remote-${key}`), at: Date.now() };
 }
+
+// Shared by a page and the route that intercepts it (app/album): both
+// render the same cached entry for an id.
+export async function getPic(id: string) {
+  "use cache";
+  cacheLife("minutes");
+  cacheTag("pic", `pic-${id}`);
+  return { id, hit: await upstreamHit(`cc-pic-${id}`), at: Date.now() };
+}

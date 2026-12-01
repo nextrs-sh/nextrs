@@ -15,10 +15,13 @@
 # and npm. --browser also runs the browser-driven Server Action suite
 # (tests/browser: npm ci there, and a Chromium for playwright-core).
 # --cache-components also builds fixtures/next-cache-components (Cache
-# Components on) and runs tests/compat/cache-components.mjs and
-# tests/compat/cache-private.mjs against it, then fixtures/next-cache-handlers
-# (custom cacheHandlers and cacheHandler) three times (default, no-memory,
-# legacy-only) with tests/compat/cache-handlers.mjs.
+# Components on) and runs tests/compat/cache-components.mjs,
+# tests/compat/cache-private.mjs and tests/compat/cache-intercept.mjs
+# (interception routes in a Cache Components build) against it, then
+# fixtures/next-cache-handlers (custom cacheHandlers and cacheHandler)
+# three times (default, no-memory, legacy-only) with
+# tests/compat/cache-handlers.mjs; the default build also across an
+# isolate replacement.
 # --intercept also builds fixtures/next-intercept (interception routes) twice
 # (default, and base-path: basePath "/base") and runs
 # tests/compat/intercept.mjs on each (with --browser,
@@ -60,7 +63,7 @@
 # tests/compat/pages-i18n.mjs on each and, with --browser,
 # tests/browser/pages-i18n.mjs on the default build; then
 # fixtures/next-i18n-app (the same i18n config beside App Router routes)
-# twice (default; domains) with tests/compat/i18n-app.mjs and, with
+# three times (default; domains; basePath with trailingSlash) with tests/compat/i18n-app.mjs and, with
 # --browser, tests/browser/i18n-app.mjs on the default build
 # (--only-i18n runs this last part alone). With --adapter, the next-pages default build and
 # next-hybrid are also built with the NextRS deployment adapter
@@ -316,6 +319,8 @@ if [[ $cache_components == 1 ]]; then
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --isolates "$isolates" --json "$out/cache-components.json"
   run cache-private tests/compat/cache-private.mjs --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --cache-dir "$out/nextrs-cache" --json "$out/cache-private.json"
+  run cache-intercept tests/compat/cache-intercept.mjs --baseline "$baseline" --candidate "$candidate" \
+    --json "$out/cache-intercept.json"
   cc_ns="cc-$RANDOM"
   node tests/compat/cache-components.mjs --phase prepare --ns "$cc_ns" --baseline "$baseline" --candidate "$candidate" \
     --upstream "$NEXTRS_UPSTREAM" --project "$project" --json "$out/cc-restart-prepare.json" > "$out/cc-restart.txt" 2>&1
@@ -350,7 +355,10 @@ if [[ $cache_components == 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-cache-handlers.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
+    # The stall timeout and metrics listener serve the recycling step below.
+    handlers_metrics="http://127.0.0.1:$((base_port + 4))/metrics.json"
     "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates 1 \
+      --js-stall-timeout 2 --metrics-addr "127.0.0.1:$((base_port + 4))" \
       --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" --net-allow-addr 127.0.0.1 \
       >> "$out/nextrs-cache-handlers.log" 2>&1 &
     nextrs_pid=$!
@@ -364,6 +372,39 @@ if [[ $cache_components == 1 ]]; then
     done
     run "cache-handlers-$variant" tests/compat/cache-handlers.mjs --baseline "$baseline" --candidate "$candidate" \
       --upstream "$NEXTRS_UPSTREAM" --variant "$variant" --json "$out/cache-handlers-$variant.json"
+    if [[ $variant == default ]]; then
+      # Custom handlers across isolate recycling: a stall past
+      # --js-stall-timeout makes NextRS replace its isolate, which must load
+      # the handlers again and start with their state empty, as next start
+      # does after a restart. Then the whole suite again, against a
+      # restarted next start; exactly one replacement may have happened.
+      generation() { curl -sf --max-time 5 "$handlers_metrics" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).executors[0].generation))'; }
+      gen0=$(generation || true)
+      spun=$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' "$candidate/api/spin?ms=6000" || true)
+      gen1=""
+      for _ in $(seq 1 120); do
+        gen1=$(generation || true)
+        [[ -n $gen1 && $gen1 -gt $gen0 ]] && curl -sf --max-time 2 -o /dev/null "$candidate/api/health" && break
+        sleep 0.25
+      done
+      kill -TERM -- "-$next_pid" 2>/dev/null || kill -TERM "$next_pid" 2>/dev/null || true
+      for _ in $(seq 1 80); do curl -s --max-time 2 -o /dev/null "$baseline/" || break; sleep 0.25; done
+      if curl -s --max-time 2 -o /dev/null "$baseline/"; then echo "next start on $next_port did not stop" >&2; exit 1; fi
+      (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-cache-handlers.log" 2>&1 &
+      next_pid=$!
+      pids+=($next_pid)
+      for _ in $(seq 1 120); do curl -sf --max-time 2 -o /dev/null "$baseline/api/health" && break; sleep 0.25; done
+      if [[ $gen1 == $((gen0 + 1)) ]]; then
+        echo "PASS  cache-handlers-recycle (isolate generation $gen0 -> $gen1, stalled request answered $spun)"
+        run "cache-handlers-default-recycled" tests/compat/cache-handlers.mjs --baseline "$baseline" --candidate "$candidate" \
+          --upstream "$NEXTRS_UPSTREAM" --variant default --json "$out/cache-handlers-default-recycled.json"
+        gen2=$(generation || true)
+        if [[ $gen2 == "$gen1" ]]; then echo "PASS  cache-handlers-recycle-stable (no further replacement)"
+        else echo "FAIL  cache-handlers-recycle-stable (generation $gen1 -> $gen2)"; status=1; fi
+      else
+        echo "FAIL  cache-handlers-recycle (isolate generation $gen0 -> ${gen1:-none}, stalled request answered $spun)"; status=1
+      fi
+    fi
     stop_servers
   done
 fi
@@ -376,7 +417,7 @@ if [[ $intercept == 1 ]]; then
   else
     project="$work/next-intercept"
     mkdir -p "$project"
-    (cd "$root/fixtures/next-intercept" && cp -r app next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$root/fixtures/next-intercept" && cp -r app proxy.ts next.config.ts tsconfig.json package.json package-lock.json "$project/")
     (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
   fi
   for variant in default base-path; do
@@ -665,8 +706,9 @@ if [[ $pages == 1 ]]; then
     (cd "$root/fixtures/next-i18n-app" && cp -r app pages lib proxy.ts next.config.ts tsconfig.json package.json package-lock.json "$project/")
     (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
   fi
-  for variant in default domains; do
+  for variant in default domains base-path-slash; do
     dist=".next"; [[ $variant != default ]] && dist=".next-$variant"
+    health="/api/health"; [[ $variant == base-path-slash ]] && health="/base/api/health/"
     (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-i18n-app-$variant.log" 2>&1) || {
       tail -40 "$out/build-i18n-app-$variant.log"; exit 1;
     }
@@ -682,10 +724,10 @@ if [[ $pages == 1 ]]; then
     pids+=($nextrs_pid)
     for port in "$next_port" "$nextrs_port"; do
       for _ in $(seq 1 120); do
-        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" && break
+        curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$health" && break
         sleep 0.25
       done
-      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*i18n-app.log; exit 1; }
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port$health" || { echo "server on $port did not start" >&2; tail -20 "$out"/*i18n-app.log; exit 1; }
     done
     run "i18n-app-$variant" tests/compat/i18n-app.mjs --baseline "$baseline" --candidate "$candidate" \
       --variant "$variant" --json "$out/i18n-app-$variant.json"
