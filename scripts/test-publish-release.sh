@@ -77,7 +77,7 @@ make_dist() {
   echo "tarball $v" > "$d/npm/nextrs-cli-$v.tgz"
   (cd "$d/npm" && sha256sum "nextrs-cli-$v.tgz" > "nextrs-cli-$v.tgz.sha256")
   local tsha; tsha=$(cut -d' ' -f1 "$d/npm/nextrs-cli-$v.tgz.sha256")
-  printf '{"version":"%s","dist_tag":"%s","tarball_sha256":"%s","archive_sha256":"%s"}\n' "$v" "$tag" "$tsha" "$asha" > "$d/npm/nextrs-cli-$v.npm.json"
+  printf '{"version":"%s","dist_tag":"%s","tarball_sha256":"%s","archive_sha256":"%s","integrity":"sha512-%s"}\n' "$v" "$tag" "$tsha" "$asha" "$tsha" > "$d/npm/nextrs-cli-$v.npm.json"
 }
 
 # --- publish commands (dry run) -------------------------------------------
@@ -136,6 +136,8 @@ expect_fail "artifacts of another version are refused" "missing" "$script" verif
 fresh "$v"; other=$(printf '%064d' 0)
 node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); j.archive_sha256=process.argv[2]; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/npm/nextrs-cli-$v.npm.json" "$other"
 expect_fail "tarball packed from another archive is refused" "not packed from this archive" "$script" npm "$v" --dist "$tmp/d" --dry-run
+fresh "$v"; node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); delete j.integrity; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/npm/nextrs-cli-$v.npm.json"
+expect_fail "npm metadata without integrity is refused" "no sha512 integrity" "$script" npm "$v" --dist "$tmp/d" --dry-run
 expect_fail "unknown command is refused" "unknown command" "$script" release "$v"
 expect_fail "unknown option is refused" "unknown option" "$script" npm "$v" --tag latest
 
@@ -154,9 +156,11 @@ case "$1" in
   publish) echo "publish $*" >> "$state.log"; exit 0 ;;
   view)
     case "$3" in
+      dist-tags.latest) echo "${FAKE_LATEST:-9.9.8}" ;;
       dist-tags.*)
         n=$(($(cat "$state.reads" 2>/dev/null || echo 0) + 1)); echo "$n" > "$state.reads"
         if [ "$n" -ge "${SHOW_AFTER:-1}" ]; then echo "$FAKE_NEW"; else echo "$FAKE_OLD"; fi ;;
+      dist.integrity) echo "${FAKE_INTEGRITY-$(node -p 'JSON.parse(require("fs").readFileSync(process.env.FAKE_NPM_JSON,"utf8")).integrity')}" ;;
       *) echo "{ next: '...' }" ;;
     esac ;;
   *) exit 1 ;;
@@ -166,7 +170,7 @@ chmod +x "$tmp/pub/bin/npm"
 # pub_npm NAME SHOW_AFTER WAIT POLL: publish 9.9.9-rc.1 with that registry delay.
 pub_npm() {
   rm -f "$tmp/pub/state".*; rm -rf "$tmp/pubd"; make_dist "$tmp/pubd" 9.9.9-rc.1
-  PATH="$tmp/pub/bin:$PATH" FAKE_NPM_STATE="$tmp/pub/state" FAKE_OLD=9.9.9-rc.0 FAKE_NEW=9.9.9-rc.1 \
+  PATH="$tmp/pub/bin:$PATH" FAKE_NPM_STATE="$tmp/pub/state" FAKE_OLD=9.9.9-rc.0 FAKE_NEW=9.9.9-rc.1 FAKE_NPM_JSON="$tmp/pubd/npm/nextrs-cli-9.9.9-rc.1.npm.json" \
     SHOW_AFTER=$2 NPM_TAG_WAIT=$3 NPM_TAG_POLL=$4 "$script" npm 9.9.9-rc.1 --dist "$tmp/pubd"
 }
 # Shown at the 8th read: past the six reads the script used to make (0.1.0-rc.3).
@@ -175,6 +179,11 @@ out=$(pub_npm late 8 20 1 2>&1) && expect_has "dist-tag read-back waits for a sl
 expect_has "the publish ran once, to next" "$(cat "$tmp/pub/state.log")" "publish" "--tag next" "--provenance"
 expect_fail "a registry that never shows the version fails with what to check" "The publish itself may have succeeded" pub_npm never 99 2 1
 expect_fail "a zero poll interval is refused" "NPM_TAG_POLL at least 1" pub_npm bad 1 10 0
+out=$(pub_npm ok 1 5 1 2>&1) && expect_has "the published tarball's integrity and latest are checked" "$out" "integrity matches the verified tarball" "latest is 9.9.8 (unchanged" \
+  || bad "the published tarball's integrity and latest are checked" "$out"
+expect_fail "a registry tarball other than the verified one fails" "registry integrity is 'sha512-other'" env FAKE_INTEGRITY=sha512-other bash -c "$(declare -f pub_npm make_dist); tmp='$tmp' script='$script'; pub_npm wrong 1 5 1"
+expect_fail "a missing version (no integrity) fails" "registry integrity is ''" env FAKE_INTEGRITY= bash -c "$(declare -f pub_npm make_dist); tmp='$tmp' script='$script'; pub_npm missing 1 5 1"
+expect_fail "a prerelease that became latest fails" "a prerelease must never be latest" env FAKE_LATEST=9.9.9-rc.1 bash -c "$(declare -f pub_npm make_dist); tmp='$tmp' script='$script'; pub_npm latest 1 5 1"
 
 echo "$passes passed, $fails failed"
 [[ $fails == 0 ]]
