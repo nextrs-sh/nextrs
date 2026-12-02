@@ -282,6 +282,44 @@ async fn promises_settled_in_vm_contexts() {
     assert_eq!(response.status, 200, "{}", response.body);
 }
 
+/// node:vm beyond single promises: errors crossing back, callbacks into the
+/// main context, import() reached through eval and new Function (refused,
+/// nothing loaded), a promise rejected after its context is unreferenced,
+/// and many short-lived contexts. The isolate keeps serving throughout.
+#[tokio::test(flavor = "multi_thread")]
+async fn vm_contexts_keep_their_lifecycle_contained() {
+    let executor = executor();
+    for _ in 0..3 {
+        let response = collect(&executor, request("vm-lifecycle.js", &[])).await;
+        assert_eq!(
+            response.status, 200,
+            "{} {:?}",
+            response.body, response.error
+        );
+        let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(out["syncName"], "TypeError", "{out}");
+        // The context's own TypeError, as in Node.
+        assert_eq!(out["syncOuterInstance"], false, "{out}");
+        assert_eq!(out["syncValue"], "plain", "{out}");
+        assert_eq!(out["syntaxName"], "SyntaxError", "{out}");
+        assert_eq!(out["callback"], 5, "{out}");
+        // Refused as Node refuses import() in a script compiled without
+        // an importModuleDynamically callback; no loader is reached.
+        for key in ["evalImport", "functionImport", "dataImport"] {
+            assert_eq!(
+                out[key],
+                serde_json::json!({ "error": "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING" }),
+                "{key}: {out}"
+            );
+        }
+        assert_eq!(out["orphan"], "orphan", "{out}");
+        assert_eq!(out["many"], 200, "{out}");
+        assert_eq!(out["unhandled"], serde_json::json!([]), "{out}");
+    }
+    let response = collect(&executor, request("echo.js", &[])).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn application_code_only_reaches_granted_capabilities() {
     let executor = executor();
