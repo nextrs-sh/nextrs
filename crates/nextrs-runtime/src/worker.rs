@@ -160,7 +160,7 @@ fn run(
                 web,
                 ops::nextrs_runtime::init(
                     boot,
-                    config.fs_policy(),
+                    services.policy.clone(),
                     ops::Inbox(Rc::new(tokio::sync::Mutex::new(jobs))),
                     ops::ReadySignal(Some(ready)),
                     worker.clone(),

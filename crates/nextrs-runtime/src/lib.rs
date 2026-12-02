@@ -146,7 +146,8 @@ impl ExecutorConfig {
     /// Read access: the build output and the installed packages (the
     /// project's and, in a monorepo, the workspace root's), and for a
     /// build with custom cache handlers the handler files and the local
-    /// modules they require (`modules::handler_read_files`). The rest of
+    /// modules they require that the build's traces list, inside the
+    /// project or workspace root (`modules::handler_read_files`). The rest of
     /// the project and workspace roots (`.env*`, sources, `next.config.*`)
     /// is excluded.
     pub fn fs_policy(&self) -> FsPolicy {
@@ -158,6 +159,10 @@ impl ExecutorConfig {
         // the dist directory and node_modules); none without them.
         let handlers = crate::modules::handler_read_files(
             &self.dist_dir,
+            &[Some(self.project_dir.clone()), self.workspace_dir.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
             &crate::modules::cache_handler_files(&self.dist_dir),
         );
         FsPolicy::new(

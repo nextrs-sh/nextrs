@@ -84,6 +84,8 @@ pub(crate) struct HostServices {
     pub net: Option<Arc<NetClient>>,
     pub cache: Option<Arc<CacheStore>>,
     pub internal: crate::internal::InternalRoute,
+    /// The read policy, computed once per pool (`PoolInner::fs_policy`).
+    pub policy: FsPolicy,
 }
 
 /// The shared outbound HTTP client, if the network is configured.

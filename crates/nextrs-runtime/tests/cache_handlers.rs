@@ -62,6 +62,20 @@ fn project(label: &str, default_handler: &str) -> Project {
     )
     .unwrap();
     std::fs::write(dir.join("secret.txt"), "not for JavaScript\n").unwrap();
+    // A route's output file trace, as Turbopack writes it: the handler
+    // closure (the runtime grants a handler's local modules only when the
+    // build traced them).
+    std::fs::create_dir_all(dir.join("dist/server/app")).unwrap();
+    std::fs::write(
+        dir.join("dist/server/app/page.js.nft.json"),
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "files": [
+            "../../../handlers/default.js",
+            "../../../handlers/helper.js",
+            "../../../handlers/legacy.js",
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("dist/import.js"),
         r#"exports.handler = async (req, res) => {
@@ -211,4 +225,22 @@ async fn a_build_without_handlers_imports_nothing() {
     let out = import(&executor, &p.0, &file_url(&p.0.join("handlers/default.js"))).await;
     assert_eq!(out["ok"], false, "{out}");
     executor.shutdown();
+}
+
+/// A local module the build did not trace is not readable, even when a
+/// handler requires it literally: the handler fails to load (the runtime
+/// grants only what Next's output file tracing lists).
+#[tokio::test]
+async fn an_untraced_local_module_is_not_granted() {
+    let p = project(
+        "untraced",
+        "const h = require('./other');\nmodule.exports = { marker: h.marker };\n",
+    );
+    let Err(error) = start(&p.0) else {
+        panic!("a handler requiring an untraced module must stop the start");
+    };
+    assert!(
+        error.contains("handlers/default.js could not be loaded"),
+        "{error}"
+    );
 }
