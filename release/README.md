@@ -75,13 +75,13 @@ Download the archive and its checksum from the GitHub release, verify the
 checksum, and put the binary on your `PATH`:
 
 ```bash
-V=0.1.0-rc.3
+V=0.1.0-rc.4
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c nextrs-v$V-linux-x86_64.tar.gz.sha256
 tar -xzf nextrs-v$V-linux-x86_64.tar.gz
 sudo install -m 0755 nextrs-v$V-linux-x86_64/nextrs /usr/local/bin/nextrs
-nextrs --version        # nextrs 0.1.0-rc.3
+nextrs --version        # nextrs 0.1.0-rc.4
 ```
 
 The archive contains:
@@ -101,7 +101,7 @@ The archive contains:
 Next.js application as a development dependency:
 
 ```bash
-npm install -D @nextrs/cli@0.1.0-rc.3      # or: pnpm add -D @nextrs/cli@0.1.0-rc.3
+npm install -D @nextrs/cli@0.1.0-rc.4      # or: pnpm add -D @nextrs/cli@0.1.0-rc.4
 npx next build                              # Node.js builds the application
 npx nextrs start . --js-runtime embedded-v8
 ```
@@ -529,6 +529,17 @@ NextRS does not claim compatibility with every Next.js application.
     them, as `next start` does.
 13. **Memory settings and resource controls are not validated for a
     container size** (§11). None of them is a process memory limit.
+14. **The edge runtime is unsupported.** Edge-runtime middleware and edge
+    Server Actions are refused at startup; edge runtime routes answer
+    `501`. Use `proxy.ts` and the Node.js runtime.
+15. **Custom cache handlers** (from 0.1.0-rc.4) must be CommonJS; their
+    state is per isolate, and clients that need TCP sockets (Redis,
+    database drivers) fail when they connect.
+16. **Memory after isolate replacements.** Each replaced isolate (a stall
+    past `--js-stall-timeout`, or its heap limit) leaves freed memory in
+    the native allocator: resident memory rises with the first
+    replacements, then levels off. `--memory-reclaim-idle` returns it once
+    the server is idle; `--malloc-arena-max 2` reduces it.
 
 ## 19. Reporting security issues
 
@@ -541,7 +552,7 @@ through GitHub's private vulnerability reporting on the repository
 Verify the download against the published checksum:
 
 ```bash
-sha256sum -c nextrs-v0.1.0-rc.3-linux-x86_64.tar.gz.sha256
+sha256sum -c nextrs-v0.1.0-rc.4-linux-x86_64.tar.gz.sha256
 ```
 
 `BUILD-INFO.json` records the commit, compiler and profile the binary was
@@ -549,7 +560,7 @@ built from, and the binary's own SHA-256. To build the same source
 yourself:
 
 ```bash
-git checkout v0.1.0-rc.3
+git checkout v0.1.0-rc.4
 cargo +1.98.0 build --locked --profile dist -p nextrs-cli
 ```
 
