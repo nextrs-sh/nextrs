@@ -427,3 +427,43 @@ async fn serves_a_static_params_prerender_for_any_method() {
         );
     }
 }
+
+/// An edge-runtime route answers 501 naming the edge runtime, not the
+/// "--js-runtime embedded-v8" advice (it does not help: NextRS does not run
+/// the edge runtime). Status and x-nextrs-unsupported are unchanged.
+#[tokio::test]
+async fn an_edge_route_501_names_the_edge_runtime() {
+    let mut info = nextrs_adapter::inspect(&snapshot("next-16.4.3-default")).unwrap();
+    let route = info
+        .routes
+        .iter_mut()
+        .find(|r| r.page == "/api/health")
+        .expect("the snapshot has /api/health");
+    route.runtime = nextrs_adapter::Runtime::Edge;
+    let app = nextrs_server::app(
+        &info,
+        &ServerOptions {
+            allow_unsupported: true,
+            ..ServerOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (response, body) = get(&app, "/api/health").await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(
+        header(&response, "x-nextrs-unsupported"),
+        Some("javascript-required")
+    );
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("edge runtime"), "{body}");
+    assert!(!body.contains("--js-runtime"), "{body}");
+    // Other routes keep the executor advice.
+    let (response, body) = get(&app, "/dynamic").await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("--js-runtime embedded-v8")
+    );
+}
