@@ -665,6 +665,9 @@ pub(crate) async fn serve(
     }
     let (Some(executor), Some(entry)) = (state.executor.as_deref(), crate::executable_entry(route))
     else {
+        if let Some(response) = crate::edge_route_unsupported(route) {
+            return Next::Done(response);
+        }
         return Next::Done(crate::unsupported(
             "javascript-required",
             &format!(

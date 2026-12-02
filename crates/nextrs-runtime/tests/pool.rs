@@ -197,7 +197,18 @@ async fn saturated_pools_queue_then_refuse() {
 /// failing one fail or are re-queued, never hang, and the pool recovers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_isolate_does_not_take_the_pool_down() {
-    let executor = pool(2);
+    // An isolate holds at most `max_active_per_isolate` requests (dispatch
+    // claims a slot before it sends; no nested requests here), so a failure
+    // can fail at most that many. Small enough that the bound below means
+    // something: with the default 128, one failure could legitimately take
+    // most of the traffic, and the old `ok >= 100` threshold failed on a
+    // loaded runner (77) without any defect (#76).
+    const PER_ISOLATE: usize = 16;
+    let executor = executor(Limits {
+        isolates: 2,
+        max_active_per_isolate: PER_ISOLATE,
+        ..small_limits()
+    });
     let traffic: Vec<_> = (0..200)
         .map(|i| {
             let executor = executor.clone();
@@ -231,13 +242,6 @@ async fn a_failing_isolate_does_not_take_the_pool_down() {
             (false, false) => failed_undelivered += 1,
         }
     }
-    // How many requests share a failing isolate depends on timing and
-    // machine load (5 failures among 200 requests); most must succeed.
-    assert!(
-        ok >= 100,
-        "only {ok} succeeded ({failed_delivered} failed in JavaScript, \
-         {failed_undelivered} before delivery)"
-    );
     assert!(
         eventually(Duration::from_secs(5), async || executor
             .metrics()
@@ -245,9 +249,34 @@ async fn a_failing_isolate_does_not_take_the_pool_down() {
             == 2)
         .await
     );
+    // Which requests share a failing isolate depends on timing and machine
+    // load; these hold on any schedule:
     let metrics = executor.metrics();
     let restarts: u64 = metrics.executors.iter().map(|e| e.restarts).sum();
-    assert!(restarts >= 1, "{metrics:?}");
+    let uncaught: u64 = metrics
+        .executors
+        .iter()
+        .flat_map(|e| e.failures.iter())
+        .filter(|(name, _)| *name == "uncaught")
+        .map(|(_, n)| n)
+        .sum();
+    // Every replacement is one of the injected failures (at most 5: one
+    // whose request shared an isolate that was already failing never
+    // throws), and nothing else failed.
+    assert!((1..=5).contains(&restarts), "{metrics:?}");
+    assert_eq!(
+        restarts, uncaught,
+        "an unexplained replacement: {metrics:?}"
+    );
+    // Each failure took down at most the requests its isolate held.
+    let failed = failed_delivered + failed_undelivered;
+    assert!(
+        failed <= restarts as usize * PER_ISOLATE,
+        "{failed} failed ({failed_delivered} in JavaScript, {failed_undelivered} \
+         before delivery) for {restarts} isolate failures of at most {PER_ISOLATE} \
+         requests each; {ok} succeeded"
+    );
+    assert_eq!(ok + failed, 195, "every whoami request completed one way");
     // The pool serves again. Not "the next request succeeds": an
     // `uncaught` request throws from a timer after it answered, and under
     // load a ready isolate can accept a request before that timer runs and

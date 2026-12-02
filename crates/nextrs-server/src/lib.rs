@@ -1751,6 +1751,9 @@ async fn serve_resolved(
                 }
                 return run(entry, body, None, invocation).await;
             }
+            if let Some(response) = edge_route_unsupported(route) {
+                return response;
+            }
             let reason = match &route.rendering {
                 Rendering::Static => "is prerendered but its stored response is missing",
                 Rendering::Revalidated { .. } => "uses ISR, which needs JavaScript to regenerate",
@@ -2323,6 +2326,24 @@ fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_re
 /// the shared cache or the build's prerender, regenerated when stale);
 /// generateStaticParams routes for params that were not prerendered; and
 /// prerendered routes whose output Rust does not hold (route handlers).
+/// The `501` for an edge-runtime route: NextRS does not run the edge
+/// runtime at all, so the generic "start with --js-runtime embedded-v8"
+/// advice would be wrong (it may already be in effect). Same status and
+/// `x-nextrs-unsupported` value as before; only the text names the cause
+/// and gives doctor's advice (NEXTRS-DOC-217).
+pub(crate) fn edge_route_unsupported(route: &CompiledRoute) -> Option<Response> {
+    (route.runtime == Runtime::Edge).then(|| {
+        unsupported(
+            "javascript-required",
+            &format!(
+                "route {} uses the edge runtime, which NextRS does not support; remove \
+                 `export const runtime = 'edge'` to build it for the Node.js runtime",
+                route.page
+            ),
+        )
+    })
+}
+
 fn executable_entry(route: &CompiledRoute) -> Option<&Path> {
     let kind_ok = matches!(
         route.kind,
