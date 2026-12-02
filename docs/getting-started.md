@@ -14,11 +14,11 @@ precompiled binary. Other platforms are refused
 In the application's directory:
 
 ```bash
-npm install --save-dev @nextrs/cli@0.1.0-rc.3
+npm install --save-dev @nextrs/cli@0.1.0-rc.4
 ```
 
 Release candidates are installed by exact version. pnpm works the same way
-(`pnpm add -D @nextrs/cli@0.1.0-rc.3`, then `pnpm exec nextrs …`). For the
+(`pnpm add -D @nextrs/cli@0.1.0-rc.4`, then `pnpm exec nextrs …`). For the
 standalone binary from GitHub Releases, see [installation](installation.md).
 
 ## 2. Build with Next.js, as usual
