@@ -84,6 +84,8 @@ pub(crate) struct HostServices {
     pub net: Option<Arc<NetClient>>,
     pub cache: Option<Arc<CacheStore>>,
     pub internal: crate::internal::InternalRoute,
+    /// The read policy, computed once per pool (`PoolInner::fs_policy`).
+    pub policy: FsPolicy,
 }
 
 /// The shared outbound HTTP client, if the network is configured.
@@ -797,7 +799,9 @@ fn op_nextrs_random_fill(#[buffer] buf: &mut [u8]) -> Result<(), JsErrorBox> {
 /// called for a vm context), when the runtime is dropped, and disposes the
 /// isolate right after without running JavaScript (deno_core 0.413's
 /// teardown order, and no snapshot is ever taken of an isolate that runs
-/// vm scripts; re-check both on a deno_core upgrade).
+/// vm scripts; re-check both on a deno_core upgrade). The `v8` crate's
+/// context annex, which setting the pointers creates, is removed again (see
+/// below; `v8` 150.4 teardown order, re-check on an upgrade too).
 fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
     for slot in [
         deno_core::CONTEXT_STATE_SLOT_INDEX,
@@ -812,6 +816,18 @@ fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
             to.set_aligned_pointer_in_embedder_data(slot, pointer);
         }
     }
+    // Setting an embedder pointer makes the `v8` crate attach its context
+    // annex (slot storage freed by a weak handle's guaranteed finalizer) to
+    // the vm context. When the isolate is disposed while such a context is
+    // still alive (held by an object or a pending promise), `OwnedIsolate`
+    // runs the finalizer, and V8's teardown GC then fires the same weak
+    // handle's callback again: the process aborts (`Weak::first_pass_callback`
+    // unwrap, or V8's `node->IsInUse()` check). deno_core avoids it for its
+    // own context by clearing the annex before disposal (`JsRealm::destroy`);
+    // nothing uses slots of a vm context, so its annex is dropped at once.
+    // The aligned pointers set above live in V8's embedder data, not in the
+    // annex, and stay.
+    to.clear_all_slots();
 }
 
 /// `vm.runInNewContext` for scripts that only assign data onto their global,
@@ -824,7 +840,13 @@ fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
 /// later read the sandbox through closures see a copy instead.
 ///
 /// Returns `[result, exception]`; bootstrap.js rethrows the exception.
-#[op2]
+///
+/// Reentrant: the script runs inside this op and may call functions of the
+/// main context that call ops (timers, fetch, crypto), as deno_core's own
+/// script-running ops do. The op holds no `OpState` borrow while the script
+/// runs. Without the attribute, debug builds abort on the first such call
+/// (deno_core's re-entrancy check exists only with debug assertions).
+#[op2(reentrant)]
 fn op_nextrs_vm_run_in_new_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     #[string] code: String,

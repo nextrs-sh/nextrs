@@ -91,7 +91,7 @@ The suites that compare these fixtures are described in
 | `proxy.ts` / `middleware.ts` (Node.js runtime) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal). Next's compiled proxy runs in the isolate pool before every matched request, prerendered and cached pages included: redirects, rewrites, request and response headers, cookies, direct responses. A proxy error, timeout or isolate failure never falls through to the route |
 | ISR (`revalidate`, on-demand `revalidatePath`/`revalidateTag`/`updateTag`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Next's handler regenerates; pages are stored in the shared cache (persisted with `--cache-dir`) and seen by every isolate |
 | Cache Components (`"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`) | 🧪 Experimental | `"use cache"` and `"use cache: remote"` functions share one cache across isolates; `"use cache: private"` results stay in their request (also for soft navigations and runtime prefetches), as with `next start`, and never reach the shared cache; Partial Prerendering shells are completed by Next's handler. `cacheMaxMemorySize: 0` turns `"use cache"` caching off, as in Next |
-| Custom cache handlers (`cacheHandlers`, `cacheHandler`) | 🧪 Experimental | Loaded as CommonJS modules (as Next's documentation writes them) in every isolate; Next calls them as in `next start`. A legacy `cacheHandler` replaces the shared cache for ISR and `fetch` entries, and prerendered pages are then served through it, as `next start` does; its revalidations also reach `"use cache"` entries in the shared cache. Not supported: ES module handlers (startup refusal), handlers that require local modules by a computed path (startup refusal), and handlers whose clients need TCP sockets (they fail when they connect) |
+| Custom cache handlers (`cacheHandlers`, `cacheHandler`) | 🧪 Experimental | Loaded as CommonJS modules (as Next's documentation writes them) in every isolate; Next calls them as in `next start`. A legacy `cacheHandler` replaces the shared cache for ISR and `fetch` entries, and prerendered pages are then served through it, as `next start` does; its revalidations also reach `"use cache"` entries in the shared cache. Not supported: ES module handlers (startup refusal), handlers that require local modules by a computed path or a directory path (startup refusal), and handlers whose clients need TCP sockets (they fail when they connect) |
 | `next.config` headers, redirects, rewrites (beforeFiles, afterFiles, fallback; `has`/`missing`) | 🧪 Experimental | Applied in Rust in `next start`'s order from `routes-manifest.json`; no executor needed |
 | Rewrites to another origin (config or proxy) | 🧪 Experimental | Forwarded as `next start` forwards them, only to destinations `--net-allow` permits (the same policy as `fetch`, checked for every connection); otherwise `502` (`external-rewrite-denied`) and nothing is sent. WebSocket upgrades answer `501` |
 | Response compression (`compress`) | 🧪 Experimental | gzip, decided as `next start`'s compression middleware decides it; on unless `compress: false`. Streaming is preserved. `/_next/static` files and prerendered pages are compressed once and the copy reused (bounded by `--compression-cache`). Differences from `next start` under [Known gaps](#known-gaps); details in [configuration.md](configuration.md#response-compression) |
@@ -243,8 +243,10 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   a handler sees only its isolate's calls; share their state through a
   service, or keep one isolate. Cache handlers written as ES modules are
   refused at startup (`next start` loads them), and so are handlers whose
-  local modules are required by a computed path (NextRS makes only the
-  handler files and their literally required local modules readable).
+  local modules are required by a computed path or by a directory path
+  (`require("./lib")` for `lib/index.js`; require the file) (NextRS makes only the
+  handler files and their literally required local modules readable, when
+  Next's build traces list them and they lie inside the project).
   Clients that need TCP sockets (Redis's, database drivers) load but fail
   when they connect, on the first cache call of a request.
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
@@ -265,7 +267,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   are refused. A request body that reaches the proxy
   is buffered for the proxy and the route; above `proxyClientMaxBodySize`
   (10 MB by default) NextRS answers `413`, where `next start` truncates it.
-  Each proxied request takes one more trip through an isolate. External
+  Each proxied request takes one more trip through an isolate. A request
+  for which a matcher or rule regular expression exceeds the regex
+  engine's backtracking limit is answered `500` without running the route
+  (nor the proxy, when the rule comes before it; `next start` keeps
+  evaluating; see
+  [security.md](security.md#proxies-are-not-authorization)). External
   rewrites do not forward hop-by-hop headers or Next's internal headers,
   and do not proxy WebSockets. `waitUntil` work ends with its request's
   deadline. An RSC request without the expected `_rsc` value to a path

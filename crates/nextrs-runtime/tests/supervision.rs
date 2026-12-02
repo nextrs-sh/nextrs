@@ -71,6 +71,64 @@ async fn an_unhandled_rejection_restarts_the_isolate() {
     fails_and_recovers("rejection", FailureReason::Uncaught, small_limits()).await;
 }
 
+/// An isolate torn down while promises and timers created in node:vm
+/// contexts are still pending: the replacement is clean (no crash when the
+/// old contexts' rejections would have fired), and the new isolate runs vm
+/// code again. Repeated, so that several generations are recycled. Before
+/// the fix, disposing an isolate with live vm contexts read freed memory
+/// (the `v8` crate's context annex) and aborted the process. (Not with an
+/// unhandled rejection: vm-lifecycle.js listens for them, as Next does, so
+/// they no longer replace the isolate once it is loaded.)
+async fn pending_vm_work_survives(mode: &str, reason: FailureReason) {
+    let executor = executor(small_limits());
+    for generation in 1..=3u64 {
+        let pending = collect(
+            &executor,
+            request("vm-lifecycle.js", &[("x-mode", "pending")]),
+        )
+        .await;
+        assert_eq!(pending.status, 200, "{mode}: {pending:?}");
+        // "loop" spins until the stall watchdog terminates the isolate.
+        let failing = collect(&executor, request("faults.js", &[("x-mode", mode)])).await;
+        assert!(
+            !failing.ended || failing.status == 200,
+            "{mode}: {failing:?}"
+        );
+        assert!(
+            eventually(Duration::from_secs(5), async || executor
+                .metrics()
+                .executors[0]
+                .generation
+                == generation + 1
+                && executor.metrics().ready_executors() == 1)
+            .await,
+            "{mode}: not replaced: {:?}",
+            executor.metrics().executors
+        );
+        // Past the moment the old contexts' timers would have fired.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let again = collect(&executor, request("vm-lifecycle.js", &[])).await;
+        assert_eq!(again.status, 200, "{mode}: {again:?}");
+    }
+    let metrics = executor.metrics();
+    assert_eq!(
+        metrics.executors[0].restarts, 3,
+        "{mode}: {:?}",
+        metrics.executors
+    );
+    assert_eq!(failures(&executor, reason), 3, "{mode}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_isolate_with_pending_vm_work_is_replaced_cleanly_after_an_exception() {
+    pending_vm_work_survives("uncaught", FailureReason::Uncaught).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_isolate_with_pending_vm_work_is_replaced_cleanly_after_a_stall() {
+    pending_vm_work_survives("loop", FailureReason::CpuStall).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cpu_bound_loop_is_terminated_and_replaced() {
     fails_and_recovers("loop", FailureReason::CpuStall, small_limits()).await;

@@ -676,6 +676,10 @@ struct PoolState {
 pub(crate) struct PoolInner {
     me: Weak<PoolInner>,
     pub config: ExecutorConfig,
+    /// The read policy every isolate gets, computed once: with custom cache
+    /// handlers it reads the build's traces, which need not be repeated on
+    /// each isolate start or restart.
+    fs_policy: crate::sandbox::FsPolicy,
     pub counters: Arc<Counters>,
     /// Shared by every isolate (one connection pool); `None` without a
     /// network configuration.
@@ -1284,7 +1288,9 @@ impl Executor {
             None => None,
         };
         let external_limit = config.limits.external_memory_limit_bytes;
+        let fs_policy = config.fs_policy();
         let inner = Arc::new_cyclic(|me| PoolInner {
+            fs_policy,
             me: me.clone(),
             config,
             counters,
@@ -1587,6 +1593,7 @@ fn supervise(
                 net: inner.net.clone(),
                 cache: inner.cache.clone(),
                 internal: inner.internal.clone(),
+                policy: inner.fs_policy.clone(),
             },
             inner.external.clone(),
             jobs,

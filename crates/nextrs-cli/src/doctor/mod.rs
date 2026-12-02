@@ -46,6 +46,8 @@ pub(crate) const DOCS_INSTALL: &str =
     "https://github.com/nextrs-sh/nextrs/blob/main/docs/installation.md";
 pub(crate) const DOCS_SECURITY: &str =
     "https://github.com/nextrs-sh/nextrs/blob/main/docs/security.md";
+pub(crate) const DOCS_SECURITY_PROXIES: &str =
+    "https://github.com/nextrs-sh/nextrs/blob/main/docs/security.md#proxies-are-not-authorization";
 
 /// Exit code for invalid arguments or a check that could not run (clap
 /// uses it for argument errors too).

@@ -138,7 +138,10 @@ fn rules_match_and_build_destinations_as_next_does() {
             rule.source,
             request["query"].as_str().unwrap()
         );
-        let got = rule.matches(path, &view);
+        // Next's own vectors: every one is decidable.
+        let got = rule
+            .matches(path, &view)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
         let expected = (!v["params"].is_null()).then(|| json_map(&v["params"]));
         if got.as_ref().map(js_map) != expected {
             failures.push(format!(
@@ -279,7 +282,10 @@ fn proxy_matchers_match_as_next_does() {
         };
         let path = v["path"].as_str().unwrap();
         let expected = v["matches"].as_bool().unwrap();
-        if matchers.matches_path(path, &view) != expected {
+        let got = matchers
+            .matches_path(path, &view)
+            .unwrap_or_else(|error| panic!("set {} {path}: {error}", v["set"]));
+        if got != expected {
             failures.push(format!(
                 "set {} {path} {:?}: expected {expected}",
                 v["set"], v["requestHeaders"]
