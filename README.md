@@ -116,7 +116,7 @@ In your Next.js application:
 
 ```bash
 # 1. Install the current release candidate (prereleases use exact versions)
-npm install --save-dev @nextrs/cli@0.1.0-rc.3
+npm install --save-dev @nextrs/cli@0.1.0-rc.4
 
 # 2. Build with Next.js, as usual
 npx next build
@@ -238,7 +238,7 @@ conclusions. [Results, environment and raw data →](docs/performance.md) · [Me
 | | |
 |---|---|
 | **Stage** | Experimental, developed in the open. Not production-ready; binds to `127.0.0.1` by default. |
-| **Published release** | [v0.1.0-rc.3](https://github.com/nextrs-sh/nextrs/releases), a prerelease, on GitHub Releases and on npm as `@nextrs/cli` (dist-tag `next`). |
+| **Published release** | [v0.1.0-rc.4](https://github.com/nextrs-sh/nextrs/releases/tag/v0.1.0-rc.4), a prerelease, on GitHub Releases and on npm as `@nextrs/cli` (dist-tag `next`). |
 | **Platform** | Linux x86_64, glibc 2.35+. macOS, Windows, arm64 and musl are refused. |
 | **Next.js** | 16.4.6 (CI baseline) and 16.4.5, React 19.3.1. Other 16.x start with a warning; other majors are refused. |
 | **Tested on** | Test applications compared response by response with `next start`, independent sample applications, and the unchanged [Velasia Airways](https://github.com/nextrs-sh/velasia-airways) storefront: 101 of 111 browser tests passed at 1 and 4 isolates on November 18, 2026, with 10 mobile-only tests skipped by design ([results](benchmarks/certification/results/velasia-airways/)). |
