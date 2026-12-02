@@ -6,7 +6,13 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
-## Unreleased
+## 0.1.0-rc.4
+
+Notes: [`release/v0.1.0-rc.4-release-notes.md`](release/v0.1.0-rc.4-release-notes.md).
+"Compatibility Expansion I — App Router, Caching and Runtime Correctness".
+An experimental prerelease, like every version so far. No `nextrs start`
+option or default changed. The edge runtime stays unsupported (edge
+middleware and edge Server Actions refused at startup, edge routes `501`).
 
 ### Added
 
