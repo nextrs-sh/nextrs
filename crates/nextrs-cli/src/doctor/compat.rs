@@ -6,7 +6,7 @@
 use nextrs_adapter::{BuildInfo, Rendering, RouteKind, Runtime, Severity};
 
 use super::report::{Category, Finding, Level, Support};
-use super::{DOCS_COMPAT_GAPS, DOCS_COMPAT_MATRIX, DOCS_COMPAT_UNSUPPORTED};
+use super::{DOCS_COMPAT_GAPS, DOCS_COMPAT_MATRIX, DOCS_COMPAT_UNSUPPORTED, DOCS_SECURITY_PROXIES};
 
 /// Adapter diagnostics these checks (and the runtime-configuration ones)
 /// report themselves; the rest pass through unchanged.
@@ -473,6 +473,10 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         );
     }
 
+    if let Some(finding) = intercepting_paths_outside_the_proxy(info) {
+        out.push(finding);
+    }
+
     // i18n.
     if let Some(d) = diagnostic("i18n-app-router") {
         out.push(
@@ -554,4 +558,125 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         );
     }
     out
+}
+
+/// A path-to-regexp source with every parameter replaced by `x`: a path
+/// that the source's own pattern matches.
+fn sample_path(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ':'
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '_')
+        {
+            while chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_alphanumeric() || *n == '_')
+            {
+                chars.next();
+            }
+            // A custom pattern (`:id(\d+)`): skip the group; `x` may not
+            // match it, so such a page is then sampled imprecisely (doctor
+            // reports nothing rather than a wrong path).
+            if chars.peek() == Some(&'(') {
+                let mut depth = 0usize;
+                for c in chars.by_ref() {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if chars.peek().is_some_and(|n| matches!(n, '+' | '*' | '?')) {
+                chars.next();
+            }
+            out.push('x');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The proxy sees the path a client requests. An
+/// intercepting route's own path can be requested directly (as with
+/// `next start`); when the proxy's matcher covers the page a route
+/// intercepts but not the intercepting route's path, a proxy that guards
+/// the page does not run for those requests. Path patterns only: `has` and
+/// `missing` conditions depend on the request.
+fn intercepting_paths_outside_the_proxy(info: &BuildInfo) -> Option<Finding> {
+    let proxy = info.proxy.as_ref()?;
+    let matchers = nextrs_server::routing::ProxyMatchers::compile(&proxy.matchers).ok()?;
+    let mut uncovered: Vec<String> = Vec::new();
+    for rule in &info.routing.before_files {
+        // As the server decides it (`isInterceptionRouteRewrite`): the first
+        // condition's key is exactly `next-url`.
+        let interception = rule
+            .has
+            .first()
+            .is_some_and(|has| has.key.as_deref() == Some("next-url"));
+        let Some(destination) = rule.destination.as_deref().filter(|_| interception) else {
+            continue;
+        };
+        let page = sample_path(&rule.source);
+        let intercepting = sample_path(destination);
+        if matchers.path_may_match(&page) == Some(true)
+            && matchers.path_may_match(&intercepting) == Some(false)
+            && !uncovered.contains(&destination.to_owned())
+        {
+            uncovered.push(destination.to_owned());
+        }
+    }
+    if uncovered.is_empty() {
+        return None;
+    }
+    Some(
+        Finding::new(
+            "NEXTRS-DOC-224",
+            Level::Warning,
+            Category::Compatibility,
+            format!(
+                "{} intercepting route path(s) outside the proxy matcher",
+                uncovered.len()
+            ),
+            format!(
+                "The proxy matcher covers the pages these routes intercept but not the \
+                 intercepting routes' own paths, which a client can request directly (as with \
+                 next start): {}. A proxy that checks access to those pages does not run for \
+                 such requests. Matching alone is not authorization; this check reads path \
+                 patterns only.",
+                listed(&uncovered, 5)
+            ),
+        )
+        .support(Support::Experimental)
+        .suggest(
+            "Check authorization in the intercepting page or its layout, or add the \
+             intercepting paths to the proxy matcher.",
+        )
+        .docs(DOCS_SECURITY_PROXIES),
+    )
+}
+
+#[cfg(test)]
+mod sample_path_tests {
+    use super::sample_path;
+
+    #[test]
+    fn parameters_become_one_segment() {
+        assert_eq!(sample_path("/photo/:nxtPid"), "/photo/x");
+        assert_eq!(sample_path("/feed/(..)photo/:nxtPid"), "/feed/(..)photo/x");
+        assert_eq!(sample_path("/docs/:nxtPslug+"), "/docs/x");
+        assert_eq!(sample_path("/team/(.):nxtImember"), "/team/(.)x");
+        // A custom group is skipped with its parameter.
+        assert_eq!(sample_path("/photo/:id(\\d+)/raw"), "/photo/x/raw");
+        assert_eq!(sample_path("/:locale(en|fr)/:rest*"), "/x/x");
+    }
 }

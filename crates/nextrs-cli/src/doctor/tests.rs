@@ -651,3 +651,56 @@ fn the_cache_directory_is_not_checked_without_the_executor() {
     let without = run(&dir, &["--js-runtime", "none", "--cache-dir", inside]);
     assert_eq!(level(&without, "NEXTRS-DOC-404"), None);
 }
+
+#[test]
+fn intercepting_paths_outside_the_proxy_matcher_are_warned_about() {
+    let dir = scratch(Some("next-16.4.6-intercept"));
+    installed(&dir, "16.4.6");
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-224"), None, "no proxy");
+    let proxy = |regexp: &str, source: &str| {
+        write(&dir.join(".next/server/middleware.js"), "");
+        write(
+            &dir.join(".next/server/functions-config-manifest.json"),
+            &serde_json::json!({
+                "version": 1,
+                "functions": { "/_middleware": { "runtime": "nodejs", "matchers": [
+                    { "regexp": regexp, "originalSource": source }
+                ] } }
+            })
+            .to_string(),
+        );
+    };
+    // A matcher for the photo pages only: their four intercepting routes
+    // can be requested directly without the proxy.
+    proxy(
+        r"^(?:\/(_next\/data\/[^/]{1,}))?\/photo(?:\/((?:[^\/#\?]+?)(?:\/(?:[^\/#\?]+?))*))?(\.json|\.rsc|\.segments\/.+\.segment\.rsc)?[\/#\?]?$",
+        "/photo/:path*",
+    );
+    let report = run(&dir, &[]);
+    assert_eq!(level(&report, "NEXTRS-DOC-224"), Some(Level::Warning));
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "NEXTRS-DOC-224")
+        .unwrap();
+    assert!(finding.title.starts_with("4 "), "{}", finding.title);
+    for path in [
+        "/(.)photo/",
+        "/feed/(..)photo/",
+        "/deep/nested/(...)photo/",
+        "/shop/cat/(..)(..)photo/",
+    ] {
+        assert!(
+            finding.message.contains(path),
+            "{path}: {}",
+            finding.message
+        );
+    }
+    assert!(!finding.message.contains("(.)docs"), "{}", finding.message);
+    // A matcher that covers every path covers them too.
+    proxy("^.*$", "/:path*");
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-224"), None);
+    // A matcher that covers neither the pages nor their interceptors.
+    proxy(r"^\/via-proxy(?:\/.*)?$", "/via-proxy/:path*");
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-224"), None);
+}

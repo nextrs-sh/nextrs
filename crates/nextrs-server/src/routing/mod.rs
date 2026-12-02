@@ -211,6 +211,17 @@ impl ProxyMatchers {
         Ok(false)
     }
 
+    /// Whether some matcher's path pattern matches `pathname`, whatever its
+    /// `has`/`missing` conditions (they depend on the request). `None` when
+    /// a pattern cannot be evaluated. For static checks (`nextrs doctor`).
+    pub fn path_may_match(&self, pathname: &str) -> Option<bool> {
+        let mut matched = false;
+        for (regex, _, _) in &self.matchers {
+            matched |= regex.is_match(pathname).ok()?;
+        }
+        Some(matched)
+    }
+
     /// resolve-routes: the pathname as routed, or its decoded form.
     pub fn matches(&self, pathname: &str, request: &RequestView<'_>) -> Result<bool, MatchError> {
         if self.matches_path(pathname, request)? {
