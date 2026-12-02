@@ -140,6 +140,19 @@ requested directly, as with `next start`. A matcher written for
 too, or, better, check authorization in the intercepting page or its
 layout.
 
+Routing fails closed. NextRS evaluates the matchers' and `next.config`
+rules' regular expressions in Rust, with a backtracking limit for patterns
+that use lookarounds. When a request makes a pattern exceed it, so that
+NextRS cannot tell whether a proxy matcher, a `has`/`missing` condition or
+a header, redirect or rewrite rule applies, the request is answered `500`
+and the route does not run. For `next.config` headers and redirects, the
+proxy's matchers and `beforeFiles` rewrites, the proxy has not run either;
+`afterFiles` and `fallback` rewrites and the headers applied to a matched
+route are evaluated after the proxy, whose response is then discarded.
+`next start` keeps evaluating instead. Matchers written as plain paths
+(`/dashboard/:path*`) do not reach the limit; a matcher or condition with a
+custom regular expression group that nests repetition can.
+
 With a `basePath` and Next's `i18n` config, `request.nextUrl.pathname` in
 the proxy is not always the path without them: on a Next.js 16.4.6 build
 with `basePath`, `i18n` and `trailingSlash`, a request to

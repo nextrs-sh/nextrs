@@ -6,6 +6,7 @@ use fancy_regex::Regex;
 use super::path_to_regexp::{self, KeyName};
 use super::query::{JsMap, Value, encode_uri_component, parse_cookies};
 use super::url::{ParsedUrl, parse_url};
+use super::{MatchError, match_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HasKind {
@@ -54,14 +55,17 @@ fn safe_param_name(name: &str) -> String {
 }
 
 /// Next's `matchHas(req, query, has, missing)`: the captured params when
-/// every `has` item matches and no `missing` item does.
+/// every `has` item matches and no `missing` item does. Items are tested in
+/// Next's order and stop at the first that decides; an item whose value
+/// regex cannot be evaluated is an error, never "absent" (that would make
+/// a `missing` condition hold).
 pub fn match_has(
     request: &RequestView<'_>,
     has: &[HasCondition],
     missing: &[HasCondition],
-) -> Option<JsMap> {
+) -> Result<Option<JsMap>, MatchError> {
     let mut params = JsMap::new();
-    let matches = |item: &HasCondition, params: &mut JsMap| -> bool {
+    let matches = |item: &HasCondition, params: &mut JsMap| -> Result<bool, MatchError> {
         let mut key = item.key.clone();
         let value: Option<Value> = match item.kind {
             HasKind::Header => {
@@ -92,11 +96,11 @@ pub fn match_has(
                 }),
         };
         let Some(value) = value.filter(Value::is_truthy) else {
-            return false;
+            return Ok(false);
         };
         let Some(matcher) = &item.value else {
             params.insert(safe_param_name(&key), value);
-            return true;
+            return Ok(true);
         };
         let subject = match &value {
             Value::Str(s) => s.as_str(),
@@ -105,11 +109,14 @@ pub fn match_has(
                 // `[].slice(-1)[0]` is undefined: `.match` throws in
                 // JavaScript. An empty array never reaches here (no
                 // parser produces one).
-                None => return false,
+                None => return Ok(false),
             },
         };
-        let Ok(Some(captures)) = matcher.captures(subject) else {
-            return false;
+        let Some(captures) = matcher
+            .captures(subject)
+            .map_err(|error| match_error(matcher.as_str(), error))?
+        else {
+            return Ok(false);
         };
         let mut named = false;
         for name in matcher.capture_names().flatten() {
@@ -125,17 +132,20 @@ pub fn match_has(
         {
             params.insert("host", Value::Str(whole.as_str().to_owned()));
         }
-        true
+        Ok(true)
     };
-    let all_has = has.iter().all(|item| matches(item, &mut params));
-    if !all_has {
-        return None;
+    for item in has {
+        if !matches(item, &mut params)? {
+            return Ok(None);
+        }
     }
     let mut scratch = JsMap::new();
-    if missing.iter().any(|item| matches(item, &mut scratch)) {
-        return None;
+    for item in missing {
+        if matches(item, &mut scratch)? {
+            return Ok(None);
+        }
     }
-    Some(params)
+    Ok(Some(params))
 }
 
 /// `escapeStringRegexp` + `new RegExp(…, 'g')` replacement of `:param`.
@@ -663,10 +673,12 @@ mod tests {
             .unwrap();
         let host = HasCondition::new(HasKind::Host, None, Some("127.0.0.1")).unwrap();
         let skip = HasCondition::new(HasKind::Cookie, Some("skip"), None).unwrap();
-        let got = match_has(&view, &[gate.clone(), theme, host], &[]).unwrap();
+        let got = match_has(&view, &[gate.clone(), theme, host], &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(got.get("theme"), Some(&Value::Str("dark".into())));
         assert_eq!(got.get("host"), Some(&Value::Str("127.0.0.1".into())));
         // An empty cookie value counts as absent.
-        assert!(match_has(&view, &[gate], &[skip]).is_some());
+        assert!(match_has(&view, &[gate], &[skip]).unwrap().is_some());
     }
 }

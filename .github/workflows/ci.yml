@@ -261,11 +261,14 @@ jobs:
           done
       # In process, with the controls each test sets (on, and off where a
       # test compares); isolates as each test needs them. Once: they do not
-      # depend on the matrix.
+      # depend on the matrix. routing_errors (routing fails closed when a
+      # matcher cannot be evaluated) needs only the next-proxy build, made
+      # above, and runs here so that a required check covers it.
       - name: Resource-control fixture tests
         if: matrix.isolates == 1
         run: |
           cargo test -p nextrs-server --test resource_e2e -- --ignored
+          cargo test -p nextrs-server --test routing_errors -- --ignored
           cargo test -p nextrs-server --test prerender_budget --test prerender_store
           cargo test -p nextrs-runtime --test nested
       - name: HTTP comparison against next start, resource controls on

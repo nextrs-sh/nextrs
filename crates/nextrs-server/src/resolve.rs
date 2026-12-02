@@ -303,7 +303,10 @@ impl Router<'_> {
     fn apply_on_match_headers(&mut self) -> Result<(), String> {
         let state = self.state;
         for rule in &state.rules.on_match_headers {
-            if let Some(params) = rule.matches(&self.parsed.pathname, &self.view()) {
+            if let Some(params) = rule
+                .matches(&self.parsed.pathname, &self.view())
+                .map_err(|error| error.to_string())?
+            {
                 self.apply_header_rule(rule, &params)?;
             }
         }
@@ -526,8 +529,14 @@ pub(crate) async fn resolve(
     }
 
     // next.config headers: every matching rule adds to resHeaders.
+    // A rule or matcher that cannot be evaluated fails the request (see
+    // `routing::MatchError`): skipping it could skip an access check.
     for rule in &state.rules.headers {
-        if let Some(params) = rule.matches(&router.parsed.pathname, &router.view())
+        let params = match rule.matches(&router.parsed.pathname, &router.view()) {
+            Ok(params) => params,
+            Err(error) => fail!(error),
+        };
+        if let Some(params) = params
             && let Err(error) = router.apply_header_rule(rule, &params)
         {
             fail!(error);
@@ -542,8 +551,10 @@ pub(crate) async fn resolve(
             Some(path) if rule.internal => path.as_str(),
             _ => router.parsed.pathname.as_str(),
         };
-        let Some(params) = rule.matches(path, &router.view()) else {
-            continue;
+        let params = match rule.matches(path, &router.view()) {
+            Ok(Some(params)) => params,
+            Ok(None) => continue,
+            Err(error) => fail!(error),
         };
         let Some(destination) = &rule.destination else {
             continue;
@@ -573,12 +584,19 @@ pub(crate) async fn resolve(
         || crate::pages_controls::skip_proxy_locale(state, uri.path());
     #[cfg(not(feature = "negative-controls"))]
     let skip_proxy = false;
-    if let Some(proxy) = &state.proxy
-        && !skip_proxy
-        && proxy
-            .matchers
-            .matches(&router.parsed.pathname, &router.view())
-    {
+    let run_proxy_here = match &state.proxy {
+        Some(proxy) if !skip_proxy => {
+            match proxy
+                .matchers
+                .matches(&router.parsed.pathname, &router.view())
+            {
+                Ok(matched) => matched,
+                Err(error) => fail!(error),
+            }
+        }
+        _ => false,
+    };
+    if run_proxy_here {
         // next-server checks a data path before it runs the proxy (its
         // handleNextDataRequest runs for the proxy's invocation too): one
         // for this build that does not end in .json renders the 404 page
@@ -600,8 +618,10 @@ pub(crate) async fn resolve(
 
     // beforeFiles rewrites: applied in order, no filesystem check.
     for rule in &state.rules.before_files {
-        let Some(params) = rule.matches(&router.parsed.pathname, &router.view()) else {
-            continue;
+        let params = match rule.matches(&router.parsed.pathname, &router.view()) {
+            Ok(Some(params)) => params,
+            Ok(None) => continue,
+            Err(error) => fail!(error),
         };
         let Some(destination) = rule.destination.clone() else {
             continue;
@@ -784,7 +804,10 @@ async fn rewrite_and_check(
         rule.kind,
         RuleKind::AfterFiles | RuleKind::Fallback
     ));
-    let params = rule.matches(&router.parsed.pathname, &router.view())?;
+    let params = match rule.matches(&router.parsed.pathname, &router.view()) {
+        Ok(params) => params?,
+        Err(error) => return Some(Err(error.to_string())),
+    };
     let destination = rule.destination.clone()?;
     match router.apply_rewrite(&destination, &params) {
         Ok(Some(external)) => return Some(Ok(Outcome::External(external))),

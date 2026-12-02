@@ -265,7 +265,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   are refused. A request body that reaches the proxy
   is buffered for the proxy and the route; above `proxyClientMaxBodySize`
   (10 MB by default) NextRS answers `413`, where `next start` truncates it.
-  Each proxied request takes one more trip through an isolate. External
+  Each proxied request takes one more trip through an isolate. A request
+  for which a matcher or rule regular expression exceeds the regex
+  engine's backtracking limit is answered `500` without running the route
+  (nor the proxy, when the rule comes before it; `next start` keeps
+  evaluating; see
+  [security.md](security.md#proxies-are-not-authorization)). External
   rewrites do not forward hop-by-hop headers or Next's internal headers,
   and do not proxy WebSockets. `waitUntil` work ends with its request's
   deadline. An RSC request without the expected `_rsc` value to a path
