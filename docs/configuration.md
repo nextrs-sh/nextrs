@@ -323,7 +323,14 @@ None of them is a memory guarantee.
   - **critical**, from `--memory-admission-critical` (95 %): new and queued
     requests get **503** `executor-memory-pressure` with `Retry-After: 2`.
     They never reach JavaScript, so a refused Server Action did not run.
-  - With no JavaScript request running, one is always admitted.
+  - With no JavaScript request running, one is always admitted. When the
+    requests running have all ended their responses and only finish
+    post-response work (`waitUntil`, `after()`, clean-up), a new request
+    waits in the queue (bounded by the queue limits and `--queue-timeout`)
+    and is admitted as soon as they are done, instead of being refused: a
+    client that sends its next request when the previous response ends is
+    not refused for work that was already finishing. While a response is
+    still being produced, critical refuses as described above.
   - Leaving a state takes 5 points of hysteresis and 1 s.
   - Without a reading for 2 s, admission behaves as elevated.
   - Queued requests are also bounded to 16 MiB of headers.

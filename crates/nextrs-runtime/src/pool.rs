@@ -611,15 +611,34 @@ pub(crate) struct Slot {
     /// the slot (RE-5.1B, review F2). Fields drop after `drop`, so the
     /// slot (and any overdraft) is released before the permit is.
     internal: Option<crate::admission::InternalPermit>,
+    /// Counted in `PoolState::responding` until the response ends
+    /// ([`Slot::response_ended`]) or the slot is released.
+    responding: bool,
 }
 
 impl Slot {
+    /// The request's response ended (its `End` or `Error` was sent): only
+    /// post-response work remains. Memory admission may then queue a
+    /// request at `critical` instead of refusing it (#78).
+    pub(crate) fn response_ended(&mut self) {
+        if std::mem::take(&mut self.responding)
+            && let Some(pool) = &self.pool
+        {
+            pool.lock().responding -= 1;
+        }
+    }
+
     /// Gives the claim back without going through `release` (which takes
     /// the pool lock), for use while that lock is held: the caller undoes
     /// the claim and the commitment.
-    fn disarm(mut self) -> (Arc<WorkerShared>, Option<CommitmentId>, bool) {
+    fn disarm(mut self) -> (Arc<WorkerShared>, Option<CommitmentId>, bool, bool) {
         self.pool = None;
-        (self.worker.clone(), self.commitment.take(), self.overdraft)
+        (
+            self.worker.clone(),
+            self.commitment.take(),
+            self.overdraft,
+            std::mem::take(&mut self.responding),
+        )
     }
 
     /// Releases the claim and the commitment now (the drop then does
@@ -627,7 +646,13 @@ impl Slot {
     /// must not count its dead one as active or keep its estimate twice.
     fn release_now(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.release(&self.worker, self.commitment.take(), self.overdraft);
+            let responding = std::mem::take(&mut self.responding);
+            pool.release(
+                &self.worker,
+                self.commitment.take(),
+                self.overdraft,
+                responding,
+            );
         }
     }
 }
@@ -635,7 +660,13 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(pool) = self.pool.take() {
-            pool.release(&self.worker, self.commitment.take(), self.overdraft);
+            let responding = std::mem::take(&mut self.responding);
+            pool.release(
+                &self.worker,
+                self.commitment.take(),
+                self.overdraft,
+                responding,
+            );
         }
     }
 }
@@ -667,6 +698,8 @@ struct PoolState {
     next_waiter: u64,
     /// Header and URL bytes the queued requests hold (`Ticket::queued_bytes`).
     queued_bytes: usize,
+    /// Slots whose response has not ended yet (see `Slot::response_ended`).
+    responding: usize,
     /// Overdraft slots nested requests hold ([`NESTED_OVERDRAFT`]).
     overdraft: usize,
     /// Memory-aware admission, when enabled.
@@ -705,18 +738,22 @@ impl PoolInner {
         self.shutting_down.load(Ordering::Acquire)
     }
 
+    /// Requires the pool lock (`state`).
     fn slot(
         &self,
+        state: &mut PoolState,
         worker: &Arc<WorkerShared>,
         commitment: Option<CommitmentId>,
         overdraft: bool,
     ) -> Slot {
+        state.responding += 1;
         Slot {
             pool: self.me.upgrade(),
             worker: worker.clone(),
             commitment,
             overdraft,
             internal: None,
+            responding: true,
         }
     }
 
@@ -852,7 +889,7 @@ impl PoolInner {
             let commitment = Self::commit(state, &ticket);
             match waiter
                 .slot
-                .send(Ok(self.slot(&worker, commitment, overdraft)))
+                .send(Ok(self.slot(state, &worker, commitment, overdraft)))
             {
                 Ok(()) if overdraft => metrics::add(&self.counters.nested_overdraft, 1),
                 Ok(()) => {}
@@ -865,8 +902,11 @@ impl PoolInner {
     /// Takes back a claim (and its commitment) that its waiter did not
     /// receive. Requires the pool lock.
     fn undo(&self, state: &mut PoolState, slot: Slot) {
-        let (worker, commitment, overdraft) = slot.disarm();
+        let (worker, commitment, overdraft, responding) = slot.disarm();
         worker.active.fetch_sub(1, Ordering::Relaxed);
+        if responding {
+            state.responding -= 1;
+        }
         if overdraft {
             state.overdraft -= 1;
             worker.overdraft.fetch_sub(1, Ordering::Relaxed);
@@ -894,13 +934,13 @@ impl PoolInner {
         while let Some(front) = state.waiters.front() {
             let ticket = front.ticket;
             let active = Self::total_active(state);
+            let responding = state.responding;
             let decision = if ticket.nested || ticket.retry {
                 None
             } else {
-                state
-                    .gate
-                    .as_mut()
-                    .map(|gate| gate.decide(Instant::now(), ticket.reserve, active))
+                state.gate.as_mut().map(|gate| {
+                    gate.decide_responding(Instant::now(), ticket.reserve, active, responding)
+                })
             };
             let progress = decision == Some(Decision::Progress);
             match decision {
@@ -927,7 +967,7 @@ impl PoolInner {
             let commitment = Self::commit(state, &ticket);
             match waiter
                 .slot
-                .send(Ok(self.slot(&worker, commitment, overdraft)))
+                .send(Ok(self.slot(state, &worker, commitment, overdraft)))
             {
                 Ok(()) => {
                     if progress {
@@ -947,9 +987,13 @@ impl PoolInner {
         worker: &Arc<WorkerShared>,
         commitment: Option<CommitmentId>,
         overdraft: bool,
+        responding: bool,
     ) {
         let mut state = self.lock();
         worker.active.fetch_sub(1, Ordering::Relaxed);
+        if responding {
+            state.responding -= 1;
+        }
         if overdraft {
             state.overdraft -= 1;
             worker.overdraft.fetch_sub(1, Ordering::Relaxed);
@@ -977,6 +1021,7 @@ impl PoolInner {
                 return Err(RenderError::ShuttingDown);
             }
             let active = Self::total_active(&state);
+            let responding = state.responding;
             let queued = !state.waiters.is_empty();
             // Next.js's requests to its own server belong to an admitted
             // request: not gated (see `admission::nested`); nor is a retry
@@ -985,10 +1030,9 @@ impl PoolInner {
             let decision = if ticket.nested || ticket.retry {
                 None
             } else {
-                state
-                    .gate
-                    .as_mut()
-                    .map(|gate| gate.decide(Instant::now(), ticket.reserve, active))
+                state.gate.as_mut().map(|gate| {
+                    gate.decide_responding(Instant::now(), ticket.reserve, active, responding)
+                })
             };
             let mut deferred = false;
             match decision {
@@ -997,7 +1041,7 @@ impl PoolInner {
                         // A nested request's estimate is recorded (not
                         // gated): its memory is as real as its parent's.
                         let commitment = Self::commit(&mut state, &ticket);
-                        return Ok(self.slot(&worker, commitment, overdraft));
+                        return Ok(self.slot(&mut state, &worker, commitment, overdraft));
                     }
                 }
                 Some(Decision::Refuse) => {
@@ -1015,7 +1059,7 @@ impl PoolInner {
                         if decision == Decision::Progress {
                             metrics::add(&self.counters.admission_progress, 1);
                         }
-                        return Ok(self.slot(&worker, commitment, false));
+                        return Ok(self.slot(&mut state, &worker, commitment, false));
                     }
                 }
                 Some(Decision::Defer) => {

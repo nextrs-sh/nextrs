@@ -65,7 +65,8 @@ struct Open {
     flow: FlowHandle,
     /// Taken while a read is in progress, and at end of stream.
     body: Option<BodyStream>,
-    _slot: Slot,
+    /// Released when the request is done; told when its response ends.
+    slot: Slot,
     delivered_at: Instant,
 }
 
@@ -333,7 +334,7 @@ async fn op_nextrs_next_request(state: Rc<RefCell<OpState>>) -> Option<JsRequest
             flow: job.response.flow(),
             response: Some(job.response),
             body: body_stream,
-            _slot: job.slot,
+            slot: job.slot,
             delivered_at: Instant::now(),
         },
     );
@@ -468,7 +469,13 @@ fn finish(state: &mut OpState, id: u32, event: ResponseEvent) {
         .borrow_mut::<Requests>()
         .open
         .get_mut(&id)
-        .and_then(|open| open.response.take());
+        .and_then(|open| {
+            let sender = open.response.take();
+            if sender.is_some() {
+                open.slot.response_ended();
+            }
+            sender
+        });
     if let Some(sender) = sender {
         sender.finish(event);
     }
@@ -519,7 +526,9 @@ fn op_nextrs_fault(state: &mut OpState, #[string] kind: &str) -> Result<(), JsEr
             // the executor had lost them.
             "drop-responses" => {
                 for open in state.borrow_mut::<Requests>().open.values_mut() {
-                    open.response.take();
+                    if open.response.take().is_some() {
+                        open.slot.response_ended();
+                    }
                 }
             }
             other => return Err(JsErrorBox::generic(format!("unknown fault '{other}'"))),
