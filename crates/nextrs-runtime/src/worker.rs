@@ -47,6 +47,13 @@ const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../js/node-shapes.js"),
     ),
     ("ext:nextrs/02_node.js", include_str!("../js/02_node.js")),
+    ("ext:nextrs/02_net.js", include_str!("../js/02_net.js")),
+    ("ext:nextrs/02_tls.js", include_str!("../js/02_tls.js")),
+    ("ext:nextrs/02_dns.js", include_str!("../js/02_dns.js")),
+    (
+        "ext:nextrs/02_assert.js",
+        include_str!("../js/02_assert.js"),
+    ),
     (
         "ext:nextrs/03_server.js",
         include_str!("../js/03_server.js"),

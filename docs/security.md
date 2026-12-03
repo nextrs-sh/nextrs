@@ -47,25 +47,49 @@ warning for any other address.
 ## Outbound network policy
 
 Network access is opt-in and checked in Rust. Without `--net-allow`, `fetch`
-fails, external rewrites answer `502`, and TCP sockets (`node:net`) fail
-when they connect. With it, only the listed destinations
+fails, external rewrites answer `502`, and TCP sockets (`node:net`,
+`node:tls`) fail when they connect. With it, only the listed destinations
 are reachable, and only at public addresses unless `--net-allow-addr` names a
 range. Addresses are checked after DNS resolution, redirects are re-checked,
 and proxy environment variables are ignored.
 
 A rule allows one capability. `api.example.com` or `https://host:port`
-allows requests; `tcp://host:port` allows a raw TCP connection to exactly
-that host and port, for database and Redis clients. A
+allows requests; `tcp://host:port` allows a raw TCP connection (plain or
+TLS) to exactly that host and port, for database and Redis clients. A
 request rule never allows a socket to the same host and port, and a socket
 rule never allows a request. Socket destinations are matched before any
 name lookup, every address in the answer is checked (one address that is
 not allowed refuses the whole answer), and the socket connects only to the
 checked addresses, so a changing DNS answer cannot redirect it. Sockets are
 bounded per isolate and per process (`--net-max-sockets`) and close with
-their isolate.
+their isolate. `dns.lookup` resolves only names some rule lists, checks
+every address in the answer the same way, and its result grants nothing:
+connecting to a returned address still needs a rule for that address. A
+wildcard rule (`*.example.net`) lets the application choose the leftmost
+labels, for lookups, sockets and fetch alike: the names it picks reach
+that zone's resolvers, so list exact names where that matters.
 
 Allow only what the application needs: an allowed destination receives
 whatever the application sends it.
+
+### TLS
+
+Certificates are always verified: chain to a trusted root, validity and
+server name (DNS name or IP address). `--net-ca-file` adds trust anchors (a
+private CA) for `fetch` and sockets alike; the `ca` option of `tls.connect`
+or `tls.createSecureContext` replaces the roots for that connection, as in
+Node. Application code cannot turn verification off:
+`rejectUnauthorized: false` is refused with `ERR_NEXTRS_TLS_VERIFY_REQUIRED`
+before anything is contacted, unless the operator lists that destination in
+`--net-tls-insecure`; even then the handshake signatures are verified, the
+socket reports `authorized: false` with the verifier's finding, and the
+connection is logged and counted. A `checkServerIdentity` callback runs
+after the built-in name check and can only add a rejection. The
+`NODE_TLS_REJECT_UNAUTHORIZED` environment variable has no effect. TLS 1.2
+and 1.3 only, AEAD cipher suites only, no renegotiation and no session
+resumption. For STARTTLS (`tls.connect({ socket })`), bytes the peer sends
+after its "go ahead" reply are parsed as TLS: injected plaintext fails the
+handshake instead of being read as protected data.
 
 ## Cache contents
 
@@ -92,9 +116,9 @@ memory as well as by count: each transformation reserves its estimated
 memory before it starts, and source bytes held in memory have their own
 budget.
 
-`--net-ca-file` adds trust anchors for outbound connections; it never turns
-certificate verification off, and it applies only to destinations
-`--net-allow` already allows.
+`--net-ca-file` adds trust anchors for outbound connections (fetch and
+sockets); it never turns certificate verification off, and it applies only
+to destinations `--net-allow` already allows.
 
 ## Server Actions
 

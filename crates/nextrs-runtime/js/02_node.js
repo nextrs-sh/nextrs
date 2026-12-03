@@ -2106,10 +2106,13 @@
     worker_threads: () => strict("worker_threads", workerThreads),
   };
   for (const [name, factory] of Object.entries(implemented)) BUILTINS.set(name, factory);
+  // node:net, node:tls, node:dns and node:assert are registered by the
+  // bootstrap scripts that follow (02_net.js, 02_tls.js, 02_dns.js,
+  // 02_assert.js).
   for (const name of [
-    "assert", "assert/strict", "child_process", "cluster", "dgram", "dns", "dns/promises",
-    "domain", "http", "http2", "https", "net", "punycode", "readline", "readline/promises",
-    "repl", "sqlite", "test", "tls", "trace_events", "v8", "wasi",
+    "child_process", "cluster", "dgram",
+    "domain", "http", "http2", "https", "punycode", "readline", "readline/promises",
+    "repl", "sqlite", "test", "trace_events", "v8", "wasi",
   ]) {
     BUILTINS.set(name, () => unsupportedModule(name));
   }
@@ -2385,10 +2388,20 @@
   // node:tty: no stream of the runtime is a terminal (process.stdout and
   // stderr say isTTY: false); logging libraries ask before using colors.
   BUILTINS.set("tty", () => partialModule("tty", { isatty: () => false }));
-  Module.builtinModules = [...BUILTINS.keys()];
+  // Later bootstrap scripts (02_net.js) register their modules here.
+  internal.registerBuiltin = (name, factory) => {
+    BUILTINS.set(name, factory);
+    Module.builtinModules = [...BUILTINS.keys()].sort();
+  };
+  Module.builtinModules = [...BUILTINS.keys()].sort();
 
   internal.Module = Module;
   internal.Buffer = Buffer;
+  internal.EventEmitter = EventEmitter;
   internal.stream = stream;
   internal.path = path;
+  internal.nodeError = nodeError;
+  internal.partialModule = partialModule;
+  internal.strict = strict;
+  internal.shapeOf = shapeOf;
 })(globalThis);

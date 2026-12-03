@@ -449,22 +449,175 @@ async fn node_builtins_follow_node() {
         json!({
             "httpRequestType": "function", "httpHasRequest": true, "httpStatus": "Not Found",
             "httpMethods": true, "httpUnknown": null, "httpUnknownIn": false,
-            "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "ERR_NEXTRS_UNSUPPORTED",
-            "netSocket": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
-            "dnsPromisesLookup": "function", "tlsRootCertificates": "ERR_NEXTRS_UNSUPPORTED",
+            "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "no error",
+            "netSocket": "no error", "netServer": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
+            "dnsPromisesLookup": "function", "tlsRootCertificates": "no error",
+            "tlsRootCount": 0, "tlsServer": "ERR_NEXTRS_UNSUPPORTED",
             "keys": true
         }),
     );
-    // node:assert is itself a function, as in Node; using it throws.
+    // node:assert is itself a function, as in Node, and implemented
+    // (assert_follows_node covers it).
     expect(
         "assert",
-        json!([
-            "function",
-            "ERR_NEXTRS_UNSUPPORTED",
-            "function",
-            "ERR_NEXTRS_UNSUPPORTED"
-        ]),
+        json!(["function", "no error", "function", "no error"]),
     );
     expect("sys", json!(true));
     expect("console", json!(true));
+}
+
+/// node:assert: the assertions libraries use at run time, with Node's
+/// AssertionError fields (code, actual, expected, operator,
+/// generatedMessage); Node's first-line messages where they are
+/// deterministic. Compared with Node 22 on the same fixture; the
+/// source-aware "expression evaluated to a falsy value" text and the deep
+/// diffs differ (documented).
+#[tokio::test(flavor = "multi_thread")]
+async fn assert_follows_node() {
+    let executor = executor();
+    let response = collect(&executor, request("assert.js", &[])).await;
+    assert_eq!(
+        response.status, 200,
+        "{} {:?}",
+        response.body, response.error
+    );
+    let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    use serde_json::{Value, json};
+    assert_eq!(out["callable"], true, "{out}");
+    assert_eq!(out["okAlias"], true);
+    assert_eq!(out["strictSame"], true);
+    assert!(
+        out["passes"].as_array().unwrap().iter().all(Value::is_null),
+        "{}",
+        out["passes"]
+    );
+    let f = &out["failures"];
+    let check = |key: &str, operator: &str, actual: Value, expected: Value, generated: bool| {
+        let e = &f[key];
+        assert_eq!(e["name"], "AssertionError", "{key}: {e}");
+        assert_eq!(e["code"], "ERR_ASSERTION", "{key}: {e}");
+        assert_eq!(e["operator"], operator, "{key}: {e}");
+        if !actual.is_null() {
+            assert_eq!(e["actual"], actual, "{key}: {e}");
+        }
+        if !expected.is_null() {
+            assert_eq!(e["expected"], expected, "{key}: {e}");
+        }
+        assert_eq!(e["generated"], generated, "{key}: {e}");
+    };
+    check("falsy", "==", json!(0), json!(true), true);
+    check("falsyMessage", "==", json!(false), json!(true), false);
+    assert_eq!(f["falsyMessage"]["message"], "custom");
+    check("noArgs", "==", Value::Null, json!(true), true);
+    assert_eq!(
+        f["noArgs"]["message"],
+        "No value argument passed to `assert.ok()`"
+    );
+    check("strictEqual", "strictEqual", json!(1), json!(2), true);
+    assert_eq!(
+        f["strictEqual"]["message"],
+        "Expected values to be strictly equal:\n\n1 !== 2\n"
+    );
+    check(
+        "strictEqualMessage",
+        "strictEqual",
+        json!(1),
+        json!(2),
+        false,
+    );
+    assert_eq!(f["strictEqualMessage"]["message"], "nope\n\n1 !== 2\n");
+    check("notStrictEqual", "notStrictEqual", json!(1), json!(1), true);
+    assert_eq!(
+        f["notStrictEqual"]["message"],
+        "Expected \"actual\" to be strictly unequal to: 1"
+    );
+    check(
+        "deepStrict",
+        "deepStrictEqual",
+        json!({"a": 1}),
+        json!({"a": "1"}),
+        true,
+    );
+    check(
+        "deepStrictProto",
+        "deepStrictEqual",
+        json!([1]),
+        json!({"0": 1, "length": 1}),
+        true,
+    );
+    check("looseEqual", "==", json!(1), json!(2), true);
+    assert_eq!(f["looseEqual"]["message"], "1 == 2");
+    check("throwsMissing", "throws", Value::Null, Value::Null, false);
+    assert_eq!(f["throwsMissing"]["message"], "Missing expected exception.");
+    check("throwsWrongType", "throws", Value::Null, Value::Null, true);
+    check("throwsRegexMiss", "throws", Value::Null, Value::Null, true);
+    check(
+        "doesNotThrow",
+        "doesNotThrow",
+        Value::Null,
+        Value::Null,
+        false,
+    );
+    assert_eq!(
+        f["doesNotThrow"]["message"],
+        "Got unwanted exception.\nActual message: \"boom\""
+    );
+    check("ifError", "ifError", Value::Null, Value::Null, false);
+    assert_eq!(
+        f["ifError"]["message"],
+        "ifError got unwanted exception: inner"
+    );
+    check("fail", "fail", Value::Null, Value::Null, true);
+    assert_eq!(f["fail"]["message"], "Failed");
+    check("failMessage", "fail", Value::Null, Value::Null, false);
+    assert_eq!(f["failMessage"]["message"], "explicit");
+    check("match", "match", json!("abc"), Value::Null, true);
+    check("strictLoose", "strictEqual", json!(1), json!("1"), true);
+    // A message that is an Error is thrown as is.
+    assert_eq!(
+        f["errorMessage"]["name"], "RangeError",
+        "{}",
+        f["errorMessage"]
+    );
+    assert_eq!(f["errorMessage"]["message"], "as error");
+    assert_eq!(out["rejects"], "ok", "{out}");
+    assert_eq!(out["rejectsMissing"], "ERR_ASSERTION");
+    assert_eq!(out["doesNotReject"], "ok");
+    assert_eq!(out["rejectsBadArg"], "ERR_INVALID_ARG_TYPE");
+    assert_eq!(
+        out["unsupported"],
+        json!([
+            "ERR_NEXTRS_UNSUPPORTED",
+            "ERR_NEXTRS_UNSUPPORTED",
+            "ERR_NEXTRS_UNSUPPORTED"
+        ])
+    );
+    let keys: Vec<&str> = out["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap())
+        .collect();
+    for key in [
+        "deepEqual",
+        "deepStrictEqual",
+        "doesNotMatch",
+        "doesNotReject",
+        "doesNotThrow",
+        "equal",
+        "fail",
+        "ifError",
+        "match",
+        "notDeepEqual",
+        "notDeepStrictEqual",
+        "notEqual",
+        "notStrictEqual",
+        "ok",
+        "rejects",
+        "strict",
+        "strictEqual",
+        "throws",
+    ] {
+        assert!(keys.contains(&key), "{key} missing: {keys:?}");
+    }
 }

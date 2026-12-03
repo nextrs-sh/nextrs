@@ -177,6 +177,14 @@ deno_core::extension!(
         crate::sockets::op_nextrs_socket_set_keepalive,
         crate::sockets::op_nextrs_socket_set_nodelay,
         crate::sockets::op_nextrs_socket_count,
+        crate::sockets::op_nextrs_dns_lookup,
+        crate::tls::op_nextrs_socket_upgrade_tls,
+        crate::tls::op_nextrs_tls_context,
+        crate::tls::op_nextrs_tls_context_release,
+        crate::tls::op_nextrs_tls_insecure_allowed,
+        crate::tls::op_nextrs_tls_check_identity,
+        crate::tls::op_nextrs_tls_root_certificates,
+        crate::tls::op_nextrs_x509_parse,
         op_nextrs_cache_get,
         op_nextrs_cache_set,
         op_nextrs_cache_revalidate,
@@ -221,6 +229,7 @@ deno_core::extension!(
         state.put(Fetches::default());
         state.put(crate::sockets::SocketCapability(options.services.sockets));
         state.put(crate::sockets::Sockets::default());
+        state.put(crate::tls::TlsContexts::default());
         state.put(CacheCapability(options.services.cache));
         state.put(crate::webcrypto::CryptoKeys::default());
         state.put(options.services.internal);

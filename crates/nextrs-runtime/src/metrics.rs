@@ -146,7 +146,8 @@ pub(crate) const SOCKET_DNS: usize = 1;
 pub(crate) const SOCKET_REFUSED: usize = 2;
 pub(crate) const SOCKET_TIMEOUT: usize = 3;
 pub(crate) const SOCKET_UNREACHABLE: usize = 4;
-pub(crate) const SOCKET_LIMIT: usize = 6; // 5 is "tls" (the TLS driver)
+pub(crate) const SOCKET_TLS: usize = 5;
+pub(crate) const SOCKET_LIMIT: usize = 6;
 pub(crate) const SOCKET_CANCELLED: usize = 7;
 pub(crate) const SOCKET_ERROR: usize = 8;
 /// Who closed a socket: JavaScript (`destroy`, `end` completed), the peer
@@ -157,6 +158,10 @@ pub(crate) const CLOSED_REMOTE: usize = 1;
 pub(crate) const CLOSED_ERROR: usize = 2;
 pub(crate) const CLOSED_ISOLATE: usize = 3;
 pub(crate) const DNS_RESULTS: [&str; 4] = ["ok", "denied", "not_found", "error"];
+pub(crate) const DNS_OK: usize = 0;
+pub(crate) const DNS_DENIED: usize = 1;
+pub(crate) const DNS_NOT_FOUND: usize = 2;
+pub(crate) const DNS_ERROR: usize = 3;
 /// Upper bounds (seconds) of the fetch duration histogram buckets.
 pub(crate) const FETCH_BUCKETS: [f64; 12] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
@@ -208,6 +213,12 @@ impl Counters {
 
     pub fn socket_closed(&self, by: usize) {
         if let Some(counter) = self.socket_closed.get(by) {
+            add(counter, 1);
+        }
+    }
+
+    pub fn dns_lookup(&self, result: usize) {
+        if let Some(counter) = self.dns_lookups.get(result) {
             add(counter, 1);
         }
     }
