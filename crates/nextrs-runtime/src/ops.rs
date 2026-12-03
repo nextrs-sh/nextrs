@@ -828,6 +828,15 @@ fn share_realm_state(from: v8::Local<v8::Context>, to: v8::Local<v8::Context>) {
     // The aligned pointers set above live in V8's embedder data, not in the
     // annex, and stay.
     to.clear_all_slots();
+    // The annex is gone: nothing is left for isolate disposal to finalize.
+    // (`v8` offsets embedder indexes by its two internal slots; its annex
+    // is raw slot 1, index -1 here.) Checked in debug builds, so that a
+    // change of the `v8` crate's annex handling fails the test suites
+    // deterministically instead of as a timing-dependent crash.
+    debug_assert!(
+        to.get_aligned_pointer_from_embedder_data(-1).is_null(),
+        "a vm context kept the v8 crate's annex"
+    );
 }
 
 /// `vm.runInNewContext` for scripts that only assign data onto their global,
@@ -863,9 +872,23 @@ fn op_nextrs_vm_run_in_new_context<'s>(
     share_realm_state(outer, context);
     let scope = &mut v8::ContextScope::new(scope, context);
     let global = context.global(scope);
-    copy_own_properties(scope, sandbox, global);
 
+    // Everything that can run JavaScript (sandbox getters and Proxy traps
+    // during the copies, the script) runs under the TryCatch: V8 must not
+    // be called with an exception pending, and the caller gets the
+    // exception instead of a silently partial result.
     v8::tc_scope!(let tc, scope);
+    macro_rules! failed {
+        () => {{
+            if let Some(exception) = tc.exception() {
+                out.set_index(tc, 1, exception);
+            }
+            return out.into();
+        }};
+    }
+    if !copy_own_properties(tc, sandbox, global) {
+        failed!();
+    }
     let (Some(source), Some(name)) = (v8::String::new(tc, &code), v8::String::new(tc, &filename))
     else {
         return out.into();
@@ -893,35 +916,38 @@ fn op_nextrs_vm_run_in_new_context<'s>(
     );
     let result = v8::Script::compile(tc, source, Some(&origin)).and_then(|s| s.run(tc));
     match result {
-        Some(value) => {
-            copy_own_properties(tc, global, sandbox);
+        Some(value) if copy_own_properties(tc, global, sandbox) => {
             out.set_index(tc, 0, value);
         }
-        None => {
-            if let Some(exception) = tc.exception() {
-                out.set_index(tc, 1, exception);
-            }
-        }
+        _ => failed!(),
     }
     out.into()
 }
 
+/// Copies `from`'s own enumerable properties onto `to`. Stops at the first
+/// V8 call that fails (a getter, setter or Proxy trap threw, or execution
+/// was terminated) and returns false, leaving the exception to the caller's
+/// TryCatch.
 fn copy_own_properties(
     scope: &mut v8::PinScope<'_, '_>,
     from: v8::Local<'_, v8::Object>,
     to: v8::Local<'_, v8::Object>,
-) {
+) -> bool {
     let Some(keys) = from.get_own_property_names(scope, Default::default()) else {
-        return;
+        return false;
     };
     for i in 0..keys.length() {
         let Some(key) = keys.get_index(scope, i) else {
-            continue;
+            return false;
         };
-        if let Some(value) = from.get(scope, key) {
-            to.set(scope, key, value);
+        let Some(value) = from.get(scope, key) else {
+            return false;
+        };
+        if to.set(scope, key, value).is_none() {
+            return false;
         }
     }
+    true
 }
 
 // ---------------------------------------------------------------------------

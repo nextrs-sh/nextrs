@@ -165,6 +165,32 @@ async fn an_isolate_at_its_heap_limit_inside_a_vm_context_is_replaced_cleanly() 
     .await;
 }
 
+/// A rejection left unhandled inside a vm context, with no listener in the
+/// isolate: it is formatted from the vm context, ends the isolate as in
+/// Node, and the isolate is replaced cleanly, three times over.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unhandled_vm_rejection_without_a_listener_replaces_the_isolate() {
+    let executor = executor(small_limits());
+    for generation in 1..=3u64 {
+        let failing = collect(&executor, request("vm-unhandled.js", &[])).await;
+        assert!(!failing.ended || failing.status == 200, "{failing:?}");
+        assert!(
+            eventually(Duration::from_secs(5), async || executor
+                .metrics()
+                .executors[0]
+                .generation
+                == generation + 1
+                && executor.metrics().ready_executors() == 1)
+            .await,
+            "not replaced: {:?}",
+            executor.metrics().executors
+        );
+        let after = whoami(&executor).await;
+        assert!(after.contains(':'), "{after}");
+    }
+    assert_eq!(failures(&executor, FailureReason::Uncaught), 3);
+}
+
 /// Shutdown disposes every isolate while vm contexts still hold pending
 /// promises and timers: the process must survive it (the test process
 /// would abort otherwise).

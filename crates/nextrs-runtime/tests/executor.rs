@@ -313,6 +313,10 @@ async fn vm_contexts_keep_their_lifecycle_contained() {
             );
         }
         assert_eq!(out["orphan"], "orphan", "{out}");
+        assert_eq!(out["getterThrows"], "getter", "{out}");
+        assert_eq!(out["trapThrows"], "ownKeys", "{out}");
+        assert_eq!(out["setterThrows"], "setter", "{out}");
+        assert_eq!(out["stackHasScript"], true, "{out}");
         assert_eq!(out["many"], 200, "{out}");
         assert_eq!(out["unhandled"], serde_json::json!([]), "{out}");
     }

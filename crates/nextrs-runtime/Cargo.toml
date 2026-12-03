@@ -18,6 +18,11 @@ bytes.workspace = true
 # Pinned exactly: deno_core and the deno_web/deno_webidl extensions are
 # released together and are only compatible within one release train.
 deno_core = "=0.413.0"
+# Pinned exactly although only deno_core uses it directly (through deno_v8):
+# the node:vm context handling in ops.rs (`share_realm_state`) relies on
+# this version's context annex and isolate teardown order. Upgrading it
+# needs the vm supervision tests in the dist profile and under ASan.
+v8 = { version = "=150.4.0", default-features = false }
 deno_error = "=0.7.1"
 deno_web = "=0.291.0"
 deno_webidl = "=0.260.0"
