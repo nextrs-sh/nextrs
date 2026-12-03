@@ -449,8 +449,8 @@ async fn node_builtins_follow_node() {
         json!({
             "httpRequestType": "function", "httpHasRequest": true, "httpStatus": "Not Found",
             "httpMethods": true, "httpUnknown": null, "httpUnknownIn": false,
-            "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "ERR_NEXTRS_UNSUPPORTED",
-            "netSocket": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
+            "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "no error",
+            "netSocket": "no error", "netServer": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
             "dnsPromisesLookup": "function", "tlsRootCertificates": "ERR_NEXTRS_UNSUPPORTED",
             "keys": true
         }),

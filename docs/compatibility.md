@@ -83,6 +83,7 @@ The suites that compare these fixtures are described in
 | Streamed request bodies | 🧪 Experimental | Pulled as the handler reads them; `--max-request-body` limit, including chunked uploads |
 | Multi-core isolate pool | 🧪 Experimental | `--isolates N`; bounded admission, supervision and restart per isolate |
 | Outbound `fetch` from server code | 🧪 Experimental | Denied unless `--net-allow` names the destination; hosts must resolve to public addresses (or `--net-allow-addr` ranges); redirects re-checked |
+| Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). Plain TCP only so far: `node:tls` and `node:dns` are not implemented, so clients that need TLS fail at the upgrade, and no listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option. See [Known gaps](#known-gaps) |
 | Next.js data cache (`fetch` cache, `unstable_cache`, `revalidateTag`) | 🧪 Experimental | One cache for all isolates; persisted across restarts with `--cache-dir` |
 | `generateStaticParams` | 🧪 Experimental | Listed params are served prerendered; with the executor, other params are rendered on their first request and cached, or answer `404` with `dynamicParams = false` |
 | Draft Mode (`draftMode()`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Requests with the draft cookie go to Next's handler (on-demand rendering; invalid cookies cleared) instead of the prerender |
@@ -247,19 +248,35 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   (`require("./lib")` for `lib/index.js`; require the file) (NextRS makes only the
   handler files and their literally required local modules readable, when
   Next's build traces list them and they lie inside the project).
-  Clients that need TCP sockets (Redis's, database drivers) load but fail
-  when they connect, on the first cache call of a request.
+  Clients that need TCP sockets (Redis's, database drivers) connect only to
+  destinations `--net-allow tcp://host:port` allows, and fail on the first
+  cache call of a request otherwise; TLS connections fail (no `node:tls`).
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
   HTTP/2. Private certificate authorities are added with `--net-ca-file`. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
-  network modules (`http`, `https`, `net`, `tls`, `dns`; use `fetch`), `zlib`
+  `http`, `https`, `tls` and `dns` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
   codecs work), `child_process`, `worker_threads` and native addons are
-  unavailable, and so are database drivers that need TCP sockets
-  (Auth.js database adapters, email providers). `vm` runs scripts in a new
+  unavailable. `net` offers outbound client sockets only, to destinations
+  `--net-allow tcp://host:port` names: no servers, IPC sockets,
+  `localAddress` binding or custom `lookup`; socket event callbacks run
+  outside the request's `AsyncLocalStorage` store (code awaiting the socket
+  keeps its store; a pooled connection retains no request); addresses of a
+  name are tried one after the other (no `autoSelectFamily` parallel
+  attempts); `write()` reports backpressure as soon as the written bytes
+  exceed the high-water mark, so `false` and `'drain'` are more frequent
+  than under Node on a fast link; the `'lookup'` event is not emitted;
+  `resetAndDestroy()` closes like `destroy()` (FIN, or RST only when
+  unread data is pending); an empty `host` is refused rather than read as
+  `localhost`; `keepAliveInitialDelay` is applied in milliseconds;
+  corked writes are joined into one buffer. A connected socket the
+  application drops without `destroy()` stays open (as in Node) and keeps
+  its `--net-max-sockets` slot until the isolate is replaced. Database drivers that need TLS or
+  `dns.lookup` (and Auth.js database adapters, email providers) still do
+  not work. `vm` runs scripts in a new
   context (`runInNewContext`; the sandbox is copied in and out, not
   contextified). A module NextRS does not implement still has Node's
   shape (the members of the Node.js version NextRS reports): its functions

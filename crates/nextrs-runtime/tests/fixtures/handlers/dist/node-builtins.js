@@ -110,8 +110,11 @@ exports.handler = async (req, res) => {
     httpUnknown: http.definitelyNotAMember ?? null,
     httpUnknownIn: "definitelyNotAMember" in http,
     httpRequestCall: code(() => http.request("http://example.com")),
-    netConnect: code(() => net.connect(5432, "127.0.0.1")),
+    // node:net is implemented: connecting fails asynchronously (here the
+    // policy denies it; tests/sockets.rs covers the socket itself).
+    netConnect: code(() => net.connect(5432, "127.0.0.1").on("error", () => {}).destroy()),
     netSocket: code(() => new net.Socket()),
+    netServer: code(() => net.createServer()),
     dnsNodata: dns.NODATA,
     dnsPromisesLookup: typeof dns.promises?.lookup,
     tlsRootCertificates: code(() => require("node:tls").rootCertificates),
