@@ -2270,6 +2270,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "v8",
  "webpki-roots",
  "zeroize",
 ]

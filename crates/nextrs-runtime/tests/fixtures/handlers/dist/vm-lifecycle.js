@@ -29,6 +29,21 @@ exports.handler = async (req, res) => {
     return;
   }
 
+  // Busy inside a vm script: the stall watchdog terminates the isolate
+  // while the vm op is running the script (on the stack).
+  if (mode === "spin-in-vm") {
+    vm.runInNewContext("for (;;) {}", {});
+    res.end("unreachable");
+    return;
+  }
+  // Allocates inside a vm context until the heap limit replaces the
+  // isolate, with other contexts still holding pending work.
+  if (mode === "oom-in-vm") {
+    vm.runInNewContext("const keep = []; for (;;) keep.push(new Array(1e5).fill(1));", {});
+    res.end("unreachable");
+    return;
+  }
+
   unhandled.length = 0;
   const out = {};
 
@@ -73,6 +88,35 @@ exports.handler = async (req, res) => {
   orphan = null;
   await tick(20);
   out.orphan = await orphanResult;
+
+  // Sandboxes whose accessors throw: copying them in (a getter, a Proxy
+  // trap) or back (a setter) reports the exception to the caller.
+  const thrown = (fn) => {
+    try {
+      fn();
+      return "no error";
+    } catch (error) {
+      return String(error?.message ?? error);
+    }
+  };
+  out.getterThrows = thrown(() =>
+    vm.runInNewContext("1", Object.defineProperty({}, "x", { enumerable: true, get() { throw new Error("getter"); } })),
+  );
+  out.trapThrows = thrown(() =>
+    vm.runInNewContext("1", new Proxy({}, { ownKeys() { throw new Error("ownKeys"); } })),
+  );
+  out.setterThrows = thrown(() =>
+    vm.runInNewContext(
+      "y = 2",
+      Object.defineProperty({}, "y", { enumerable: true, get() { return 1; }, set() { throw new Error("setter"); } }),
+    ),
+  );
+  // A stack trace formatted for an error thrown inside a context.
+  try {
+    vm.runInNewContext("function inner() { throw new Error('traced') } inner()", {}, { filename: "traced-script.js" });
+  } catch (error) {
+    out.stackHasScript = String(error.stack).includes("traced-script.js") && String(error.stack).includes("inner");
+  }
 
   // Many short-lived contexts with settled and rejected promises.
   let sum = 0;

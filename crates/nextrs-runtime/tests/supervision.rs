@@ -79,8 +79,8 @@ async fn an_unhandled_rejection_restarts_the_isolate() {
 /// (the `v8` crate's context annex) and aborted the process. (Not with an
 /// unhandled rejection: vm-lifecycle.js listens for them, as Next does, so
 /// they no longer replace the isolate once it is loaded.)
-async fn pending_vm_work_survives(mode: &str, reason: FailureReason) {
-    let executor = executor(small_limits());
+async fn pending_vm_work_survives(entry: &str, mode: &str, reason: FailureReason, limits: Limits) {
+    let executor = executor(limits);
     for generation in 1..=3u64 {
         let pending = collect(
             &executor,
@@ -88,14 +88,13 @@ async fn pending_vm_work_survives(mode: &str, reason: FailureReason) {
         )
         .await;
         assert_eq!(pending.status, 200, "{mode}: {pending:?}");
-        // "loop" spins until the stall watchdog terminates the isolate.
-        let failing = collect(&executor, request("faults.js", &[("x-mode", mode)])).await;
+        let failing = collect(&executor, request(entry, &[("x-mode", mode)])).await;
         assert!(
             !failing.ended || failing.status == 200,
             "{mode}: {failing:?}"
         );
         assert!(
-            eventually(Duration::from_secs(5), async || executor
+            eventually(Duration::from_secs(10), async || executor
                 .metrics()
                 .executors[0]
                 .generation
@@ -121,12 +120,107 @@ async fn pending_vm_work_survives(mode: &str, reason: FailureReason) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_isolate_with_pending_vm_work_is_replaced_cleanly_after_an_exception() {
-    pending_vm_work_survives("uncaught", FailureReason::Uncaught).await;
+    pending_vm_work_survives(
+        "faults.js",
+        "uncaught",
+        FailureReason::Uncaught,
+        small_limits(),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_isolate_with_pending_vm_work_is_replaced_cleanly_after_a_stall() {
-    pending_vm_work_survives("loop", FailureReason::CpuStall).await;
+    pending_vm_work_survives("faults.js", "loop", FailureReason::CpuStall, small_limits()).await;
+}
+
+/// Terminated while the vm op is running a script (the op is on the stack
+/// when V8 stops executing).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_isolate_stalled_inside_a_vm_script_is_replaced_cleanly() {
+    pending_vm_work_survives(
+        "vm-lifecycle.js",
+        "spin-in-vm",
+        FailureReason::CpuStall,
+        small_limits(),
+    )
+    .await;
+}
+
+/// The heap limit reached inside a vm context, with other contexts holding
+/// pending work.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_isolate_at_its_heap_limit_inside_a_vm_context_is_replaced_cleanly() {
+    let limits = Limits {
+        heap_limit_bytes: Some(64 * 1024 * 1024),
+        stall_timeout: None,
+        ..small_limits()
+    };
+    pending_vm_work_survives(
+        "vm-lifecycle.js",
+        "oom-in-vm",
+        FailureReason::HeapLimit,
+        limits,
+    )
+    .await;
+}
+
+/// A rejection left unhandled inside a vm context, with no listener in the
+/// isolate: it is formatted from the vm context, ends the isolate as in
+/// Node, and the isolate is replaced cleanly, three times over.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unhandled_vm_rejection_without_a_listener_replaces_the_isolate() {
+    let executor = executor(small_limits());
+    for generation in 1..=3u64 {
+        let failing = collect(&executor, request("vm-unhandled.js", &[])).await;
+        assert!(!failing.ended || failing.status == 200, "{failing:?}");
+        assert!(
+            eventually(Duration::from_secs(5), async || executor
+                .metrics()
+                .executors[0]
+                .generation
+                == generation + 1
+                && executor.metrics().ready_executors() == 1)
+            .await,
+            "not replaced: {:?}",
+            executor.metrics().executors
+        );
+        let after = whoami(&executor).await;
+        assert!(after.contains(':'), "{after}");
+    }
+    assert_eq!(failures(&executor, FailureReason::Uncaught), 3);
+}
+
+/// Shutdown disposes every isolate while vm contexts still hold pending
+/// promises and timers: the process must survive it (the test process
+/// would abort otherwise).
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_with_live_vm_contexts_is_clean() {
+    let executor = executor(Limits {
+        isolates: 2,
+        ..small_limits()
+    });
+    for _ in 0..4 {
+        let pending = collect(
+            &executor,
+            request("vm-lifecycle.js", &[("x-mode", "pending")]),
+        )
+        .await;
+        assert_eq!(pending.status, 200, "{pending:?}");
+    }
+    executor.shutdown();
+    assert!(
+        eventually(Duration::from_secs(10), async || executor
+            .metrics()
+            .ready_executors()
+            == 0)
+        .await,
+        "{:?}",
+        executor.metrics().executors
+    );
+    drop(executor);
+    // Past the moment the contexts' timers would have fired.
+    tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
