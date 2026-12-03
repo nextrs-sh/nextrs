@@ -288,11 +288,17 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   [security.md](security.md#proxies-are-not-authorization)). External
   rewrites do not forward hop-by-hop headers or Next's internal headers,
   and do not proxy WebSockets. `waitUntil` work ends with its request's
-  deadline. An RSC request without the expected `_rsc` value to a path
-  the proxy rewrites is redirected to the requested path, where `next
-  start` redirects it to the rewritten one; the client router sends the
-  expected value, so it never follows this redirect. Only the fixtures'
-  proxies and rules have been verified.
+  deadline. Only the fixtures' proxies and rules have been verified.
+- **RSC cache-busting redirect after a proxy rewrite (intentional
+  divergence):** an RSC request whose `_rsc` value is missing or wrong is
+  redirected (`307`) to the path the client requested, with its other query
+  parameters and the expected `_rsc` value; following it once serves the
+  payload. `next start` 16.4.x redirects such a request to the rewrite's
+  internal destination instead (its own source says the redirect should
+  stay public-facing), which discloses where the proxy rewrites to and
+  sends the client there directly. NextRS keeps the public path. The client
+  router always sends the expected value, so browser navigation never
+  follows this redirect.
 - **Image optimization gaps:** AVIF/HEIF and JPEG-compressed TIFF sources
   are served unchanged (no decoder), where `next start` converts them.
   PNG output is lossless (indexed only when the image has at most 256
