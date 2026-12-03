@@ -194,6 +194,8 @@ struct Servers {
     expired: SocketAddr,
     wrong_name: SocketAddr,
     self_signed: SocketAddr,
+    /// Presents the test CA's own certificate as its server certificate.
+    ca_as_leaf: SocketAddr,
     no_close: SocketAddr,
     starttls: SocketAddr,
     starttls_inject: SocketAddr,
@@ -256,6 +258,19 @@ impl Servers {
             Mode::Echo,
             Some(server_config(&self_signed, None, &[], None)),
         );
+        let ca_as_leaf = up(
+            "ca_as_leaf",
+            Mode::Echo,
+            Some(server_config(
+                &Issued {
+                    cert: ca.cert.clone(),
+                    key: ca.key.clone(),
+                },
+                None,
+                &[],
+                None,
+            )),
+        );
         let no_close = up(
             "no_close",
             Mode::NoCloseNotify,
@@ -284,6 +299,7 @@ impl Servers {
             expired,
             wrong_name,
             self_signed,
+            ca_as_leaf,
             no_close,
             starttls,
             starttls_inject,
@@ -306,6 +322,7 @@ impl Servers {
             self.expired,
             self.wrong_name,
             self.self_signed,
+            self.ca_as_leaf,
             self.no_close,
             self.starttls,
             self.starttls_inject,
@@ -359,6 +376,7 @@ impl Servers {
             ("x-tls-wrongname".to_owned(), addr(self.wrong_name)),
             ("x-tls-selfsigned".to_owned(), addr(self.self_signed)),
             ("x-tls-noclose".to_owned(), addr(self.no_close)),
+            ("x-tls-ca-as-leaf".to_owned(), addr(self.ca_as_leaf)),
             ("x-starttls".to_owned(), addr(self.starttls)),
             ("x-starttls-inject".to_owned(), addr(self.starttls_inject)),
             ("x-plain".to_owned(), addr(self.plain)),
@@ -415,6 +433,7 @@ async fn run(executor: &Executor, servers: &Servers, case: &str) -> Value {
                     | "wrongName"
                     | "expired"
                     | "otherCa"
+                    | "caAsLeaf"
                     | "insecureRefused"
                     | "starttlsInjection"
                     | "plaintextServer"
@@ -554,6 +573,22 @@ async fn verification_failures_have_node_codes() {
 
     let out = run(&executor, &servers, "expired").await;
     assert_eq!(out["error"]["code"], "CERT_HAS_EXPIRED", "{out}");
+
+    // A CA certificate presented as the server's own (a self-signed
+    // certificate with CA:TRUE, trusted as its own CA): Node accepts it,
+    // rustls/webpki does not. The error says what to change.
+    let out = run(&executor, &servers, "caAsLeaf").await;
+    assert_eq!(
+        out["error"]["code"], "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        "{out}"
+    );
+    assert!(
+        out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("CA certificate as its own certificate"),
+        "{out}"
+    );
 
     let out = run(&executor, &servers, "otherCa").await;
     assert_eq!(
