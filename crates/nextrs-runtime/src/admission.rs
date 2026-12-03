@@ -784,8 +784,33 @@ impl Gate {
     }
 
     /// Decides for a request with `reserve`, with `active` JavaScript
-    /// requests running over all isolates.
+    /// requests running over all isolates, each still producing its
+    /// response. (The pool uses [`Gate::decide_responding`].)
+    #[cfg(test)]
     pub fn decide(&mut self, now: Instant, reserve: u64, active: usize) -> Decision {
+        self.decide_responding(now, reserve, active, active)
+    }
+
+    /// As [`Gate::decide`], where only `responding` of the `active`
+    /// requests are still producing their response; the rest have ended it
+    /// and only finish post-response work (`waitUntil`, `after()`,
+    /// clean-up) before their slots are released.
+    ///
+    /// At `critical` and `emergency`, a request that finds requests active
+    /// is refused, except when none of them is still responding: it then
+    /// waits (`Defer`, in the bounded FIFO queue) and takes the progress
+    /// admission when their slots are released. Without this, a client
+    /// that sends its next request when the previous response ends was
+    /// refused while nothing else ran (#78). It does not admit more
+    /// JavaScript: progress still needs `active == 0`.
+    pub fn decide_responding(
+        &mut self,
+        now: Instant,
+        reserve: u64,
+        active: usize,
+        responding: usize,
+    ) -> Decision {
+        debug_assert!(responding <= active, "{responding} responding of {active}");
         self.refresh(now);
         self.expire(now);
         self.update(now);
@@ -815,6 +840,7 @@ impl Gate {
             MemoryState::Elevated => Decision::Defer,
             MemoryState::Degraded if active < self.pressure_cap() => Decision::Admit,
             MemoryState::Degraded => Decision::Defer,
+            MemoryState::Critical | MemoryState::Emergency if responding == 0 => Decision::Defer,
             MemoryState::Critical | MemoryState::Emergency => Decision::Refuse,
         }
     }
@@ -1087,6 +1113,24 @@ mod tests {
         assert_eq!(gate.state(), MemoryState::Critical);
         assert_eq!(gate.decide(Instant::now(), MIB, 0), Decision::Progress);
         assert_eq!(gate.decide(Instant::now(), MIB, 1), Decision::Refuse);
+    }
+
+    #[test]
+    fn critical_waits_only_for_requests_whose_response_ended() {
+        let probe = Fake::new(100 * MIB, 99 * MIB);
+        let mut gate = Gate::new(config(probe), 1).unwrap();
+        assert_eq!(gate.state(), MemoryState::Critical);
+        let now = Instant::now();
+        // Nothing runs: progress.
+        assert_eq!(gate.decide_responding(now, MIB, 0, 0), Decision::Progress);
+        // Only post-response work runs: wait for it (#78).
+        assert_eq!(gate.decide_responding(now, MIB, 1, 0), Decision::Defer);
+        assert_eq!(gate.decide_responding(now, MIB, 3, 0), Decision::Defer);
+        // A response is still being produced: refused, as before.
+        assert_eq!(gate.decide_responding(now, MIB, 1, 1), Decision::Refuse);
+        assert_eq!(gate.decide_responding(now, MIB, 3, 1), Decision::Refuse);
+        // `decide` counts every active request as responding.
+        assert_eq!(gate.decide(now, MIB, 1), Decision::Refuse);
     }
 
     #[test]

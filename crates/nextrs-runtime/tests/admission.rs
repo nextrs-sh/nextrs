@@ -8,7 +8,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use nextrs_runtime::{
@@ -546,4 +546,167 @@ async fn committed_accounting_holds_back_requests_whose_estimates_are_outstandin
         }
         assert!(settles(&executor).await);
     }
+}
+
+// ---- #78: a response that ended is not "running" for the progress rule ----
+
+/// The handler answers at once and keeps its slot for `ms` of `waitUntil`
+/// work (post-response work).
+fn post_response(id: &str, ms: u64) -> RenderRequest {
+    let delay = ms.to_string();
+    request("wait-until.js", &[("x-id", id), ("x-delay", &delay)])
+}
+
+/// At critical memory the progress rule admits a request whenever nothing
+/// runs. A strictly sequential client, which sends its next request only
+/// after the previous response ended, must then never be refused: a slot
+/// is released a little after its response ended (clean-up), and the next
+/// request now waits for that instead of being refused. Before the fix,
+/// 255–262 of these 300 requests were refused (#78).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sequential_client_is_never_refused_at_critical() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, _| {});
+    assert_eq!(executor.metrics().admission.unwrap().state, "critical");
+    let mut refused = 0;
+    for i in 0..300 {
+        match try_collect(&executor, job(&format!("s{i}"), 0)).await {
+            Ok(response) => assert_eq!(response.text(), "ok"),
+            Err(RenderError::MemoryPressure) => refused += 1,
+            Err(other) => panic!("request {i}: {other}"),
+        }
+    }
+    assert_eq!(refused, 0, "{refused} of 300 sequential requests refused");
+    assert_eq!(executor.metrics().rejected_memory_pressure, 0);
+    assert!(settles(&executor).await);
+}
+
+/// Post-response work (`waitUntil`) keeps the slot: a request arriving
+/// meanwhile at critical memory waits for it and is then admitted by the
+/// progress rule, instead of being refused. It does not run alongside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_critical_a_request_waits_for_post_response_work() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, limits| {
+        limits.queue_timeout = Duration::from_secs(5);
+    });
+    let first = try_collect(&executor, post_response("pr", 400))
+        .await
+        .unwrap();
+    assert_eq!(first.text(), "responded");
+    let started = Instant::now();
+    let second = try_collect(&executor, job("after-pr", 0))
+        .await
+        .expect("queued until the post-response work ended, then admitted");
+    assert_eq!(second.text(), "ok");
+    // It was admitted only once the first slot was released (one
+    // JavaScript request at a time at critical).
+    assert!(
+        started.elapsed() >= Duration::from_millis(150),
+        "admitted after {:?}, before the post-response work ended",
+        started.elapsed()
+    );
+    assert_eq!(executor.metrics().rejected_memory_pressure, 0);
+    assert!(settles(&executor).await);
+}
+
+/// A request that is still producing its response keeps the refusal: at
+/// critical memory, a newcomer is refused at once (legitimate pressure
+/// rejection), as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_critical_a_request_is_still_refused_while_a_response_is_produced() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, _| {});
+    let first = executor.render(job("slow", 300)).await.expect("progress");
+    let refused = executor.render(job("newcomer", 0)).await;
+    assert_eq!(refused.err(), Some(RenderError::MemoryPressure));
+    assert_eq!(drain(first).await.text(), "ok");
+    assert_eq!(rejected(&executor, "render"), 1);
+    probe.set(100);
+    assert_eq!(runs(&executor, "newcomer").await, 0, "never ran");
+}
+
+/// A waiter that gives up while queued (its client went away) leaves the
+/// queue: nothing of it runs and no commitment remains.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_cancelled_while_waiting_at_critical_leaves_nothing_behind() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, limits| {
+        limits.queue_timeout = Duration::from_secs(5);
+    });
+    let first = try_collect(&executor, post_response("pr-cancel", 500))
+        .await
+        .unwrap();
+    assert_eq!(first.text(), "responded");
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(100),
+        executor.render(job("cancelled", 0)),
+    )
+    .await;
+    assert!(gave_up.is_err(), "still waiting when its caller gave up");
+    assert!(settles(&executor).await, "no commitment left");
+    probe.set(100);
+    assert_eq!(runs(&executor, "cancelled").await, 0, "never ran");
+}
+
+/// The wait is bounded by `queue_timeout`: post-response work that lasts
+/// longer turns the waiter into a queue timeout, not an unbounded wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_for_post_response_work_is_bounded_by_the_queue_timeout() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, limits| {
+        limits.queue_timeout = Duration::from_millis(200);
+    });
+    let first = try_collect(&executor, post_response("pr-long", 2_000))
+        .await
+        .unwrap();
+    assert_eq!(first.text(), "responded");
+    let waited = try_collect(&executor, job("timed-out", 0)).await;
+    assert_eq!(waited.err(), Some(RenderError::QueueTimeout));
+    assert_eq!(executor.metrics().rejected_queue_timeout, 1);
+    assert_eq!(executor.metrics().rejected_memory_pressure, 0);
+}
+
+/// Several requests arriving during post-response work: the oldest is
+/// admitted (progress) when the slot is released; while it then produces
+/// its response the others are refused at once, as critical memory refuses
+/// queued requests behind a running one. Nobody waits unboundedly or runs
+/// alongside it, and the refused requests never run.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_waiters_at_critical_get_one_progress_admission() {
+    let probe = Probe::at(990);
+    let executor = start(&probe, |_, limits| {
+        limits.queue_timeout = Duration::from_secs(5);
+    });
+    let first = try_collect(&executor, post_response("pr-fifo", 300))
+        .await
+        .unwrap();
+    assert_eq!(first.text(), "responded");
+    let mut tasks = Vec::new();
+    for id in ["w1", "w2", "w3"] {
+        let executor = executor.clone();
+        tasks.push(tokio::spawn(async move {
+            try_collect(&executor, job(id, 100)).await.map(|r| r.text())
+        }));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut outcomes = Vec::new();
+    for task in tasks {
+        outcomes.push(task.await.unwrap());
+    }
+    assert_eq!(outcomes[0], Ok("ok".to_owned()), "{outcomes:?}");
+    assert_eq!(
+        outcomes[1],
+        Err(RenderError::MemoryPressure),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        outcomes[2],
+        Err(RenderError::MemoryPressure),
+        "{outcomes:?}"
+    );
+    probe.set(100);
+    assert_eq!(runs(&executor, "w2").await, 0, "refused request never ran");
+    assert_eq!(runs(&executor, "w3").await, 0, "refused request never ran");
+    assert!(settles(&executor).await);
 }
