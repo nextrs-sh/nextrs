@@ -177,6 +177,7 @@ deno_core::extension!(
         crate::sockets::op_nextrs_socket_set_keepalive,
         crate::sockets::op_nextrs_socket_set_nodelay,
         crate::sockets::op_nextrs_socket_count,
+        crate::sockets::op_nextrs_dns_lookup,
         crate::tls::op_nextrs_socket_upgrade_tls,
         crate::tls::op_nextrs_tls_context,
         crate::tls::op_nextrs_tls_context_release,

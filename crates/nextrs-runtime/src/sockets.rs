@@ -100,8 +100,10 @@ pub(crate) struct SocketHost {
 }
 
 impl SocketHost {
-    /// `None` when no rule allows sockets: the capability then does not
-    /// exist and the modules report that at connect time.
+    /// `None` without any network rule: the capability then does not exist
+    /// and the modules report that at connect or lookup time. With rules
+    /// the host exists even when none is a `tcp` rule (`dns.lookup` works
+    /// for the listed names; connects are refused by the policy).
     pub fn new(
         config: &NetworkConfig,
         isolates: usize,
@@ -116,7 +118,7 @@ impl SocketHost {
         counters: Arc<Counters>,
         lookup: SocketLookup,
     ) -> Result<Option<Arc<Self>>, String> {
-        if !config.policy.allows_sockets() {
+        if config.policy.allow.is_empty() {
             return Ok(None);
         }
         let limits = config.sockets.clone();
@@ -235,6 +237,9 @@ pub(crate) struct SocketCapability(pub Option<Arc<SocketHost>>);
 pub(crate) struct Sockets {
     next_id: u32,
     open: HashMap<u32, Rc<SocketEntry>>,
+    /// `dns.lookup` calls in flight, capped like sockets so one isolate
+    /// cannot fill the process-wide resolver queue.
+    lookups: Rc<Cell<usize>>,
 }
 
 impl Sockets {
@@ -668,7 +673,7 @@ impl fmt::Display for SocketError {
         match self {
             Self::Denied(denied) => write!(f, "{denied}"),
             Self::NoCapability => f.write_str(
-                "outbound sockets are not enabled: no tcp://host:port destination in --net-allow",
+                "outbound network access is not enabled: no --net-allow destination (sockets need a tcp://host:port rule)",
             ),
             Self::Limit(message) | Self::Internal(message) => f.write_str(message),
             Self::DnsTemporary { host, message } => {
@@ -1121,6 +1126,97 @@ pub(crate) fn op_nextrs_socket_set_nodelay(
         .map_err(|e| SocketError::io(&e, "setsockopt", None).into_js())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LookupAnswer {
+    pub address: String,
+    pub family: u8,
+}
+
+/// `dns.lookup`: one resolution of a name the policy lists, through the
+/// bounded socket resolver; the whole answer is checked as for a connect
+/// (one disallowed address refuses it all). `family` 4 or 6 keeps that
+/// family only; 0 keeps the resolver's order.
+#[op2]
+#[serde]
+pub(crate) async fn op_nextrs_dns_lookup(
+    state: Rc<RefCell<OpState>>,
+    #[string] host: String,
+    #[smi] family: u32,
+) -> Result<Vec<LookupAnswer>, JsErrorBox> {
+    let (socket_host, guard) = {
+        let mut state = state.borrow_mut();
+        let Some(socket_host) = state.borrow::<SocketCapability>().0.clone() else {
+            return Err(SocketError::NoCapability.into_js());
+        };
+        let limit = socket_host.limits.max_per_isolate;
+        let lookups = state.borrow_mut::<Sockets>().lookups.clone();
+        if lookups.get() >= limit {
+            let error = SocketError::Limit(format!(
+                "this isolate already has {limit} name lookups in flight (--net-max-sockets)"
+            ));
+            socket_host.counters.dns_lookup(metrics::DNS_ERROR);
+            return Err(error.into_js());
+        }
+        lookups.set(lookups.get() + 1);
+        (socket_host, LookupGuard(lookups))
+    };
+    let counters = socket_host.counters.clone();
+    let result = lookup(&socket_host, &host, family).await;
+    drop(guard);
+    match &result {
+        Ok(_) => counters.dns_lookup(metrics::DNS_OK),
+        Err(SocketError::Denied(_)) => counters.dns_lookup(metrics::DNS_DENIED),
+        Err(SocketError::NotFound(_)) => counters.dns_lookup(metrics::DNS_NOT_FOUND),
+        Err(_) => counters.dns_lookup(metrics::DNS_ERROR),
+    }
+    result.map_err(SocketError::into_js)
+}
+
+/// Releases one of the isolate's lookup slots.
+struct LookupGuard(Rc<Cell<usize>>);
+
+impl Drop for LookupGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+async fn lookup(
+    host: &Arc<SocketHost>,
+    name: &str,
+    family: u32,
+) -> Result<Vec<LookupAnswer>, SocketError> {
+    let target = host
+        .policy
+        .check_lookup(name)
+        .map_err(|denied| match denied {
+            // Not a host at all: getaddrinfo would say ENOTFOUND.
+            Denied::NoHost => SocketError::NotFound(name.to_owned()),
+            other => SocketError::Denied(other),
+        })?;
+    let addrs: Vec<IpAddr> = host
+        .resolve(&target)
+        .await?
+        .into_iter()
+        .filter(|ip| match family {
+            4 => ip.is_ipv4(),
+            6 => ip.is_ipv6(),
+            _ => true,
+        })
+        .collect();
+    if addrs.is_empty() {
+        return Err(SocketError::NotFound(name.to_owned()));
+    }
+    Ok(addrs
+        .into_iter()
+        .map(|ip| LookupAnswer {
+            address: ip.to_string(),
+            family: if ip.is_ipv4() { 4 } else { 6 },
+        })
+        .collect())
+}
+
 /// Sockets this isolate holds (open and connecting), for diagnostics and
 /// tests.
 #[op2(fast)]
@@ -1257,6 +1353,34 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn the_host_exists_with_any_rule_but_connects_need_a_tcp_rule() {
+        rt().block_on(async {
+            let (addr, accepted) = echo_server().await;
+            let port = addr.port();
+            let config = net_config(&[&format!("http://127.0.0.1:{port}")], &["127.0.0.1"], 4);
+            let mut isolate = Isolate::new(&config, 1, scripted(vec![vec!["127.0.0.1"]]));
+            let error = isolate.connect("127.0.0.1", port).await.err().unwrap();
+            assert!(
+                matches!(error, SocketError::Denied(Denied::NotAllowed(_))),
+                "{error:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(accepted.load(Ordering::SeqCst), 0);
+            let none = NetworkConfig::default();
+            assert!(
+                SocketHost::with_lookup(
+                    &none,
+                    1,
+                    Arc::new(Counters::default()),
+                    scripted(vec![vec![]])
+                )
+                .unwrap()
+                .is_none()
+            );
+        });
     }
 
     #[test]

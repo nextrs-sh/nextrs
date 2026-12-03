@@ -196,11 +196,11 @@ on the test applications, with the gaps the matrix lists.
 
 **Not supported:** the edge runtime and WebSockets through external
 rewrites.
-Node.js support is a narrow layer: `http`, `dns`, `child_process`,
+Node.js support is a narrow layer: `http`, `child_process`,
 `worker_threads` and native addons are unavailable, and outbound TCP and
-TLS client sockets (`net`, `tls`) reach only destinations `--net-allow
-tcp://host:port` names, so some database drivers do not work in server
-code yet. The [known gaps](docs/compatibility.md#known-gaps) list every
+TLS client sockets (`net`, `tls`, `dns.lookup`) reach only destinations
+`--net-allow tcp://host:port` names, so some database drivers do not work
+in server code yet. The [known gaps](docs/compatibility.md#known-gaps) list every
 difference from `next start`.
 
 ## Performance

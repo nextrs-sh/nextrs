@@ -83,7 +83,8 @@ The suites that compare these fixtures are described in
 | Streamed request bodies | 🧪 Experimental | Pulled as the handler reads them; `--max-request-body` limit, including chunked uploads |
 | Multi-core isolate pool | 🧪 Experimental | `--isolates N`; bounded admission, supervision and restart per isolate |
 | Outbound `fetch` from server code | 🧪 Experimental | Denied unless `--net-allow` names the destination; hosts must resolve to public addresses (or `--net-allow-addr` ranges); redirects re-checked |
-| Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). No listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option; `node:dns` is not implemented. See [Known gaps](#known-gaps) |
+| Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). No listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option (see the `node:dns` row for lookups). See [Known gaps](#known-gaps) |
+| Name lookups (`node:dns`) | 🧪 Experimental | `dns.lookup` and `dns.promises.lookup` (`family`, `all`, `order`/`verbatim`, `setDefaultResultOrder`; `hints` accepted and ignored), through the same bounded resolver as the sockets, for names a `--net-allow` rule lists (any scheme or port) only, capped per isolate like sockets; every address in the answer is checked as for a connect before the `family` filter (one disallowed AAAA record refuses a `family: 4` lookup too). Names are parsed as URL hosts (case, trailing dot, IDNA, percent-encoding normalised) and names that are not hosts fail with `ENOTFOUND`; `getServers()` is empty; `lookup` returns `{}` rather than Node's request object. The `resolve*` family, `reverse`, `lookupService`, `Resolver` and `setServers` need a DNS protocol client NextRS does not ship: Node's shape, `ERR_NEXTRS_UNSUPPORTED` when used (so no `mongodb+srv://`, no ioredis `useSRVRecords`). Connecting to an address a lookup returned still needs a rule for that address: the lookup result is not an allowance |
 | TLS client connections (`node:tls`) | 🧪 Experimental | `tls.connect` (direct, and STARTTLS over a connected `net.Socket`), `TLSSocket` (`getPeerCertificate`, `getProtocol`, `getCipher`, `alpnProtocol`, `authorized`), `createSecureContext` (`ca`, `cert`/`key`, `ALPNProtocols`, `minVersion`/`maxVersion`), `checkServerIdentity`. Certificates are always verified against the built-in roots, `--net-ca-file` or the connection's `ca`; `rejectUnauthorized: false` needs the operator's `--net-tls-insecure` (see [security.md](security.md#tls)). TLS 1.2 and 1.3 only; no session resumption, renegotiation, `pfx`, `ciphers`/`ecdhCurve` control, OCSP or X509Certificate objects; `tls.rootCertificates` is empty (the roots are compiled in as trust anchors, not PEM) |
 | Next.js data cache (`fetch` cache, `unstable_cache`, `revalidateTag`) | 🧪 Experimental | One cache for all isolates; persisted across restarts with `--cache-dir` |
 | `generateStaticParams` | 🧪 Experimental | Listed params are served prerendered; with the executor, other params are rendered on their first request and cached, or answer `404` with `dynamicParams = false` |
@@ -258,7 +259,7 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
-  `http`, `https` and `dns` modules (use `fetch`), `zlib`
+  `http` and `https` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
   codecs work), `child_process`, `worker_threads` and native addons are
   unavailable. `net` offers outbound client sockets only, to destinations
@@ -277,9 +278,11 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   application drops without `destroy()` stays open (as in Node) and keeps
   its `--net-max-sockets` slot until the isolate is replaced. `tls` offers
   client connections only (TLS 1.2 and 1.3, always verified; differences
-  under the capability matrix). Database drivers that need `dns.lookup` or
-  `dns.resolve*` (`mongodb+srv`, ioredis Cluster), and Auth.js database
-  adapters and email providers, still do not work. `vm` runs scripts in a new
+  under the capability matrix). `dns` offers `lookup` only, for listed
+  names. Database drivers that need `dns.resolve*` (`mongodb+srv`), that
+  connect to addresses a lookup returned without a rule for them (ioredis
+  Cluster discovery), and Auth.js database adapters and email providers,
+  still do not work. `vm` runs scripts in a new
   context (`runInNewContext`; the sandbox is copied in and out, not
   contextified). A module NextRS does not implement still has Node's
   shape (the members of the Node.js version NextRS reports): its functions

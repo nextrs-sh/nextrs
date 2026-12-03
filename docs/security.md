@@ -62,7 +62,12 @@ name lookup, every address in the answer is checked (one address that is
 not allowed refuses the whole answer), and the socket connects only to the
 checked addresses, so a changing DNS answer cannot redirect it. Sockets are
 bounded per isolate and per process (`--net-max-sockets`) and close with
-their isolate.
+their isolate. `dns.lookup` resolves only names some rule lists, checks
+every address in the answer the same way, and its result grants nothing:
+connecting to a returned address still needs a rule for that address. A
+wildcard rule (`*.example.net`) lets the application choose the leftmost
+labels, for lookups, sockets and fetch alike: the names it picks reach
+that zone's resolvers, so list exact names where that matters.
 
 Allow only what the application needs: an allowed destination receives
 whatever the application sends it.
