@@ -258,8 +258,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
-- **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
-  `http` and `https` modules (use `fetch`), `zlib`
+- **Node.js API coverage:** NextRS provides a narrow Node.js layer.
+  `assert` and `assert/strict` implement the assertions (with Node's
+  `AssertionError` fields); `assert(value)` reports the value rather than
+  the source expression, deep-equality failures print both values rather
+  than a diff, and `CallTracker`, `partialDeepStrictEqual` and `Assert`
+  are unavailable. Node's `http` and `https` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
   codecs work), `child_process`, `worker_threads` and native addons are
   unavailable. `net` offers outbound client sockets only, to destinations
