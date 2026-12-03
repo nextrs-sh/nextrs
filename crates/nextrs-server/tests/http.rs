@@ -467,3 +467,105 @@ async fn an_edge_route_501_names_the_edge_runtime() {
             .contains("--js-runtime embedded-v8")
     );
 }
+
+/// Files from `public/` get the Content-Type `send` (next start) gives
+/// them, and next.config `headers()` override the headers send sets only
+/// when absent (Content-Type, Cache-Control, ETag, Last-Modified,
+/// Accept-Ranges), conditional requests included; other configured headers
+/// are added as before.
+#[tokio::test]
+async fn public_files_follow_send_types_and_configured_overrides() {
+    let dir = std::env::temp_dir().join(format!("nextrs-server-public-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&snapshot("next-16.4.3-default"), &dir);
+    std::fs::create_dir_all(dir.join("public/.well-known")).unwrap();
+    for name in [
+        "doc.pdf",
+        "site.webmanifest",
+        "clip.mp4",
+        "data.csv",
+        "font.woff2",
+    ] {
+        std::fs::write(dir.join("public").join(name), b"0123456789").unwrap();
+    }
+    std::fs::write(
+        dir.join("public/.well-known/apple-app-site-association"),
+        br#"{"applinks":{}}"#,
+    )
+    .unwrap();
+    let mut info = nextrs_adapter::inspect(&dir).unwrap();
+    let rule = |source: &str, headers: &[(&str, &str)]| nextrs_adapter::RuleSpec {
+        source: source.into(),
+        regex: format!("^{}(?:/)?$", source.replace('/', "\\/").replace('.', "\\.")),
+        destination: None,
+        status: None,
+        headers: headers
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect(),
+        has: vec![],
+        missing: vec![],
+        internal: false,
+    };
+    info.routing.headers.extend([
+        // The documented apple-app-site-association recipe.
+        rule(
+            "/.well-known/apple-app-site-association",
+            &[("Content-Type", "application/json"), ("x-extra", "kept")],
+        ),
+        rule(
+            "/font.woff2",
+            &[("Cache-Control", "public, max-age=31536000, immutable")],
+        ),
+        rule(
+            "/site.webmanifest",
+            &[("ETag", "\"custom\""), ("Accept-Ranges", "none")],
+        ),
+    ]);
+    let app = nextrs_server::app(&info, &ServerOptions::default())
+        .await
+        .unwrap();
+    for (path, expected) in [
+        ("/doc.pdf", "application/pdf"),
+        ("/clip.mp4", "video/mp4"),
+        ("/data.csv", "text/csv; charset=UTF-8"),
+        ("/site.webmanifest", "application/manifest+json"),
+    ] {
+        let (response, _) = get(&app, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(header(&response, "content-type"), Some(expected), "{path}");
+    }
+    let (response, body) = get(&app, "/.well-known/apple-app-site-association").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "content-type"), Some("application/json"));
+    assert_eq!(header(&response, "x-extra"), Some("kept"));
+    assert_eq!(body, br#"{"applinks":{}}"#);
+    let (response, _) = get(&app, "/font.woff2").await;
+    assert_eq!(
+        header(&response, "cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(header(&response, "content-type"), Some("font/woff2"));
+    // An overridden ETag is the one conditional requests are checked
+    // against, as send checks res.getHeader("ETag").
+    let (response, _) = get(&app, "/site.webmanifest").await;
+    assert_eq!(header(&response, "etag"), Some("\"custom\""));
+    assert_eq!(header(&response, "accept-ranges"), Some("none"));
+    let (response, _) = send(
+        &app,
+        Request::get("/site.webmanifest")
+            .header("if-none-match", "\"custom\"")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    // Without a rule, the defaults stay.
+    let (response, _) = get(&app, "/doc.pdf").await;
+    assert_eq!(
+        header(&response, "cache-control"),
+        Some("public, max-age=0")
+    );
+    assert!(header(&response, "etag").is_some_and(|e| e.starts_with("W/\"")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
