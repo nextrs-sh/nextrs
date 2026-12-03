@@ -466,12 +466,13 @@ async fn denied_destinations_are_never_contacted() {
     );
 }
 
-/// Without a network configuration (or without any tcp rule) the module
-/// loads, and connecting fails with ERR_NEXTRS_NET_DENIED naming the flag.
+/// Without a network configuration, or without a tcp rule for the
+/// destination, the module loads and connecting fails with
+/// ERR_NEXTRS_NET_DENIED (naming the flag when nothing is configured).
 #[tokio::test(flavor = "multi_thread")]
 async fn without_tcp_rules_sockets_are_denied() {
     let servers = Servers::start().await;
-    for network in [
+    for (i, network) in [
         None,
         Some(NetworkConfig {
             policy: NetworkPolicy {
@@ -484,17 +485,22 @@ async fn without_tcp_rules_sockets_are_denied() {
             },
             ..NetworkConfig::default()
         }),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let executor = start(network);
         let out = run(&executor, &servers, "denied").await;
         assert_eq!(out["error"]["code"], "ERR_NEXTRS_NET_DENIED", "{out}");
-        assert!(
-            out["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("tcp://host:port"),
-            "{out}"
-        );
+        let message = out["error"]["message"].as_str().unwrap();
+        if i == 0 {
+            assert!(message.contains("--net-allow"), "{out}");
+        } else {
+            assert!(
+                message.contains("not allowed by the NextRS network policy"),
+                "{out}"
+            );
+        }
         let out = run(&executor, &servers, "badArgs").await;
         assert_eq!(out["isIP"][0], 4, "{out}");
     }
