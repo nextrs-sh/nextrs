@@ -73,7 +73,7 @@ The suites that compare these fixtures are described in
 
 | Capability | Status | Notes |
 |---|---|---|
-| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags and immutable caching for hashed assets |
+| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags and immutable caching for hashed assets; Content-Type as `next start`'s `send` package gives it (its MIME table and Next's additions). `next.config` `headers()` and proxy response headers override Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges, as with `next start` (conditional requests are checked against an overridden ETag or Last-Modified) |
 | Prerendered App Router pages | ✅ Supported | HTML stored by `next build` |
 | Prerendered RSC payloads | ✅ Supported | Full payloads and segment prefetches, including the `_rsc` cache-busting check (also applied, as by `next start`, to RSC requests for dynamic pages and route handlers; off with `experimental.validateRSCRequestHeaders: false`) |
 | Not-found handling | ✅ Supported | Serves the prerendered not-found page with a `404` |

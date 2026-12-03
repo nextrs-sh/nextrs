@@ -1419,7 +1419,8 @@ async fn serve_resolved(
             }
             // Build output under /_next/static: its gzip copy may be cached
             // (keyed by the file's identity as stat'ed per request).
-            file_response(state, &file, IMMUTABLE, method, headers, true).await
+            let overrides = StaticOverrides::from_routing(&resolved.res_headers);
+            file_response(state, &file, IMMUTABLE, method, headers, true, overrides).await
         }
         Output::EncodedApp => {
             // next start's page handler does not match the encoded path and
@@ -1526,7 +1527,8 @@ async fn serve_resolved(
             }
             // Public files can be replaced while the server runs: compressed
             // per request, never cached.
-            file_response(state, &file, PUBLIC_FILE, method, headers, false).await
+            let overrides = StaticOverrides::from_routing(&resolved.res_headers);
+            file_response(state, &file, PUBLIC_FILE, method, headers, false, overrides).await
         }
         Output::App {
             route,
@@ -2528,6 +2530,44 @@ fn may_cache_gzip(state: &AppState, request: &HeaderMap) -> bool {
     state.compress && state.compression_cache.enabled() && compress::wants_gzip(request)
 }
 
+/// Response headers routing set (next.config `headers()`, the proxy's
+/// response headers) that `send`, next start's static file server, leaves
+/// in place instead of setting its own: it sets Content-Type,
+/// Cache-Control, ETag, Last-Modified and Accept-Ranges only when the
+/// response has none, and evaluates conditional requests against the ETag
+/// and Last-Modified the response then has.
+#[derive(Default)]
+struct StaticOverrides {
+    content_type: Option<HeaderValue>,
+    cache_control: Option<HeaderValue>,
+    etag: Option<HeaderValue>,
+    last_modified: Option<HeaderValue>,
+    accept_ranges: Option<HeaderValue>,
+}
+
+impl StaticOverrides {
+    fn from_routing(res_headers: &routing::query::JsMap) -> Self {
+        let mut out = Self::default();
+        for (name, value) in res_headers.iter() {
+            let slot = match name.to_ascii_lowercase().as_str() {
+                "content-type" => &mut out.content_type,
+                "cache-control" => &mut out.cache_control,
+                "etag" => &mut out.etag,
+                "last-modified" => &mut out.last_modified,
+                "accept-ranges" => &mut out.accept_ranges,
+                _ => continue,
+            };
+            // Node joins an array value for getHeader comparisons; send
+            // only checks presence, and the header is written as set.
+            let joined = value.values().collect::<Vec<_>>().join(", ");
+            if let Ok(value) = HeaderValue::from_bytes(&resolve::latin1_bytes(&joined)) {
+                *slot = Some(value);
+            }
+        }
+        out
+    }
+}
+
 /// Mirrors the `send` package used by `next start`: weak ETag
 /// `W/"<size hex>-<mtime ms hex>"`, Last-Modified, 412 for failed
 /// `If-Match` / `If-Unmodified-Since` (`etag::precondition_failed`; next
@@ -2542,6 +2582,7 @@ async fn file_response(
     method: &Method,
     request: &HeaderMap,
     immutable: bool,
+    overrides: StaticOverrides,
 ) -> Response {
     // One blocking task opens the file, takes its metadata from the open
     // handle, decides freshness and the range, and reads only the bytes it
@@ -2561,17 +2602,23 @@ async fn file_response(
             conditional.append(name.clone(), value.clone());
         }
     }
-    let content_type = static_files::content_type(file);
+    let content_type = overrides
+        .content_type
+        .clone()
+        .unwrap_or_else(|| HeaderValue::from_static(static_files::content_type(file)));
     // The full response would be compressed (given its size): partial
     // responses are identity bytes, so an If-Range is not trusted then.
-    let gzip =
-        state.compress && compress::wants_gzip(request) && compress::compressible(content_type);
+    let gzip = state.compress
+        && compress::wants_gzip(request)
+        && compress::compressible(content_type.to_str().unwrap_or_default());
     let options = FileRead {
         body: method != Method::HEAD,
         // RFC 9110 section 14.2: GET is the only method with ranges.
         ranges: method == Method::GET,
         gzip,
         cache_key: immutable && gzip && state.compression_cache.enabled(),
+        etag: overrides.etag.clone(),
+        last_modified: overrides.last_modified.clone(),
     };
     let budget = state.native_buffer_budget.clone();
     let mut permit = None;
@@ -2579,6 +2626,7 @@ async fn file_response(
         let path = file.to_path_buf();
         let conditional = conditional.clone();
         let task_budget = budget.clone();
+        let options = options.clone();
         let loaded = tokio::task::spawn_blocking(move || {
             load_file(&path, &conditional, options, task_budget.as_deref(), permit)
         })
@@ -2603,10 +2651,19 @@ async fn file_response(
     if loaded.selection != range::Selection::Unsatisfiable && !loaded.precondition_failed {
         headers.insert(
             header::CACHE_CONTROL,
-            HeaderValue::from_static(cache_control),
+            overrides
+                .cache_control
+                .clone()
+                .unwrap_or_else(|| HeaderValue::from_static(cache_control)),
         );
     }
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::ACCEPT_RANGES,
+        overrides
+            .accept_ranges
+            .clone()
+            .unwrap_or_else(|| HeaderValue::from_static("bytes")),
+    );
     if let Some(etag) = loaded.etag {
         headers.insert(header::ETAG, etag);
     }
@@ -2650,7 +2707,7 @@ async fn file_response(
         range::Selection::Full => {}
     }
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_TYPE, content_type);
     let length = match (&loaded.body, &loaded.stream, loaded.selection) {
         (Some(body), _, _) => body.len() as u64,
         (None, Some((_, length)), _) => *length,
@@ -2678,7 +2735,7 @@ async fn file_response(
 }
 
 /// What `load_file` reads besides the validators.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct FileRead {
     /// The bytes to send (not for HEAD).
     body: bool,
@@ -2688,6 +2745,10 @@ struct FileRead {
     gzip: bool,
     /// A compression cache key is wanted for a full body.
     cache_key: bool,
+    /// Validators routing set (`StaticOverrides`): used instead of the
+    /// file's own, for the response and its conditional evaluation.
+    etag: Option<HeaderValue>,
+    last_modified: Option<HeaderValue>,
 }
 
 /// A file's validators, freshness, selected range and (when it will be
@@ -2741,6 +2802,19 @@ fn load_file(
         });
     let last_modified =
         modified.and_then(|m| HeaderValue::from_str(&httpdate::fmt_http_date(m)).ok());
+    // Validators routing set win, and conditions compare against them, as
+    // send compares against `res.getHeader("ETag" | "Last-Modified")`.
+    let etag = read.etag.clone().or(etag);
+    let (last_modified, modified) = match read.last_modified.clone() {
+        Some(value) => {
+            let parsed = value
+                .to_str()
+                .ok()
+                .and_then(|v| httpdate::parse_http_date(v).ok());
+            (Some(value), parsed)
+        }
+        None => (last_modified, modified),
+    };
     // RFC 9110 section 13.2.2: If-Match / If-Unmodified-Since first (a 412
     // is never turned into a 304 or a range), then If-None-Match /
     // If-Modified-Since before Range (a 304 whatever the range).
