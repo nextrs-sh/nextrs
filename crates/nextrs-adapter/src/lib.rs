@@ -949,6 +949,37 @@ fn detect_features(
             format!("{edge} routes target the edge runtime"),
         );
     }
+    // next/og (ImageResponse) loads @vercel/og, an ES module with
+    // WebAssembly, when the route runs; NextRS cannot load ES modules from
+    // node_modules yet, so those routes fail at request time. Detected from
+    // the route's output file trace; prerendered routes (a static
+    // opengraph-image) ran it at build time and are not affected. Only
+    // route handlers return an ImageResponse: a page whose trace lists
+    // @vercel/og through its metadata image route renders normally
+    // (verified: such a page answers 200, its image route fails).
+    let og: Vec<&str> = info
+        .routes
+        .iter()
+        .filter(|r| !r.internal && !matches!(r.rendering, Rendering::Static))
+        .filter(|r| matches!(r.kind, RouteKind::AppRoute | RouteKind::PagesApi))
+        .filter(|r| r.entry.as_deref().is_some_and(traces_vercel_og))
+        .map(|r| r.page.as_str())
+        .collect();
+    if !og.is_empty() {
+        let shown = og.len().min(5);
+        push(
+            Severity::Warning,
+            "next-og-image-response",
+            format!(
+                "{} route(s) generate images with next/og (ImageResponse), which loads \
+                 @vercel/og at request time: NextRS cannot load it yet and these routes fail \
+                 when requested: {}{}",
+                og.len(),
+                og[..shown].join(", "),
+                if og.len() > shown { ", ..." } else { "" }
+            ),
+        );
+    }
     let needs_js = info
         .routes
         .iter()
@@ -1278,4 +1309,18 @@ mod version_support_tests {
             assert_eq!(version_support(v), VersionSupport::Unsupported, "{v}");
         }
     }
+}
+
+/// Whether the output file trace next to a route's entry
+/// (`<entry>.nft.json`) lists next/og's runtime, `next/dist/compiled/@vercel/og`.
+fn traces_vercel_og(entry: &Path) -> bool {
+    const MAX_TRACE_BYTES: u64 = 16 * 1024 * 1024;
+    let mut trace = entry.as_os_str().to_owned();
+    trace.push(".nft.json");
+    let trace = PathBuf::from(trace);
+    if !std::fs::metadata(&trace).is_ok_and(|m| m.is_file() && m.len() <= MAX_TRACE_BYTES) {
+        return false;
+    }
+    std::fs::read_to_string(&trace)
+        .is_ok_and(|text| text.contains("next/dist/compiled/@vercel/og/"))
 }
