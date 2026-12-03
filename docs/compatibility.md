@@ -254,6 +254,18 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
+- **`next/og` (`ImageResponse`):** a route handler that generates an
+  image at request time (a dynamic `opengraph-image`, `icon` or an API
+  route returning `ImageResponse`) fails when requested: it loads
+  `@vercel/og`, an ES module with WebAssembly, which NextRS cannot load yet.
+  `nextrs start` logs a warning naming these routes and `nextrs doctor`
+  reports them (`NEXTRS-DOC-225`). Images prerendered by `next build` (a
+  static `opengraph-image`) are served normally.
+- **`.env` files:** `next start` loads `.env`, `.env.production` and their
+  `.local` variants at runtime; NextRS does not. `nextrs start` logs which
+  files define variables that are not passed with `--js-env` (names only)
+  and `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable
+  server code needs with `--js-env NAME`.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
   network modules (`http`, `https`, `net`, `dns`; use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip

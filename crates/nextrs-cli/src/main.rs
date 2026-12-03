@@ -1,7 +1,7 @@
 mod doctor;
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1254,6 +1254,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         config.env.insert(ACTION_KEY.to_owned(), value);
                         tracing::info!("{ACTION_KEY} is set; Server Actions use it");
                     }
+                    if let Some(warning) = unloaded_env_files(&info.project_dir, &js_env) {
+                        tracing::warn!("{warning}");
+                    }
                     for name in js_env {
                         match std::env::var(&name) {
                             Ok(value) => {
@@ -1620,8 +1623,63 @@ fn render_report(info: &BuildInfo) -> String {
     out
 }
 
+/// The warning `nextrs start` logs when the project has `.env` files that
+/// define variables not passed with `--js-env`: next start loads them at
+/// runtime, NextRS does not. Names only: values are never read (doctor's
+/// reader, which also refuses files linked outside the project).
+fn unloaded_env_files(project_dir: &Path, js_env: &[String]) -> Option<String> {
+    let (files, names) = doctor::env_file_names(project_dir);
+    let missing: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !js_env.iter().any(|passed| passed == name))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let shown = missing.len().min(10);
+    let more = if missing.len() > shown {
+        format!(" and {} more", missing.len() - shown)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "{} define {}{more}, which server code does not see: NextRS does not load .env files \
+         (next start does); pass each variable it needs with --js-env NAME",
+        files.join(", "),
+        missing[..shown].join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn env_files_not_passed_with_js_env_are_named_at_start() {
+        let dir = std::env::temp_dir().join(format!("nextrs-cli-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unloaded_env_files(&dir, &[]), None);
+        std::fs::write(
+            dir.join(".env.production"),
+            "DATABASE_URL=postgres://app:hunter2@db/app\nNEXT_PUBLIC_SITE=https://x\nAPI_KEY=secret\n",
+        )
+        .unwrap();
+        let warning = unloaded_env_files(&dir, &[]).unwrap();
+        assert!(warning.contains(".env.production"), "{warning}");
+        assert!(warning.contains("API_KEY, DATABASE_URL"), "{warning}");
+        // Names only: no value, and not the inlined NEXT_PUBLIC_ one.
+        assert!(
+            !warning.contains("hunter2") && !warning.contains("secret"),
+            "{warning}"
+        );
+        assert!(!warning.contains("NEXT_PUBLIC_SITE"), "{warning}");
+        let passed = ["API_KEY".to_owned(), "DATABASE_URL".to_owned()];
+        assert_eq!(unloaded_env_files(&dir, &passed), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::create_private_dir;
     use std::os::unix::fs::PermissionsExt;
 
