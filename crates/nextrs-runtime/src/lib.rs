@@ -29,6 +29,7 @@ mod modules;
 mod multipart;
 mod net;
 mod ops;
+mod os_info;
 mod pool;
 mod response;
 mod sandbox;
