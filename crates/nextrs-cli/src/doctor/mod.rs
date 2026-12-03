@@ -20,6 +20,7 @@ mod build;
 mod compat;
 mod config;
 mod environment;
+pub(crate) use environment::env_file_names;
 mod fsread;
 mod node;
 mod render;

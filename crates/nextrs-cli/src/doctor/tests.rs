@@ -704,3 +704,50 @@ fn intercepting_paths_outside_the_proxy_matcher_are_warned_about() {
     proxy(r"^\/via-proxy(?:\/.*)?$", "/via-proxy/:path*");
     assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-224"), None);
 }
+
+#[test]
+fn next_og_routes_are_reported_as_failing() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-225"), None);
+    // A page whose trace lists next/og (through its metadata image route)
+    // renders normally: not reported.
+    write(
+        &dir.join(".next/server/app/dynamic/page.js.nft.json"),
+        r#"{"version":1,"files":["../../../../node_modules/next/dist/compiled/@vercel/og/index.node.js"]}"#,
+    );
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-225"), None);
+    // A request-time route handler whose trace lists next/og's runtime, as
+    // next build writes it for an ImageResponse route.
+    write(
+        &dir.join(".next/server/app/api/health/route.js.nft.json"),
+        r#"{"version":1,"files":["../../../../node_modules/next/dist/compiled/@vercel/og/index.node.js"]}"#,
+    );
+    let report = run(&dir, &[]);
+    assert_eq!(
+        level(&report, "NEXTRS-DOC-225"),
+        Some(Level::Error),
+        "{:#?}",
+        report
+            .findings
+            .iter()
+            .map(|f| (f.code, f.level, f.title.clone(), f.message.clone()))
+            .collect::<Vec<_>>()
+    );
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "NEXTRS-DOC-225")
+        .unwrap();
+    assert!(
+        finding.message.contains("/api/health"),
+        "{}",
+        finding.message
+    );
+    assert!(!finding.message.contains("/dynamic"), "{}", finding.message);
+    assert_eq!(
+        level(&report, "NEXTRS-DOC-200"),
+        None,
+        "not 'no known unsupported'"
+    );
+}
