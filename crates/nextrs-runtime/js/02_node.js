@@ -2106,10 +2106,11 @@
     worker_threads: () => strict("worker_threads", workerThreads),
   };
   for (const [name, factory] of Object.entries(implemented)) BUILTINS.set(name, factory);
-  // node:net, node:tls and node:dns are registered by 02_net.js, 02_tls.js
-  // and 02_dns.js.
+  // node:net, node:tls, node:dns and node:assert are registered by the
+  // bootstrap scripts that follow (02_net.js, 02_tls.js, 02_dns.js,
+  // 02_assert.js).
   for (const name of [
-    "assert", "assert/strict", "child_process", "cluster", "dgram",
+    "child_process", "cluster", "dgram",
     "domain", "http", "http2", "https", "punycode", "readline", "readline/promises",
     "repl", "sqlite", "test", "trace_events", "v8", "wasi",
   ]) {
