@@ -146,7 +146,8 @@ pub(crate) const SOCKET_DNS: usize = 1;
 pub(crate) const SOCKET_REFUSED: usize = 2;
 pub(crate) const SOCKET_TIMEOUT: usize = 3;
 pub(crate) const SOCKET_UNREACHABLE: usize = 4;
-pub(crate) const SOCKET_LIMIT: usize = 6; // 5 is "tls" (the TLS driver)
+pub(crate) const SOCKET_TLS: usize = 5;
+pub(crate) const SOCKET_LIMIT: usize = 6;
 pub(crate) const SOCKET_CANCELLED: usize = 7;
 pub(crate) const SOCKET_ERROR: usize = 8;
 /// Who closed a socket: JavaScript (`destroy`, `end` completed), the peer

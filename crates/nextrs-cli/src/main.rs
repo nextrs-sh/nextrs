@@ -13,7 +13,7 @@ use nextrs_adapter::{
 };
 use nextrs_runtime::{
     AddrRange, AllowRule, CacheConfig, Executor, ExecutorConfig, Limits, NetworkConfig,
-    NetworkLimits, NetworkPolicy, SocketLimits,
+    NetworkLimits, NetworkPolicy, Scheme, SocketLimits,
 };
 use nextrs_server::{
     ForwardedHeaders, HttpMetrics, MetricsSources, ReclaimPolicy, ReclaimStats, ServeOptions,
@@ -410,6 +410,13 @@ struct NetArgs {
         default_value_t = 10.0
     )]
     connect_timeout: f64,
+    /// Socket destination (repeatable, `tcp://host:port`, covered by a
+    /// tcp:// rule in --net-allow) for which application code may pass
+    /// `rejectUnauthorized: false` to tls.connect. Off by default: without
+    /// this the application cannot turn certificate verification off.
+    /// Logged at start and on each such connection; counted in the metrics.
+    #[arg(long = "net-tls-insecure", value_name = "DESTINATION")]
+    tls_insecure: Vec<String>,
 }
 
 impl NetArgs {
@@ -423,6 +430,9 @@ impl NetArgs {
             }
             if !self.ca_file.is_empty() {
                 return Err("--net-ca-file needs at least one --net-allow".into());
+            }
+            if !self.tls_insecure.is_empty() {
+                return Err("--net-tls-insecure needs the destination in --net-allow".into());
             }
             return Ok(None);
         }
@@ -447,6 +457,9 @@ impl NetArgs {
         let positive = |value: f64, name: &str| {
             seconds(value).ok_or_else(|| format!("{name} must be positive"))
         };
+        if !self.tls_insecure.is_empty() && !allow.iter().any(|rule| rule.scheme() == Scheme::Tcp) {
+            return Err("--net-tls-insecure needs a tcp:// destination in --net-allow".into());
+        }
         let mut config = NetworkConfig {
             policy: NetworkPolicy { allow, allow_addrs },
             limits: NetworkLimits {
@@ -463,6 +476,14 @@ impl NetArgs {
             },
             ..NetworkConfig::default()
         };
+        for destination in &self.tls_insecure {
+            let rule = destination
+                .parse::<AllowRule>()
+                .map_err(|e| format!("--net-tls-insecure {e}"))?;
+            config
+                .add_tls_insecure(rule)
+                .map_err(|e| format!("--net-tls-insecure {e}"))?;
+        }
         for path in &self.ca_file {
             let pem = std::fs::read(path)
                 .map_err(|e| format!("--net-ca-file {}: {e}", path.display()))?;
@@ -1191,6 +1212,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let network = net.config()?;
+            if let Some(network) = &network {
+                for destination in &network.tls_insecure {
+                    tracing::warn!(
+                        %destination,
+                        "--net-tls-insecure: TLS connections to this destination may skip certificate verification when the application asks (rejectUnauthorized: false)"
+                    );
+                }
+            }
             let started = std::time::Instant::now();
             let info = nextrs_adapter::inspect_with(
                 &path,

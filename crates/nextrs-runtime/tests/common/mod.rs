@@ -2,6 +2,8 @@
 //! tests/fixtures/handlers/dist; no Next.js build is needed.
 #![allow(dead_code)]
 
+pub mod certs;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -34,6 +34,7 @@ mod pool;
 mod response;
 mod sandbox;
 mod sockets;
+mod tls;
 mod web_patches;
 mod webcrypto;
 mod worker;

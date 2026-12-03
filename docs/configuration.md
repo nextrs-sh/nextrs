@@ -452,7 +452,7 @@ test with your own application. In particular:
 
 Denied unless `--net-allow` is given. The same policy covers server-side
 `fetch`, external rewrites, remote images and outbound TCP sockets
-(`node:net`: database and Redis clients).
+(`node:net`, `node:tls`: database and Redis clients).
 
 | Option | Default | Purpose |
 |---|---|---|
@@ -460,9 +460,10 @@ Denied unless `--net-allow` is given. The same policy covers server-side
 | `--net-allow-addr CIDR` | none | A non-public address or range allowed hosts may resolve to (repeatable), e.g. `127.0.0.1` for a local API or `10.0.0.0/8` for a database on the private network. Loopback, private, link-local (cloud metadata) and other special ranges are refused otherwise. Applies to fetch and sockets alike |
 | `--net-timeout`, `--net-body-timeout` | `30`, `30` | Fetch: time to the response head (including redirects and the request body); longest wait for the next body chunk |
 | `--net-max-response` | `32` | Fetch: response body limit per fetch in MiB, after decompression |
-| `--net-ca-file PEM` | none | Certificate authorities trusted beside the built-in roots (repeatable), as `NODE_EXTRA_CA_CERTS` does for `next start`: a private CA for internal API or image hosts. Certificates are always verified; there is no option to turn verification off |
+| `--net-ca-file PEM` | none | Certificate authorities trusted beside the built-in roots (repeatable), as `NODE_EXTRA_CA_CERTS` does for `next start`: a private CA for internal API, image or database hosts, for `fetch` and `node:tls` alike. Certificates are always verified; this option never turns verification off |
 | `--net-max-sockets COUNT` | `64` | Sockets: open and connecting TCP sockets per isolate; more fail at once with `ERR_NEXTRS_NET_LIMIT`. The process never holds more than `--isolates` times this. Each isolate has its own copy of a library's connection pool, so a pool of `max: 10` with `--isolates 4` is 40 connections at the database |
 | `--net-connect-timeout SECONDS` | `10` | Sockets: connect timeout per address tried, and the longest wait for a name lookup. Addresses of a name are tried in the resolver's order, one after the other (no parallel attempts) |
+| `--net-tls-insecure DESTINATION` | none | Sockets: a `tcp://host:port` destination (covered by a `tcp://` rule in `--net-allow`, wildcards included) for which application code may pass `rejectUnauthorized: false` to `tls.connect` (repeatable). Without it, that option is refused with `ERR_NEXTRS_TLS_VERIFY_REQUIRED` before anything is contacted: the application cannot turn certificate verification off by itself. Listed destinations are logged at start and on each such connection, which is also counted (`nextrs_socket_tls_insecure_total`). Prefer `--net-ca-file` or the `ca` option with the provider's CA |
 
 ```bash
 ./target/release/nextrs start ./my-app --js-runtime embedded-v8 \
@@ -557,7 +558,7 @@ The metrics cover:
 | Executor | Isolates, ready isolates, queue, rejections by reason, restarts and failures per slot, heap gauges and `nextrs_executor_full_gcs_total` per slot, execution and queue time |
 | Shared cache | Hits, misses, entries, memory and storage bytes, evictions, errors by reason; `nextrs_cache_value_bytes_total` (entry bytes copied to JavaScript) and `nextrs_cache_reused_total` (lookups served from an isolate's decoded copy of an unchanged entry) |
 | Images | `nextrs_image_*`: queue, in flight, transforms, rejections, memory reservations, cache |
-| Outbound network | `nextrs_fetch_*` (requests, in flight, failures by reason, time to the response head); `nextrs_socket_connects_total`, `nextrs_socket_failures_total{reason}`, `nextrs_sockets_open{tls}`, `nextrs_socket_bytes_total{direction}`, `nextrs_socket_closed_total{by}`, `nextrs_socket_connect_seconds` histogram (the `tls` label, `nextrs_socket_tls_insecure_total` and `nextrs_dns_lookups_total{result}` are reserved for `node:tls` and `node:dns` and stay at zero until those exist); `nextrs_external_rewrite_*` |
+| Outbound network | `nextrs_fetch_*` (requests, in flight, failures by reason, time to the response head); `nextrs_socket_connects_total`, `nextrs_socket_failures_total{reason}`, `nextrs_sockets_open{tls}`, `nextrs_socket_bytes_total{direction}`, `nextrs_socket_closed_total{by}`, `nextrs_socket_connect_seconds` histogram (TCP connect, or the TLS handshake for an upgrade), `nextrs_socket_tls_insecure_total` (`nextrs_dns_lookups_total{result}` is reserved for `node:dns` and stays at zero until it exists); `nextrs_external_rewrite_*` |
 | Process | `nextrs_process_resident_memory_bytes`, `_anon_bytes`, `_file_bytes`, `_peak_bytes`, `nextrs_process_swap_bytes`, `nextrs_process_cpu_seconds_total`, `_threads`, `_open_fds`, `_uptime_seconds`, and `nextrs_malloc_in_use_bytes`/`_free_bytes`/`_releasable_bytes` |
 
 Every label comes from a fixed set (status class, outcome, reason, slot). No

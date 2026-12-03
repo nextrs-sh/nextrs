@@ -621,9 +621,44 @@ pub struct NetworkConfig {
     /// DER-encoded: a private CA, as Node's NODE_EXTRA_CA_CERTS adds one.
     /// Certificates are always verified (chain, name, validity).
     pub extra_roots: Vec<Vec<u8>>,
+    /// Socket destinations (each covered by a `tcp` rule in `policy.allow`)
+    /// for which application code may pass `rejectUnauthorized: false` to
+    /// `tls.connect`. Empty by default: the operator opts in per
+    /// destination; the application alone cannot turn verification off.
+    /// Such connections are logged and counted.
+    pub tls_insecure: Vec<AllowRule>,
 }
 
 impl NetworkConfig {
+    /// Adds a destination to `tls_insecure`: a `tcp` rule that some `tcp`
+    /// allow rule covers (the same host and port, or a wildcard rule the
+    /// host falls under).
+    pub fn add_tls_insecure(&mut self, rule: AllowRule) -> Result<(), String> {
+        if rule.scheme != Scheme::Tcp {
+            return Err(format!("'{rule}': only tcp://host:port destinations"));
+        }
+        let covered = self.policy.allow.iter().any(|allowed| {
+            allowed.scheme == Scheme::Tcp
+                && allowed.port == rule.port
+                && match (&allowed.host, &rule.host) {
+                    (a, b) if a == b => true,
+                    (HostPattern::Subdomains(_), HostPattern::Domain(domain)) => {
+                        allowed.matches_host(&Host::Domain(domain.as_str()))
+                    }
+                    _ => false,
+                }
+        });
+        if !covered {
+            return Err(format!(
+                "'{rule}' is not allowed by --net-allow; list it there first"
+            ));
+        }
+        if !self.tls_insecure.contains(&rule) {
+            self.tls_insecure.push(rule);
+        }
+        Ok(())
+    }
+
     /// The trust anchors for TLS: the built-in roots plus `extra_roots`.
     pub(crate) fn root_store(&self) -> Result<rustls::RootCertStore, String> {
         let mut roots = rustls::RootCertStore {
@@ -1671,6 +1706,64 @@ mod tests {
         ] {
             assert!(p.check_lookup(host).is_err(), "{host}");
         }
+    }
+
+    #[test]
+    fn tls_insecure_destinations_must_be_covered_tcp_rules() {
+        let mut config = NetworkConfig {
+            policy: policy(
+                &[
+                    "tcp://db.internal:5432",
+                    "tcp://*.db.example:5432",
+                    "api.example.com",
+                ],
+                &[],
+            ),
+            ..NetworkConfig::default()
+        };
+        assert!(
+            config
+                .add_tls_insecure("tcp://db.internal:5432".parse().unwrap())
+                .is_ok()
+        );
+        assert!(
+            config
+                .add_tls_insecure("tcp://db.internal:5432".parse().unwrap())
+                .is_ok()
+        );
+        assert_eq!(config.tls_insecure.len(), 1);
+        // A concrete host under a wildcard rule is covered; the wildcard
+        // itself too.
+        assert!(
+            config
+                .add_tls_insecure("tcp://a.db.example:5432".parse().unwrap())
+                .is_ok()
+        );
+        assert!(
+            config
+                .add_tls_insecure("tcp://*.db.example:5432".parse().unwrap())
+                .is_ok()
+        );
+        assert!(
+            config
+                .add_tls_insecure("tcp://db.example:5432".parse().unwrap())
+                .is_err()
+        );
+        assert!(
+            config
+                .add_tls_insecure("tcp://db.internal:5433".parse().unwrap())
+                .is_err()
+        );
+        assert!(
+            config
+                .add_tls_insecure("tcp://api.example.com:443".parse().unwrap())
+                .is_err()
+        );
+        assert!(
+            config
+                .add_tls_insecure("api.example.com".parse().unwrap())
+                .is_err()
+        );
     }
 
     #[test]
