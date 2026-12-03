@@ -1298,9 +1298,13 @@ impl Executor {
             )),
             None => None,
         };
-        let sockets = config.network.as_ref().and_then(|network| {
-            crate::sockets::SocketHost::new(network, isolates, counters.clone())
-        });
+        let sockets = match &config.network {
+            Some(network) => crate::sockets::SocketHost::new(network, isolates, counters.clone())
+                .map_err(|e| {
+                ExecutorError::Io(std::io::Error::other(format!("outbound socket host: {e}")))
+            })?,
+            None => None,
+        };
         let cache = match &config.cache {
             Some(cache) => {
                 let build_id =

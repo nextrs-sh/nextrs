@@ -117,7 +117,11 @@ exports.handler = async (req, res) => {
     netServer: code(() => net.createServer()),
     dnsNodata: dns.NODATA,
     dnsPromisesLookup: typeof dns.promises?.lookup,
+    // node:tls is implemented; its bundled roots are trust anchors, so
+    // rootCertificates is an empty list rather than Node's PEM list.
     tlsRootCertificates: code(() => require("node:tls").rootCertificates),
+    tlsRootCount: require("node:tls").rootCertificates.length,
+    tlsServer: code(() => require("node:tls").createServer()),
     keys: Object.keys(http).includes("createServer"),
   };
   const assert = require("node:assert");

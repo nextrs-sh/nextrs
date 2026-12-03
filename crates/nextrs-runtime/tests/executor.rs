@@ -451,7 +451,8 @@ async fn node_builtins_follow_node() {
             "httpMethods": true, "httpUnknown": null, "httpUnknownIn": false,
             "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "no error",
             "netSocket": "no error", "netServer": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
-            "dnsPromisesLookup": "function", "tlsRootCertificates": "ERR_NEXTRS_UNSUPPORTED",
+            "dnsPromisesLookup": "function", "tlsRootCertificates": "no error",
+            "tlsRootCount": 0, "tlsServer": "ERR_NEXTRS_UNSUPPORTED",
             "keys": true
         }),
     );

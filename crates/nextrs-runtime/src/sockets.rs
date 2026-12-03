@@ -41,7 +41,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use url::Host;
 
 use crate::metrics::{self, Counters};
-use crate::net::{Denied, NetworkConfig, NetworkPolicy, SocketLimits};
+use crate::net::{AllowRule, Denied, NetworkConfig, NetworkPolicy, SocketLimits};
+use crate::tls::{TlsConn, TlsDefaults};
 
 /// Most bytes one read takes from the kernel (and the size of the only
 /// buffer that exists while it does).
@@ -92,6 +93,10 @@ pub(crate) struct SocketHost {
     max_total: usize,
     open_total: AtomicUsize,
     counters: Arc<Counters>,
+    /// Roots and provider for TLS; client configs are built on first use.
+    tls: TlsDefaults,
+    /// Destinations the operator allowed `rejectUnauthorized: false` for.
+    tls_insecure: Vec<AllowRule>,
 }
 
 impl SocketHost {
@@ -101,7 +106,7 @@ impl SocketHost {
         config: &NetworkConfig,
         isolates: usize,
         counters: Arc<Counters>,
-    ) -> Option<Arc<Self>> {
+    ) -> Result<Option<Arc<Self>>, String> {
         Self::with_lookup(config, isolates, counters, system_lookup())
     }
 
@@ -110,12 +115,12 @@ impl SocketHost {
         isolates: usize,
         counters: Arc<Counters>,
         lookup: SocketLookup,
-    ) -> Option<Arc<Self>> {
+    ) -> Result<Option<Arc<Self>>, String> {
         if !config.policy.allows_sockets() {
-            return None;
+            return Ok(None);
         }
         let limits = config.sockets.clone();
-        Some(Arc::new(Self {
+        Ok(Some(Arc::new(Self {
             policy: Arc::new(config.policy.clone()),
             lookup,
             dns_permits: Arc::new(tokio::sync::Semaphore::new(limits.max_dns_in_flight.max(1))),
@@ -123,7 +128,30 @@ impl SocketHost {
             limits,
             open_total: AtomicUsize::new(0),
             counters,
-        }))
+            tls: TlsDefaults::new(config)?,
+            tls_insecure: config.tls_insecure.clone(),
+        })))
+    }
+
+    pub(crate) fn counters(&self) -> &Arc<Counters> {
+        &self.counters
+    }
+
+    pub(crate) fn tls(&self) -> &TlsDefaults {
+        &self.tls
+    }
+
+    /// Whether the operator allowed `rejectUnauthorized: false` for this
+    /// destination (`--net-tls-insecure`, exact or wildcard rule).
+    pub(crate) fn tls_insecure_allowed(&self, host: &str, port: u16) -> bool {
+        let policy = NetworkPolicy {
+            allow: self.tls_insecure.clone(),
+            allow_addrs: Vec::new(),
+        };
+        matches!(
+            policy.check_tcp(host, port),
+            Ok(_) | Err(Denied::Address { .. })
+        )
     }
 
     /// Takes one of the process-wide slots, or fails at once.
@@ -214,7 +242,7 @@ impl Sockets {
         self.open.len()
     }
 
-    fn get(&self, id: u32) -> Result<Rc<SocketEntry>, SocketError> {
+    pub(crate) fn get(&self, id: u32) -> Result<Rc<SocketEntry>, SocketError> {
         self.open.get(&id).cloned().ok_or(SocketError::Closed)
     }
 }
@@ -270,6 +298,7 @@ pub(crate) fn open_socket(
             closed_by: Cell::new(metrics::CLOSED_ISOLATE),
             host: host.clone(),
             slot: RefCell::new(Some(slot)),
+            target: RefCell::new(None),
         }),
     );
     Ok(id)
@@ -299,6 +328,9 @@ pub(crate) enum Transport {
     /// Allocated, not yet connected (connect in progress or not started).
     Connecting,
     Plain(Rc<TcpStream>),
+    /// TLS handshake in progress (reads and writes wait for it).
+    Upgrading(Rc<TlsConn>),
+    Tls(Rc<TlsConn>),
     Closed,
 }
 
@@ -323,6 +355,9 @@ pub(crate) struct SocketEntry {
     host: Arc<SocketHost>,
     /// The process-wide slot; `None` once released.
     slot: RefCell<Option<TotalSlot>>,
+    /// The destination the policy checked at connect (host as given, port),
+    /// for decisions after the connect (the TLS opt-in).
+    target: RefCell<Option<(String, u16)>>,
 }
 
 impl Drop for SocketEntry {
@@ -355,9 +390,71 @@ impl SocketEntry {
     pub(crate) fn stream(&self) -> Result<Rc<TcpStream>, SocketError> {
         match &*self.transport.borrow() {
             Transport::Plain(stream) => Ok(stream.clone()),
+            Transport::Upgrading(conn) | Transport::Tls(conn) => Ok(conn.stream()),
             Transport::Connecting => Err(SocketError::NotConnected),
             Transport::Closed => Err(SocketError::Closed),
         }
+    }
+
+    /// The transport for a read, write or shutdown: plain or TLS; never
+    /// one that is still connecting or upgrading.
+    fn io_transport(&self) -> Result<IoTransport, SocketError> {
+        match &*self.transport.borrow() {
+            Transport::Plain(stream) => Ok(IoTransport::Plain(stream.clone())),
+            Transport::Tls(conn) => Ok(IoTransport::Tls(conn.clone())),
+            Transport::Connecting => Err(SocketError::NotConnected),
+            Transport::Upgrading(_) => {
+                Err(SocketError::Internal("TLS handshake in progress".into()))
+            }
+            Transport::Closed => Err(SocketError::Closed),
+        }
+    }
+
+    /// Guards a TLS upgrade: connected, plain, no write in flight (the
+    /// stream layer sequences writes before `tls.connect({ socket })`).
+    pub(crate) fn begin_upgrade(self: &Rc<Self>) -> Result<Busy, SocketError> {
+        if !matches!(&*self.transport.borrow(), Transport::Plain(_)) {
+            return Err(SocketError::Internal(
+                "the socket is not a connected plain socket".into(),
+            ));
+        }
+        if self.writing.get() {
+            return Err(SocketError::Internal("a write is pending".into()));
+        }
+        if self.connecting.replace(true) {
+            return Err(SocketError::Internal(
+                "an upgrade is already pending".into(),
+            ));
+        }
+        Ok(Busy {
+            entry: self.clone(),
+            flag: BusyFlag::Connect,
+        })
+    }
+
+    /// Cancels the pending plain read (readiness-based: it consumed
+    /// nothing) and installs a fresh handle for the TLS reads.
+    pub(crate) fn cancel_read(&self) -> Rc<CancelHandle> {
+        let fresh = CancelHandle::new_rc();
+        let old = std::mem::replace(&mut *self.read_cancel.borrow_mut(), fresh.clone());
+        old.cancel();
+        fresh
+    }
+
+    /// Moves the socket from the plain gauge to the TLS gauge.
+    pub(crate) fn set_tls(&self) {
+        if !self.tls.replace(true) && self.counted.get() {
+            self.host
+                .counters
+                .sockets_open
+                .fetch_sub(1, Ordering::Relaxed);
+            metrics::add(&self.host.counters.sockets_open_tls, 1);
+        }
+    }
+
+    /// The checked destination, once connected.
+    pub(crate) fn target(&self) -> Option<(String, u16)> {
+        self.target.borrow().clone()
     }
 
     pub(crate) fn note_closed(&self, by: usize) {
@@ -418,6 +515,11 @@ pub(crate) enum BusyFlag {
     Write,
 }
 
+enum IoTransport {
+    Plain(Rc<TcpStream>),
+    Tls(Rc<TlsConn>),
+}
+
 /// Clears a socket's connect, read or write flag when the op ends, however
 /// it ends.
 pub(crate) struct Busy {
@@ -466,6 +568,15 @@ pub(crate) enum SocketError {
     Cancelled,
     Closed,
     NotConnected,
+    /// Bad TLS material or options (`ca`, `cert`, `key`, versions).
+    TlsConfig(String),
+    /// The handshake failed; `code` is Node's name for the cause.
+    TlsHandshake {
+        code: &'static str,
+        message: String,
+    },
+    /// `rejectUnauthorized: false` without the operator's opt-in.
+    VerifyRequired(String),
     Internal(String),
 }
 
@@ -481,6 +592,9 @@ impl SocketError {
             Self::Cancelled => "ECANCELED",
             Self::Closed => "ERR_SOCKET_CLOSED",
             Self::NotConnected => "ENOTCONN",
+            Self::TlsConfig(_) => "ERR_TLS_INVALID_CONTEXT",
+            Self::TlsHandshake { code, .. } => code,
+            Self::VerifyRequired(_) => "ERR_NEXTRS_TLS_VERIFY_REQUIRED",
             Self::Internal(_) => "ERR_NEXTRS_INTERNAL",
         }
     }
@@ -502,6 +616,9 @@ impl SocketError {
                 _ => metrics::SOCKET_ERROR,
             },
             Self::Cancelled | Self::Closed | Self::NotConnected => metrics::SOCKET_CANCELLED,
+            Self::TlsConfig(_) | Self::TlsHandshake { .. } | Self::VerifyRequired(_) => {
+                metrics::SOCKET_TLS
+            }
             Self::Internal(_) => metrics::SOCKET_ERROR,
         }
     }
@@ -566,6 +683,12 @@ impl fmt::Display for SocketError {
             Self::Cancelled => f.write_str("operation cancelled"),
             Self::Closed => f.write_str("Socket is closed"),
             Self::NotConnected => f.write_str("Socket is not connected"),
+            Self::TlsConfig(message) | Self::TlsHandshake { message, .. } => f.write_str(message),
+            Self::VerifyRequired(destination) => write!(
+                f,
+                "certificate verification cannot be disabled by the application (rejectUnauthorized: false for {destination}); \
+                 trust the server's CA with --net-ca-file or the ca option, or have the operator list the destination in --net-tls-insecure"
+            ),
         }
     }
 }
@@ -757,6 +880,7 @@ async fn connect(
                     return Err(SocketError::Cancelled);
                 }
                 *entry.transport.borrow_mut() = Transport::Plain(Rc::new(stream));
+                *entry.target.borrow_mut() = Some((args.host.clone(), args.port));
                 entry.counted.set(true);
                 metrics::add(&host.counters.sockets_open, 1);
                 return Ok(ConnectInfo {
@@ -788,9 +912,13 @@ pub(crate) async fn op_nextrs_socket_read(
         .get(id)
         .map_err(SocketError::into_js)?;
     let _busy = entry.begin_read().map_err(SocketError::into_js)?;
-    let stream = entry.stream().map_err(SocketError::into_js)?;
+    let transport = entry.io_transport().map_err(SocketError::into_js)?;
     let cancel = entry.read_cancel.borrow().clone();
-    match read_plain(&stream, &cancel).await {
+    let result = match transport {
+        IoTransport::Plain(stream) => read_plain(&stream, &cancel).await,
+        IoTransport::Tls(conn) => conn.read(&cancel).await,
+    };
+    match result {
         Ok(Some(bytes)) => {
             entry.add_read(bytes.len());
             Ok(Some(bytes.into()))
@@ -813,6 +941,16 @@ pub(crate) async fn read_plain(
     stream: &TcpStream,
     cancel: &Rc<CancelHandle>,
 ) -> Result<Option<Vec<u8>>, SocketError> {
+    read_raw(stream, cancel, READ_CHUNK).await
+}
+
+/// One readiness-based read of at most `max` bytes; `None` at EOF. The
+/// buffer exists only between readiness and the return.
+pub(crate) async fn read_raw(
+    stream: &TcpStream,
+    cancel: &Rc<CancelHandle>,
+    max: usize,
+) -> Result<Option<Vec<u8>>, SocketError> {
     loop {
         stream
             .readable()
@@ -820,7 +958,7 @@ pub(crate) async fn read_plain(
             .await
             .map_err(|_| SocketError::Cancelled)?
             .map_err(|e| SocketError::io(&e, "read", None))?;
-        let mut buf = vec![0u8; READ_CHUNK];
+        let mut buf = vec![0u8; max];
         match stream.try_read(&mut buf) {
             Ok(0) => return Ok(None),
             Ok(n) => {
@@ -847,9 +985,13 @@ pub(crate) async fn op_nextrs_socket_write(
         .get(id)
         .map_err(SocketError::into_js)?;
     let _busy = entry.begin_write().map_err(SocketError::into_js)?;
-    let stream = entry.stream().map_err(SocketError::into_js)?;
+    let transport = entry.io_transport().map_err(SocketError::into_js)?;
     let cancel = entry.close.clone();
-    match write_plain(&stream, &data, &cancel).await {
+    let result = match transport {
+        IoTransport::Plain(stream) => write_plain(&stream, &data, &cancel).await,
+        IoTransport::Tls(conn) => conn.write(&data, &cancel).await,
+    };
+    match result {
         Ok(()) => {
             entry.add_written(data.len());
             Ok(())
@@ -909,8 +1051,12 @@ pub(crate) async fn op_nextrs_socket_shutdown(
     if entry.writing.get() {
         return Err(SocketError::Internal("a write is pending".into()).into_js());
     }
-    let stream = entry.stream().map_err(SocketError::into_js)?;
-    shutdown_write(&stream).map_err(SocketError::into_js)
+    let transport = entry.io_transport().map_err(SocketError::into_js)?;
+    let result = match transport {
+        IoTransport::Plain(stream) => shutdown_write(&stream),
+        IoTransport::Tls(conn) => conn.shutdown(&entry.close).await,
+    };
+    result.map_err(SocketError::into_js)
 }
 
 pub(crate) fn shutdown_write(stream: &TcpStream) -> Result<(), SocketError> {
@@ -1036,6 +1182,7 @@ mod tests {
         fn new(config: &NetworkConfig, isolates: usize, lookup: SocketLookup) -> Self {
             let host =
                 SocketHost::with_lookup(config, isolates, Arc::new(Counters::default()), lookup)
+                    .expect("valid config")
                     .expect("tcp rule present");
             Self {
                 host,
@@ -1276,6 +1423,7 @@ mod tests {
                 Arc::new(Counters::default()),
                 scripted(vec![vec!["127.0.0.1"]]),
             )
+            .unwrap()
             .unwrap();
             let mut a = Isolate::with_host(&host);
             let mut b = Isolate::with_host(&host);
@@ -1457,8 +1605,9 @@ mod tests {
                     })
                 })
             };
-            let host =
-                SocketHost::with_lookup(&config, 1, Arc::new(Counters::default()), lookup).unwrap();
+            let host = SocketHost::with_lookup(&config, 1, Arc::new(Counters::default()), lookup)
+                .unwrap()
+                .unwrap();
             let target = Host::Domain("slow.test".to_owned());
             let r = tokio::join!(
                 host.resolve(&target),
@@ -1487,8 +1636,9 @@ mod tests {
                     std::future::pending().await
                 })
             });
-            let host =
-                SocketHost::with_lookup(&config, 1, Arc::new(Counters::default()), stuck).unwrap();
+            let host = SocketHost::with_lookup(&config, 1, Arc::new(Counters::default()), stuck)
+                .unwrap()
+                .unwrap();
             let started = Instant::now();
             let (a, b, c) = tokio::join!(
                 host.resolve(&target),
@@ -1604,5 +1754,43 @@ mod tests {
                 8
             );
         });
+    }
+
+    #[test]
+    fn tls_insecure_opt_in_is_per_destination() {
+        let mut config = net_config(
+            &[
+                "tcp://db.internal:5432",
+                "tcp://*.cache.test:6379",
+                "tcp://[::1]:6379",
+            ],
+            &["::1"],
+            4,
+        );
+        for rule in [
+            "tcp://db.internal:5432",
+            "tcp://*.cache.test:6379",
+            "tcp://[::1]:6379",
+        ] {
+            config.add_tls_insecure(rule.parse().unwrap()).unwrap();
+        }
+        let host = SocketHost::with_lookup(
+            &config,
+            1,
+            Arc::new(Counters::default()),
+            scripted(vec![vec!["127.0.0.1"]]),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(host.tls_insecure_allowed("db.internal", 5432));
+        assert!(host.tls_insecure_allowed("DB.INTERNAL.", 5432));
+        assert!(!host.tls_insecure_allowed("db.internal", 5433));
+        assert!(!host.tls_insecure_allowed("other.internal", 5432));
+        assert!(host.tls_insecure_allowed("a.cache.test", 6379));
+        assert!(!host.tls_insecure_allowed("cache.test", 6379));
+        assert!(host.tls_insecure_allowed("::1", 6379));
+        assert!(host.tls_insecure_allowed("[::1]", 6379));
+        assert!(!host.tls_insecure_allowed("127.0.0.1", 6379));
+        assert!(!host.tls_insecure_allowed("", 6379));
     }
 }

@@ -83,7 +83,8 @@ The suites that compare these fixtures are described in
 | Streamed request bodies | 🧪 Experimental | Pulled as the handler reads them; `--max-request-body` limit, including chunked uploads |
 | Multi-core isolate pool | 🧪 Experimental | `--isolates N`; bounded admission, supervision and restart per isolate |
 | Outbound `fetch` from server code | 🧪 Experimental | Denied unless `--net-allow` names the destination; hosts must resolve to public addresses (or `--net-allow-addr` ranges); redirects re-checked |
-| Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). Plain TCP only so far: `node:tls` and `node:dns` are not implemented, so clients that need TLS fail at the upgrade, and no listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option. See [Known gaps](#known-gaps) |
+| Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). No listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option; `node:dns` is not implemented. See [Known gaps](#known-gaps) |
+| TLS client connections (`node:tls`) | 🧪 Experimental | `tls.connect` (direct, and STARTTLS over a connected `net.Socket`), `TLSSocket` (`getPeerCertificate`, `getProtocol`, `getCipher`, `alpnProtocol`, `authorized`), `createSecureContext` (`ca`, `cert`/`key`, `ALPNProtocols`, `minVersion`/`maxVersion`), `checkServerIdentity`. Certificates are always verified against the built-in roots, `--net-ca-file` or the connection's `ca`; `rejectUnauthorized: false` needs the operator's `--net-tls-insecure` (see [security.md](security.md#tls)). TLS 1.2 and 1.3 only; no session resumption, renegotiation, `pfx`, `ciphers`/`ecdhCurve` control, OCSP or X509Certificate objects; `tls.rootCertificates` is empty (the roots are compiled in as trust anchors, not PEM) |
 | Next.js data cache (`fetch` cache, `unstable_cache`, `revalidateTag`) | 🧪 Experimental | One cache for all isolates; persisted across restarts with `--cache-dir` |
 | `generateStaticParams` | 🧪 Experimental | Listed params are served prerendered; with the executor, other params are rendered on their first request and cached, or answer `404` with `dynamicParams = false` |
 | Draft Mode (`draftMode()`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Requests with the draft cookie go to Next's handler (on-demand rendering; invalid cookies cleared) instead of the prerender |
@@ -250,14 +251,14 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   Next's build traces list them and they lie inside the project).
   Clients that need TCP sockets (Redis's, database drivers) connect only to
   destinations `--net-allow tcp://host:port` allows, and fail on the first
-  cache call of a request otherwise; TLS connections fail (no `node:tls`).
+  cache call of a request otherwise.
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
   HTTP/2. Private certificate authorities are added with `--net-ca-file`. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
-  `http`, `https`, `tls` and `dns` modules (use `fetch`), `zlib`
+  `http`, `https` and `dns` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
   codecs work), `child_process`, `worker_threads` and native addons are
   unavailable. `net` offers outbound client sockets only, to destinations
@@ -274,9 +275,11 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `localhost`; `keepAliveInitialDelay` is applied in milliseconds;
   corked writes are joined into one buffer. A connected socket the
   application drops without `destroy()` stays open (as in Node) and keeps
-  its `--net-max-sockets` slot until the isolate is replaced. Database drivers that need TLS or
-  `dns.lookup` (and Auth.js database adapters, email providers) still do
-  not work. `vm` runs scripts in a new
+  its `--net-max-sockets` slot until the isolate is replaced. `tls` offers
+  client connections only (TLS 1.2 and 1.3, always verified; differences
+  under the capability matrix). Database drivers that need `dns.lookup` or
+  `dns.resolve*` (`mongodb+srv`, ioredis Cluster), and Auth.js database
+  adapters and email providers, still do not work. `vm` runs scripts in a new
   context (`runInNewContext`; the sandbox is copied in and out, not
   contextified). A module NextRS does not implement still has Node's
   shape (the members of the Node.js version NextRS reports): its functions

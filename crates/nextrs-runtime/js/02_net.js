@@ -213,6 +213,8 @@
     // Counts connect() calls, so a continuation of an earlier attempt
     // (destroyed, then reconnected) never touches the current one.
     #attempt = 0;
+    // Callbacks waiting for the write queue to empty (node:tls hand-over).
+    #writesDone = [];
     connecting = false;
     _host = null;
     remoteAddress = undefined;
@@ -450,6 +452,7 @@
           this.#bytesWritten += length;
           this.#refreshTimeout();
           cb();
+          this.#notifyWritesDone();
         },
         (error) => {
           if (this.#id !== id || this.destroyed) {
@@ -611,17 +614,52 @@
     }
 
     // --- used by node:tls for STARTTLS upgrades ---------------------------
-    // Hands the Rust id to a TLSSocket: this socket stops reading, and no
-    // longer closes the id itself.
+    // Hands the Rust id to a TLSSocket: this socket stops reading, its idle
+    // timer stops (the TLSSocket has its own), and it no longer closes the
+    // id itself.
     _nextrsHandOver() {
       const id = this.#id;
       if (id === null || this.connecting) return null;
       this.#handedOver = true;
+      this.#clearTimeout();
       return id;
+    }
+
+    _nextrsWritesPending() {
+      return this._writableState.writing || this.writableLength > 0;
+    }
+
+    _nextrsOnceWritesDone(callback) {
+      this.#writesDone.push(callback);
+    }
+
+    #notifyWritesDone() {
+      if (this.#writesDone.length === 0 || this._nextrsWritesPending()) return;
+      const waiting = this.#writesDone;
+      this.#writesDone = [];
+      // After the stream has finished its own bookkeeping for this write.
+      process.nextTick(() => {
+        for (const callback of waiting) callback();
+      });
     }
 
     get _nextrsHandedOver() {
       return this.#handedOver;
+    }
+
+    // Takes over a connected plain socket's id (node:tls, STARTTLS): this
+    // socket is connected from now on, without a 'connect' event of its own.
+    _nextrsAdopt(id, from) {
+      this.#id = id;
+      this.connecting = false;
+      this.#peerEnded = false;
+      this._host = from._host;
+      this.remoteAddress = from.remoteAddress;
+      this.remotePort = from.remotePort;
+      this.remoteFamily = from.remoteFamily;
+      this.localAddress = from.localAddress;
+      this.localPort = from.localPort;
+      this.localFamily = from.localFamily;
     }
 
     get _nextrsId() {

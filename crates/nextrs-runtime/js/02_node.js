@@ -2106,11 +2106,11 @@
     worker_threads: () => strict("worker_threads", workerThreads),
   };
   for (const [name, factory] of Object.entries(implemented)) BUILTINS.set(name, factory);
-  // node:net is registered by 02_net.js (outbound TCP client sockets).
+  // node:net and node:tls are registered by 02_net.js and 02_tls.js.
   for (const name of [
     "assert", "assert/strict", "child_process", "cluster", "dgram", "dns", "dns/promises",
     "domain", "http", "http2", "https", "punycode", "readline", "readline/promises",
-    "repl", "sqlite", "test", "tls", "trace_events", "v8", "wasi",
+    "repl", "sqlite", "test", "trace_events", "v8", "wasi",
   ]) {
     BUILTINS.set(name, () => unsupportedModule(name));
   }
