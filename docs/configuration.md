@@ -451,20 +451,35 @@ test with your own application. In particular:
 ## Outbound network
 
 Denied unless `--net-allow` is given. The same policy covers server-side
-`fetch`, external rewrites and remote images.
+`fetch`, external rewrites, remote images and outbound TCP sockets
+(`node:net`: database and Redis clients).
 
 | Option | Default | Purpose |
 |---|---|---|
-| `--net-allow ORIGIN` | none | A destination JavaScript may fetch, and an external rewrite may forward to (repeatable): `api.example.com` (https, port 443 only), `api.example.com:8443`, `http://host:port`, or `*.example.com` (subdomains). Fetch redirects must stay within these |
-| `--net-allow-addr CIDR` | none | A non-public address or range allowed hosts may resolve to (repeatable), e.g. `127.0.0.1` for a local API. Loopback, private, link-local (cloud metadata) and other special ranges are refused otherwise |
-| `--net-timeout`, `--net-body-timeout` | `30`, `30` | Time to the response head (including redirects and the request body); longest wait for the next body chunk |
-| `--net-max-response` | `32` | Response body limit per fetch in MiB, after decompression |
+| `--net-allow ORIGIN` | none | A destination JavaScript may reach (repeatable). For `fetch` and external rewrites: `api.example.com` (https, port 443 only), `api.example.com:8443`, `http://host:port`, or `*.example.com` (subdomains); fetch redirects must stay within these. For TCP sockets: `tcp://host:port` (`tcp://db.internal:5432`, `tcp://10.0.3.7:6379`, `tcp://[2001:db8::7]:5432`, `tcp://*.cache.example.net:6379`); the port is mandatory. A fetch rule never allows a socket and a `tcp` rule never allows a fetch |
+| `--net-allow-addr CIDR` | none | A non-public address or range allowed hosts may resolve to (repeatable), e.g. `127.0.0.1` for a local API or `10.0.0.0/8` for a database on the private network. Loopback, private, link-local (cloud metadata) and other special ranges are refused otherwise. Applies to fetch and sockets alike |
+| `--net-timeout`, `--net-body-timeout` | `30`, `30` | Fetch: time to the response head (including redirects and the request body); longest wait for the next body chunk |
+| `--net-max-response` | `32` | Fetch: response body limit per fetch in MiB, after decompression |
 | `--net-ca-file PEM` | none | Certificate authorities trusted beside the built-in roots (repeatable), as `NODE_EXTRA_CA_CERTS` does for `next start`: a private CA for internal API or image hosts. Certificates are always verified; there is no option to turn verification off |
+| `--net-max-sockets COUNT` | `64` | Sockets: open and connecting TCP sockets per isolate; more fail at once with `ERR_NEXTRS_NET_LIMIT`. The process never holds more than `--isolates` times this. Each isolate has its own copy of a library's connection pool, so a pool of `max: 10` with `--isolates 4` is 40 connections at the database |
+| `--net-connect-timeout SECONDS` | `10` | Sockets: connect timeout per address tried, and the longest wait for a name lookup. Addresses of a name are tried in the resolver's order, one after the other (no parallel attempts) |
 
 ```bash
 ./target/release/nextrs start ./my-app --js-runtime embedded-v8 \
-  --net-allow api.example.com --net-allow "*.cdn.example.net"
+  --net-allow api.example.com --net-allow "*.cdn.example.net" \
+  --net-allow tcp://db.internal:5432 --net-allow tcp://cache.internal:6379 \
+  --net-allow-addr 10.0.0.0/8
 ```
+
+Sockets follow the same steps as `fetch`: the destination is matched
+against the rules before any name lookup, every address the name resolves
+to is checked (the whole answer is refused if any address is not allowed),
+and the socket connects only to those addresses. A name that resolves to
+both `127.0.0.1` and `::1` (such as `localhost`) needs both in
+`--net-allow-addr`, or a literal address in the rule. Sockets are not tied
+to a request: a connection pool created during one request stays open for
+the next, as under `next start`, and closes when its isolate is replaced
+or the server stops.
 
 ## Cache
 
@@ -542,6 +557,7 @@ The metrics cover:
 | Executor | Isolates, ready isolates, queue, rejections by reason, restarts and failures per slot, heap gauges and `nextrs_executor_full_gcs_total` per slot, execution and queue time |
 | Shared cache | Hits, misses, entries, memory and storage bytes, evictions, errors by reason; `nextrs_cache_value_bytes_total` (entry bytes copied to JavaScript) and `nextrs_cache_reused_total` (lookups served from an isolate's decoded copy of an unchanged entry) |
 | Images | `nextrs_image_*`: queue, in flight, transforms, rejections, memory reservations, cache |
+| Outbound network | `nextrs_fetch_*` (requests, in flight, failures by reason, time to the response head); `nextrs_socket_connects_total`, `nextrs_socket_failures_total{reason}`, `nextrs_sockets_open{tls}`, `nextrs_socket_bytes_total{direction}`, `nextrs_socket_closed_total{by}`, `nextrs_socket_connect_seconds` histogram (the `tls` label, `nextrs_socket_tls_insecure_total` and `nextrs_dns_lookups_total{result}` are reserved for `node:tls` and `node:dns` and stay at zero until those exist); `nextrs_external_rewrite_*` |
 | Process | `nextrs_process_resident_memory_bytes`, `_anon_bytes`, `_file_bytes`, `_peak_bytes`, `nextrs_process_swap_bytes`, `nextrs_process_cpu_seconds_total`, `_threads`, `_open_fds`, `_uptime_seconds`, and `nextrs_malloc_in_use_bytes`/`_free_bytes`/`_releasable_bytes` |
 
 Every label comes from a fixed set (status class, outcome, reason, slot). No

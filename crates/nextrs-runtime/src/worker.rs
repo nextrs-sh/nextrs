@@ -123,6 +123,7 @@ fn run(
             nextrs_version: env!("CARGO_PKG_VERSION"),
             fault_injection: cfg!(feature = "fault-injection"),
             network: services.net.is_some(),
+            sockets: services.sockets.is_some(),
             cache: services.cache.is_some(),
             cache_reuse_bytes: services
                 .cache

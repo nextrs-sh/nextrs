@@ -1,4 +1,5 @@
-//! Outbound HTTP for JavaScript `fetch`, as an explicit capability.
+//! Outbound network policy and the HTTP client for JavaScript `fetch`, as
+//! an explicit capability.
 //!
 //! Without a [`NetworkConfig`] JavaScript has no network access at all.
 //! With one, a request is sent only if:
@@ -17,6 +18,13 @@
 //! HTTP/1.1 is used (as Node's `fetch`). Requests run on a dedicated Tokio
 //! runtime shared by all isolates, so neither DNS, TLS nor body decoding
 //! runs on a V8 thread, and isolate restarts do not tear down the pool.
+//!
+//! The same policy governs outbound TCP client sockets (`node:net`,
+//! `node:tls`; `sockets.rs`), which `tcp://host:port` rules allow. A rule
+//! allows one capability only: an HTTP(S) rule never authorises a socket,
+//! and a `tcp` rule never authorises a request. Sockets follow the same
+//! steps: rule match before DNS, every resolved address checked, connect
+//! only to the checked addresses.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -47,15 +55,38 @@ pub(crate) fn forbidden_request_header(name: &str) -> bool {
 // Policy
 // ---------------------------------------------------------------------------
 
+/// What a rule allows: HTTP or HTTPS requests (`fetch`, external rewrites,
+/// remote images), or raw TCP client sockets (`node:net`, `node:tls`, with
+/// or without TLS). Different capabilities: a request rule never allows a
+/// socket to the same host and port, and a socket rule never allows a
+/// request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    Http,
+    Https,
+    Tcp,
+}
+
+impl Scheme {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Tcp => "tcp",
+        }
+    }
+}
+
 /// A destination JavaScript may request: one scheme, one host (or every
 /// subdomain of one), one port.
 ///
 /// Parsed from `host`, `host:port`, `scheme://host[:port]` or
 /// `*.domain[:port]`. Without a scheme only `https` is allowed; without a
-/// port only the scheme's default port.
+/// port only the scheme's default port. A socket rule is `tcp://host:port`
+/// (the port is mandatory: raw sockets have no default port).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowRule {
-    https: bool,
+    scheme: Scheme,
     host: HostPattern,
     port: u16,
 }
@@ -78,6 +109,12 @@ impl FromStr for AllowRule {
 
     fn from_str(text: &str) -> Result<Self, String> {
         let text = text.trim();
+        if text
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("tcp://"))
+        {
+            return Self::parse_tcp(text, &text[6..]);
+        }
         let with_scheme = if text.contains("://") {
             text.to_owned()
         } else {
@@ -88,9 +125,13 @@ impl FromStr for AllowRule {
             None => (false, with_scheme.clone()),
         };
         let url = Url::parse(&parse_from).map_err(|e| format!("'{text}': {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("'{text}': only http and https can be allowed"));
-        }
+        let scheme = match url.scheme() {
+            "http" => Scheme::Http,
+            "https" => Scheme::Https,
+            _ => {
+                return Err(format!("'{text}': only http, https and tcp can be allowed"));
+            }
+        };
         if !url.username().is_empty() || url.password().is_some() {
             return Err(format!("'{text}': credentials are not allowed"));
         }
@@ -102,40 +143,91 @@ impl FromStr for AllowRule {
         let port = url
             .port_or_known_default()
             .ok_or_else(|| format!("'{text}': no port"))?;
-        let host = match url.host() {
-            Some(Host::Domain(domain)) => {
-                let domain = normalize_domain(domain).to_owned();
-                if domain.contains('*') {
-                    return Err(format!(
-                        "'{text}': '*' is only allowed as a leading '*.' label"
-                    ));
-                }
-                if wildcard {
-                    if domain.split('.').filter(|label| !label.is_empty()).count() < 2 {
-                        return Err(format!(
-                            "'{text}': a wildcard needs a domain with at least two labels"
-                        ));
-                    }
-                    HostPattern::Subdomains(domain)
-                } else {
-                    HostPattern::Domain(domain)
-                }
-            }
-            Some(Host::Ipv4(ip)) if !wildcard => HostPattern::Ip(IpAddr::V4(ip)),
-            Some(Host::Ipv6(ip)) if !wildcard => HostPattern::Ip(IpAddr::V6(ip)),
-            _ => return Err(format!("'{text}': not a host")),
+        let host = host_pattern(text, url.host(), wildcard)?;
+        Ok(Self { scheme, host, port })
+    }
+}
+
+impl AllowRule {
+    /// `tcp://host:port`, `tcp://[v6]:port`, `tcp://*.domain:port`. The port
+    /// is mandatory and the host is parsed as a URL host (so numeric IPv4
+    /// forms and IDNA names normalise as they do for http rules).
+    fn parse_tcp(text: &str, rest: &str) -> Result<Self, String> {
+        if rest.contains(['/', '?', '#', '@']) {
+            return Err(format!(
+                "'{text}': a tcp rule is tcp://host:port, without a path or credentials"
+            ));
+        }
+        let no_port = || format!("'{text}': a tcp rule needs a port (tcp://host:port)");
+        let (host, port) = if let Some(after) = rest.strip_prefix('[') {
+            let (ip, port) = after.split_once("]:").ok_or_else(no_port)?;
+            (format!("[{ip}]"), port)
+        } else {
+            let (host, port) = rest.rsplit_once(':').ok_or_else(no_port)?;
+            (host.to_owned(), port)
         };
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or_else(|| format!("'{text}': '{port}' is not a port"))?;
+        let (wildcard, host) = match host.strip_prefix("*.") {
+            Some(host) => (true, host.to_owned()),
+            None => (false, host),
+        };
+        if host.is_empty() {
+            return Err(format!("'{text}': not a host"));
+        }
+        let url = Url::parse(&format!("http://{host}/")).map_err(|e| format!("'{text}': {e}"))?;
+        if url.port().is_some() || url.path() != "/" {
+            return Err(format!("'{text}': not a host"));
+        }
+        let host = host_pattern(text, url.host(), wildcard)?;
         Ok(Self {
-            https: url.scheme() == "https",
+            scheme: Scheme::Tcp,
             host,
             port,
         })
     }
+
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+}
+
+fn host_pattern(
+    text: &str,
+    host: Option<Host<&str>>,
+    wildcard: bool,
+) -> Result<HostPattern, String> {
+    Ok(match host {
+        Some(Host::Domain(domain)) => {
+            let domain = normalize_domain(domain).to_owned();
+            if domain.contains('*') {
+                return Err(format!(
+                    "'{text}': '*' is only allowed as a leading '*.' label"
+                ));
+            }
+            if wildcard {
+                if domain.split('.').filter(|label| !label.is_empty()).count() < 2 {
+                    return Err(format!(
+                        "'{text}': a wildcard needs a domain with at least two labels"
+                    ));
+                }
+                HostPattern::Subdomains(domain)
+            } else {
+                HostPattern::Domain(domain)
+            }
+        }
+        Some(Host::Ipv4(ip)) if !wildcard => HostPattern::Ip(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) if !wildcard => HostPattern::Ip(IpAddr::V6(ip)),
+        _ => return Err(format!("'{text}': not a host")),
+    })
 }
 
 impl fmt::Display for AllowRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let scheme = if self.https { "https" } else { "http" };
+        let scheme = self.scheme.as_str();
         match &self.host {
             HostPattern::Domain(d) => write!(f, "{scheme}://{d}:{}", self.port),
             HostPattern::Subdomains(d) => write!(f, "{scheme}://*.{d}:{}", self.port),
@@ -146,10 +238,12 @@ impl fmt::Display for AllowRule {
 }
 
 impl AllowRule {
-    fn matches(&self, https: bool, host: &Host<&str>, port: u16) -> bool {
-        if self.https != https || self.port != port {
-            return false;
-        }
+    fn matches(&self, scheme: Scheme, host: &Host<&str>, port: u16) -> bool {
+        self.scheme == scheme && self.port == port && self.matches_host(host)
+    }
+
+    /// The host alone, for any scheme and port (`dns.lookup`).
+    fn matches_host(&self, host: &Host<&str>) -> bool {
         match (&self.host, host) {
             (HostPattern::Domain(rule), Host::Domain(domain)) => rule == normalize_domain(domain),
             (HostPattern::Subdomains(rule), Host::Domain(domain)) => normalize_domain(domain)
@@ -159,6 +253,36 @@ impl AllowRule {
             (HostPattern::Ip(rule), Host::Ipv6(ip)) => *rule == IpAddr::V6(*ip),
             _ => false,
         }
+    }
+}
+
+/// Parses a host as JavaScript gives it to `net.connect` or `dns.lookup`:
+/// a domain (IDNA-normalised, trailing dot kept for the rule match), an
+/// IPv4 literal in any numeric form, or an IPv6 literal with or without
+/// brackets. Returns `None` for anything that is not a host.
+pub(crate) fn parse_host(host: &str) -> Option<Host<String>> {
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    if host.contains(':') && !host.starts_with('[') {
+        return host.parse::<Ipv6Addr>().ok().map(Host::Ipv6);
+    }
+    Host::parse(host).ok()
+}
+
+fn host_ref(host: &Host<String>) -> Host<&str> {
+    match host {
+        Host::Domain(domain) => Host::Domain(domain.as_str()),
+        Host::Ipv4(ip) => Host::Ipv4(*ip),
+        Host::Ipv6(ip) => Host::Ipv6(*ip),
+    }
+}
+
+fn tcp_origin(host: &Host<String>, port: u16) -> String {
+    match host {
+        Host::Ipv6(ip) => format!("tcp://[{ip}]:{port}"),
+        other => format!("tcp://{other}:{port}"),
     }
 }
 
@@ -346,9 +470,9 @@ impl NetworkPolicy {
     /// Checks a URL before any lookup: scheme, credentials, allowlist, and
     /// the address of an IP-literal host.
     pub fn check_url(&self, url: &Url) -> Result<(), Denied> {
-        let https = match url.scheme() {
-            "https" => true,
-            "http" => false,
+        let scheme = match url.scheme() {
+            "https" => Scheme::Https,
+            "http" => Scheme::Http,
             other => return Err(Denied::Scheme(other.to_owned())),
         };
         if !url.username().is_empty() || url.password().is_some() {
@@ -359,7 +483,7 @@ impl NetworkPolicy {
         if !self
             .allow
             .iter()
-            .any(|rule| rule.matches(https, &host, port))
+            .any(|rule| rule.matches(scheme, &host, port))
         {
             return Err(Denied::NotAllowed(origin(url)));
         }
@@ -368,6 +492,52 @@ impl NetworkPolicy {
             Host::Ipv6(ip) => self.check_addr(IpAddr::V6(ip)),
             Host::Domain(_) => Ok(()),
         }
+    }
+
+    /// Whether any rule allows sockets at all (the capability exists).
+    pub fn allows_sockets(&self) -> bool {
+        self.allow.iter().any(|rule| rule.scheme == Scheme::Tcp)
+    }
+
+    /// Checks a socket destination before any lookup: a `tcp` rule must
+    /// match the host and port, and an IP-literal host must be an allowed
+    /// address. Returns the parsed host, which the caller resolves (or
+    /// connects to, for a literal). Hosts are parsed as URL hosts, so
+    /// `2130706433`, `0x7f.1` and `::ffff:127.0.0.1` are judged as the
+    /// loopback addresses they are.
+    pub fn check_tcp(&self, host: &str, port: u16) -> Result<Host<String>, Denied> {
+        let parsed = parse_host(host).ok_or(Denied::NoHost)?;
+        if !self
+            .allow
+            .iter()
+            .any(|rule| rule.matches(Scheme::Tcp, &host_ref(&parsed), port))
+        {
+            return Err(Denied::NotAllowed(tcp_origin(&parsed, port)));
+        }
+        match &parsed {
+            Host::Ipv4(ip) => self.check_addr(IpAddr::V4(*ip))?,
+            Host::Ipv6(ip) => self.check_addr(IpAddr::V6(*ip))?,
+            Host::Domain(_) => {}
+        }
+        Ok(parsed)
+    }
+
+    /// Whether `dns.lookup` may resolve a name: only names some rule allows
+    /// (for any scheme and port), so lookups cannot carry data to
+    /// arbitrary domains. The answer is still checked address by address.
+    pub fn check_lookup(&self, host: &str) -> Result<Host<String>, Denied> {
+        let parsed = parse_host(host).ok_or(Denied::NoHost)?;
+        if !self
+            .allow
+            .iter()
+            .any(|rule| rule.matches_host(&host_ref(&parsed)))
+        {
+            return Err(Denied::NotAllowed(match &parsed {
+                Host::Ipv6(ip) => format!("[{ip}]"),
+                other => other.to_string(),
+            }));
+        }
+        Ok(parsed)
     }
 
     /// An address may be connected to if it is public or explicitly allowed.
@@ -415,10 +585,38 @@ impl Default for NetworkLimits {
     }
 }
 
+/// Limits applied to outbound TCP sockets (`node:net`, `node:tls`).
+#[derive(Debug, Clone)]
+pub struct SocketLimits {
+    /// Open and connecting sockets per isolate; more fail at once with
+    /// `ERR_NEXTRS_NET_LIMIT`. The process as a whole never holds more than
+    /// `isolates` times this.
+    pub max_per_isolate: usize,
+    /// Connecting, per address tried.
+    pub connect_timeout: Duration,
+    /// Name lookups in flight across the process (each occupies a blocking
+    /// thread while `getaddrinfo` runs); more wait their turn.
+    pub max_dns_in_flight: usize,
+    /// Longest wait for one name lookup, queueing included.
+    pub dns_timeout: Duration,
+}
+
+impl Default for SocketLimits {
+    fn default() -> Self {
+        Self {
+            max_per_isolate: 64,
+            connect_timeout: Duration::from_secs(10),
+            max_dns_in_flight: 16,
+            dns_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NetworkConfig {
     pub policy: NetworkPolicy,
     pub limits: NetworkLimits,
+    pub sockets: SocketLimits,
     /// Certificate authorities trusted beside the built-in (Mozilla) roots,
     /// DER-encoded: a private CA, as Node's NODE_EXTRA_CA_CERTS adds one.
     /// Certificates are always verified (chain, name, validity).
@@ -426,6 +624,19 @@ pub struct NetworkConfig {
 }
 
 impl NetworkConfig {
+    /// The trust anchors for TLS: the built-in roots plus `extra_roots`.
+    pub(crate) fn root_store(&self) -> Result<rustls::RootCertStore, String> {
+        let mut roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        for der in &self.extra_roots {
+            roots
+                .add(rustls::pki_types::CertificateDer::from(der.clone()))
+                .map_err(|e| format!("extra CA certificate: {e}"))?;
+        }
+        Ok(roots)
+    }
+
     /// Adds every certificate of a PEM bundle as a trust anchor; returns
     /// how many. Refuses a bundle without certificates, or one a trust
     /// anchor cannot be made from.
@@ -602,7 +813,7 @@ struct PolicyResolver {
 }
 
 /// Name resolution: the system resolver, or a scripted one in tests.
-type Lookup = Arc<
+pub(crate) type Lookup = Arc<
     dyn Fn(
             String,
         ) -> std::pin::Pin<
@@ -611,7 +822,7 @@ type Lookup = Arc<
         + Sync,
 >;
 
-fn system_lookup() -> Lookup {
+pub(crate) fn system_lookup() -> Lookup {
     Arc::new(|host| {
         Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect()) })
     })
@@ -729,14 +940,7 @@ impl NetClient {
             .build()
             .map_err(|e| e.to_string())?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        for der in &config.extra_roots {
-            roots
-                .add(rustls::pki_types::CertificateDer::from(der.clone()))
-                .map_err(|e| format!("extra CA certificate: {e}"))?;
-        }
+        let roots = config.root_store()?;
         let mut tls = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
@@ -1286,6 +1490,190 @@ mod tests {
     }
 
     #[test]
+    fn tcp_rules_need_a_port_and_allow_only_sockets() {
+        let rule: AllowRule = "tcp://db.internal:5432".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://db.internal:5432");
+        assert_eq!(rule.scheme(), Scheme::Tcp);
+        let rule: AllowRule = "tcp://[2001:db8::7]:5432".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://[2001:db8::7]:5432");
+        let rule: AllowRule = "tcp://*.cache.example.net:6379".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://*.cache.example.net:6379");
+        // Port 80 stays explicit: tcp has no default port to elide.
+        let rule: AllowRule = "tcp://Example.COM:80".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://example.com:80");
+        let rule: AllowRule = "TCP://db.internal:5432".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://db.internal:5432");
+        // Numeric IPv4 forms normalise as URL hosts do.
+        let rule: AllowRule = "tcp://2130706433:6379".parse().unwrap();
+        assert_eq!(rule.to_string(), "tcp://127.0.0.1:6379");
+        for bad in [
+            "tcp://db.internal",
+            "tcp://db.internal:",
+            "tcp://db.internal:0",
+            "tcp://db.internal:65536",
+            "tcp://db.internal:5432/db",
+            "tcp://user@db.internal:5432",
+            "tcp://[::1]",
+            "tcp://*.com:5432",
+            "tcp://:5432",
+            "tcp://db.internal:5432?x",
+        ] {
+            assert!(bad.parse::<AllowRule>().is_err(), "{bad}");
+        }
+
+        // A tcp rule allows sockets to exactly that host and port, and
+        // never a request; an http(s) rule never allows a socket.
+        let p = policy(
+            &[
+                "tcp://db.internal:5432",
+                "api.example.com",
+                "tcp://*.cache.example.net:6379",
+            ],
+            &[],
+        );
+        assert!(p.allows_sockets());
+        assert!(!policy(&["api.example.com"], &[]).allows_sockets());
+        assert!(p.check_tcp("db.internal", 5432).is_ok());
+        assert!(p.check_tcp("DB.INTERNAL.", 5432).is_ok());
+        assert!(p.check_tcp("a.cache.example.net", 6379).is_ok());
+        for (host, port) in [
+            ("db.internal", 5433),
+            ("api.example.com", 443),
+            ("cache.example.net", 6379),
+            ("x.db.internal", 5432),
+        ] {
+            assert!(
+                matches!(p.check_tcp(host, port), Err(Denied::NotAllowed(_))),
+                "{host}:{port}"
+            );
+        }
+        assert!(matches!(
+            check(&p, "https://db.internal:5432/"),
+            Err(Denied::NotAllowed(_))
+        ));
+        assert!(matches!(
+            check(&p, "http://db.internal:5432/"),
+            Err(Denied::NotAllowed(_))
+        ));
+        assert_eq!(p.check_tcp("", 5432), Err(Denied::NoHost));
+        assert_eq!(p.check_tcp("db internal", 5432), Err(Denied::NoHost));
+    }
+
+    #[test]
+    fn tcp_ip_literals_are_checked_as_addresses() {
+        // Listing a loopback address by name allows the rule match, but the
+        // address itself needs --net-allow-addr, in every spelling.
+        let p = policy(
+            &[
+                "tcp://127.0.0.1:6379",
+                "tcp://[::1]:6379",
+                "tcp://169.254.169.254:80",
+            ],
+            &[],
+        );
+        for host in ["127.0.0.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1"] {
+            assert!(
+                matches!(
+                    p.check_tcp(host, 6379),
+                    Err(Denied::Address {
+                        class: "loopback",
+                        ..
+                    })
+                ),
+                "{host}: {:?}",
+                p.check_tcp(host, 6379)
+            );
+        }
+        // An IPv4-mapped IPv6 literal is another host than the IPv4 rule
+        // names (as for http rules); listed as such, it is judged by the
+        // embedded address.
+        assert!(matches!(
+            p.check_tcp("::ffff:127.0.0.1", 6379),
+            Err(Denied::NotAllowed(_))
+        ));
+        let mapped = policy(&["tcp://[::ffff:127.0.0.1]:6379"], &[]);
+        for host in ["::ffff:127.0.0.1", "[::ffff:127.0.0.1]"] {
+            assert!(
+                matches!(
+                    mapped.check_tcp(host, 6379),
+                    Err(Denied::Address {
+                        class: "loopback",
+                        ..
+                    })
+                ),
+                "{host}: {:?}",
+                mapped.check_tcp(host, 6379)
+            );
+        }
+        assert!(matches!(
+            p.check_tcp("::1", 6379),
+            Err(Denied::Address {
+                class: "loopback",
+                ..
+            })
+        ));
+        assert!(matches!(
+            p.check_tcp("[::1]", 6379),
+            Err(Denied::Address {
+                class: "loopback",
+                ..
+            })
+        ));
+        assert!(matches!(
+            p.check_tcp("169.254.169.254", 80),
+            Err(Denied::Address {
+                class: "link-local",
+                ..
+            })
+        ));
+        let p = policy(
+            &["tcp://127.0.0.1:6379", "tcp://[::1]:6379"],
+            &["127.0.0.0/8", "::1"],
+        );
+        assert_eq!(
+            p.check_tcp("127.0.0.1", 6379),
+            Ok(Host::Ipv4(Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            p.check_tcp("::1", 6379),
+            Ok(Host::Ipv6(Ipv6Addr::LOCALHOST))
+        );
+        // Unlisted literals are refused before the address check.
+        assert!(matches!(
+            p.check_tcp("127.0.0.2", 6379),
+            Err(Denied::NotAllowed(_))
+        ));
+        assert!(matches!(
+            p.check_tcp("0.0.0.0", 6379),
+            Err(Denied::NotAllowed(_))
+        ));
+    }
+
+    #[test]
+    fn lookups_are_allowed_only_for_listed_hosts() {
+        let p = policy(
+            &[
+                "tcp://db.internal:5432",
+                "api.example.com",
+                "*.cdn.example.net",
+            ],
+            &[],
+        );
+        assert!(p.check_lookup("db.internal").is_ok());
+        assert!(p.check_lookup("api.example.com").is_ok());
+        assert!(p.check_lookup("a.cdn.example.net").is_ok());
+        for host in [
+            "evil.example",
+            "cdn.example.net",
+            "sub.db.internal",
+            "",
+            "not a host",
+        ] {
+            assert!(p.check_lookup(host).is_err(), "{host}");
+        }
+    }
+
+    #[test]
     fn default_policy_denies_everything() {
         let policy = NetworkPolicy::default();
         assert!(matches!(
@@ -1468,7 +1856,7 @@ mod tests {
                 allow_addrs: vec!["127.0.0.1".parse().unwrap()],
             },
             limits: NetworkLimits::default(),
-            extra_roots: Vec::new(),
+            ..NetworkConfig::default()
         };
         NetClient::with_lookup(&config, Arc::new(Counters::default()), lookup).unwrap()
     }

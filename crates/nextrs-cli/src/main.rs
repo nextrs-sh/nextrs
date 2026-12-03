@@ -13,7 +13,7 @@ use nextrs_adapter::{
 };
 use nextrs_runtime::{
     AddrRange, AllowRule, CacheConfig, Executor, ExecutorConfig, Limits, NetworkConfig,
-    NetworkLimits, NetworkPolicy,
+    NetworkLimits, NetworkPolicy, SocketLimits,
 };
 use nextrs_server::{
     ForwardedHeaders, HttpMetrics, MetricsSources, ReclaimPolicy, ReclaimStats, ServeOptions,
@@ -360,14 +360,18 @@ fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
         .create(path)
 }
 
-/// Outbound `fetch`. Denied entirely unless `--net-allow` is given.
+/// Outbound `fetch` and TCP sockets. Denied entirely unless `--net-allow`
+/// is given.
 #[derive(clap::Args)]
-#[command(next_help_heading = "Outbound network (fetch)")]
+#[command(next_help_heading = "Outbound network (fetch, sockets)")]
 struct NetArgs {
-    /// Destination JavaScript may fetch (repeatable): `host`, `host:port`,
-    /// `scheme://host[:port]` or `*.domain`. Without a scheme only https;
-    /// without a port only the scheme's default. Hosts must also resolve to
-    /// public addresses (see --net-allow-addr).
+    /// Destination JavaScript may reach (repeatable). For fetch: `host`,
+    /// `host:port`, `scheme://host[:port]` or `*.domain` (without a scheme
+    /// only https; without a port only the scheme's default). For TCP
+    /// sockets (node:net, node:tls: database and Redis clients):
+    /// `tcp://host:port`, port mandatory. A fetch rule never allows a
+    /// socket, nor a socket rule a fetch. Hosts must also resolve to public
+    /// addresses (see --net-allow-addr).
     #[arg(long = "net-allow", value_name = "ORIGIN")]
     allow: Vec<String>,
     /// Non-public address or CIDR range that allowed hosts may resolve to
@@ -391,14 +395,28 @@ struct NetArgs {
     max_response: u64,
     /// PEM file of certificate authorities to trust beside the built-in
     /// roots (repeatable), as NODE_EXTRA_CA_CERTS does for next start: a
-    /// private CA for internal image or API hosts. Verification is never
-    /// turned off.
+    /// private CA for internal image, API or database hosts. Verification
+    /// is never turned off by this option.
     #[arg(long = "net-ca-file", value_name = "PEM")]
     ca_file: Vec<PathBuf>,
+    /// Open and connecting TCP sockets per isolate (node:net, node:tls);
+    /// the process never holds more than --isolates times this.
+    #[arg(long = "net-max-sockets", value_name = "COUNT", default_value_t = 64)]
+    max_sockets: usize,
+    /// Connect timeout per address tried for TCP sockets (and name lookups).
+    #[arg(
+        long = "net-connect-timeout",
+        value_name = "SECONDS",
+        default_value_t = 10.0
+    )]
+    connect_timeout: f64,
 }
 
 impl NetArgs {
     fn config(&self) -> Result<Option<NetworkConfig>, Box<dyn std::error::Error>> {
+        if self.max_sockets == 0 {
+            return Err("--net-max-sockets must be at least 1".into());
+        }
         if self.allow.is_empty() {
             if !self.allow_addr.is_empty() {
                 return Err("--net-allow-addr needs at least one --net-allow".into());
@@ -437,7 +455,13 @@ impl NetArgs {
                 max_response_bytes: self.max_response.max(1) * 1024 * 1024,
                 ..defaults
             },
-            extra_roots: Vec::new(),
+            sockets: SocketLimits {
+                max_per_isolate: self.max_sockets,
+                connect_timeout: positive(self.connect_timeout, "--net-connect-timeout")?,
+                dns_timeout: positive(self.connect_timeout, "--net-connect-timeout")?,
+                ..SocketLimits::default()
+            },
+            ..NetworkConfig::default()
         };
         for path in &self.ca_file {
             let pem = std::fs::read(path)

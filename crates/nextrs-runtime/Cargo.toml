@@ -60,8 +60,12 @@ base64ct = { version = "1", features = ["alloc"] }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 hkdf = "0.12"
-# glibc's mallinfo2 for the memory gauge (metrics.rs).
+# glibc's mallinfo2 for the memory gauge (metrics.rs); errno names for
+# socket errors (sockets.rs).
 libc = "0.2"
+# TCP keep-alive and half-close on outbound sockets (already in the lock
+# through tokio and hyper).
+socket2 = "0.6"
 multer = "3"
 zeroize = "1"
 
