@@ -850,6 +850,13 @@ impl SocketError {
                     "certificate signature failure".into(),
                 ),
                 C::BadEncoding => ("ERR_TLS_CERT", "certificate is not valid DER".into()),
+                C::Other(inner) if format!("{inner:?}").contains("CaUsedAsEndEntity") => (
+                    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+                    "the server presented a CA certificate as its own certificate (a self-signed \
+                     certificate trusted as its own CA); NextRS verifies a server certificate issued \
+                     by a CA (CA:FALSE) and does not accept the CA certificate itself"
+                        .into(),
+                ),
                 other => ("UNABLE_TO_VERIFY_LEAF_SIGNATURE", format!("{other:?}")),
             },
             rustls::Error::AlertReceived(alert) => {
