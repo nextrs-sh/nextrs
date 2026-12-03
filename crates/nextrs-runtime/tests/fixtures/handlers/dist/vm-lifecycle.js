@@ -29,6 +29,21 @@ exports.handler = async (req, res) => {
     return;
   }
 
+  // Busy inside a vm script: the stall watchdog terminates the isolate
+  // while the vm op is running the script (on the stack).
+  if (mode === "spin-in-vm") {
+    vm.runInNewContext("for (;;) {}", {});
+    res.end("unreachable");
+    return;
+  }
+  // Allocates inside a vm context until the heap limit replaces the
+  // isolate, with other contexts still holding pending work.
+  if (mode === "oom-in-vm") {
+    vm.runInNewContext("const keep = []; for (;;) keep.push(new Array(1e5).fill(1));", {});
+    res.end("unreachable");
+    return;
+  }
+
   unhandled.length = 0;
   const out = {};
 
