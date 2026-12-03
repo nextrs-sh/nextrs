@@ -40,35 +40,23 @@ pub(crate) async fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
     .ok()?
 }
 
-/// Content types as sent by `next start` (the `send` package) for the
-/// extensions Next.js emits; unknown extensions are served as bytes.
+/// The Content-Type `next start` sends for a file from `public/` or
+/// `/_next/static`: the `send` package's lookup (mime 1.6 plus the types
+/// Next.js adds; `crate::mime_types`, generated). As send's
+/// `mime.lookup`, the key is what follows the last `.`, `/` or `\\`,
+/// lowercased: a name without a dot is looked up whole.
 pub(crate) fn content_type(path: &Path) -> &'static str {
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("js" | "mjs") => "application/javascript; charset=UTF-8",
-        Some("css") => "text/css; charset=UTF-8",
-        Some("json" | "map") => "application/json; charset=UTF-8",
-        Some("html") => "text/html; charset=UTF-8",
-        Some("txt") => "text/plain; charset=UTF-8",
-        Some("xml") => "application/xml",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("avif") => "image/avif",
-        Some("ico") => "image/x-icon",
-        Some("woff2") => "font/woff2",
-        Some("woff") => "font/woff",
-        Some("ttf") => "font/ttf",
-        Some("otf") => "font/otf",
-        Some("wasm") => "application/wasm",
-        Some("rsc") => "text/x-component",
-        _ => "application/octet-stream",
-    }
+    let text = path.to_string_lossy();
+    let key = text
+        .rsplit(['.', '/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    crate::mime_types::MIME_TYPES
+        .binary_search_by(|(extension, _)| (*extension).cmp(key.as_str()))
+        .map_or(crate::mime_types::DEFAULT_TYPE, |i| {
+            crate::mime_types::MIME_TYPES[i].1
+        })
 }
 
 #[cfg(test)]
@@ -140,5 +128,32 @@ mod tests {
         assert_eq!(content_type(Path::new("x.CSS")), "text/css; charset=UTF-8");
         assert_eq!(content_type(Path::new("font.woff2")), "font/woff2");
         assert_eq!(content_type(Path::new("noext")), "application/octet-stream");
+        // Values send (Next.js 16.4.6) gives for these names.
+        for (name, expected) in [
+            ("doc.pdf", "application/pdf"),
+            ("clip.MP4", "video/mp4"),
+            ("site.webmanifest", "application/manifest+json"),
+            ("data.csv", "text/csv; charset=UTF-8"),
+            ("subs.vtt", "text/vtt; charset=UTF-8"),
+            ("x.rsc", "application/octet-stream"),
+            (".htaccess", "application/octet-stream"),
+            ("dir/json", "application/json; charset=UTF-8"),
+            ("feed.rss", "application/rss+xml"),
+            ("a.zip", "application/zip"),
+            ("img.apng", "image/apng"),
+            ("model.glb", "model/gltf-binary"),
+            ("page.htm", "text/html; charset=UTF-8"),
+            ("photo.avif", "image/avif"),
+            ("x.unknownext", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(Path::new(name)), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_mime_table_is_sorted_for_binary_search() {
+        let table = crate::mime_types::MIME_TYPES;
+        assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(table.iter().all(|(e, _)| *e == e.to_ascii_lowercase()));
     }
 }

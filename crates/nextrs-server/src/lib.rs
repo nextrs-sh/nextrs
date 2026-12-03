@@ -13,6 +13,7 @@ mod external;
 pub mod http_metrics;
 mod i18n;
 mod image;
+mod mime_types;
 mod native_budget;
 mod pages;
 #[cfg(feature = "negative-controls")]
