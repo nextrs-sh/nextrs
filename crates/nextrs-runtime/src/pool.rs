@@ -717,6 +717,9 @@ pub(crate) struct PoolInner {
     /// Shared by every isolate (one connection pool); `None` without a
     /// network configuration.
     pub net: Option<Arc<NetClient>>,
+    /// Shared by every isolate (policy, resolver, caps); `None` unless a
+    /// `tcp://` rule exists.
+    pub sockets: Option<Arc<crate::sockets::SocketHost>>,
     /// Shared by every isolate; `None` when disabled.
     pub cache: Option<Arc<CacheStore>>,
     /// Next.js requests to its own server, served in-process.
@@ -1295,6 +1298,9 @@ impl Executor {
             )),
             None => None,
         };
+        let sockets = config.network.as_ref().and_then(|network| {
+            crate::sockets::SocketHost::new(network, isolates, counters.clone())
+        });
         let cache = match &config.cache {
             Some(cache) => {
                 let build_id =
@@ -1339,6 +1345,7 @@ impl Executor {
             config,
             counters,
             net,
+            sockets,
             cache,
             internal: crate::internal::InternalRoute::default(),
             external: external_limit.map(crate::external::ExternalBudget::new),
@@ -1635,6 +1642,7 @@ fn supervise(
             crate::ops::HostServices {
                 counters: inner.counters.clone(),
                 net: inner.net.clone(),
+                sockets: inner.sockets.clone(),
                 cache: inner.cache.clone(),
                 internal: inner.internal.clone(),
                 policy: inner.fs_policy.clone(),

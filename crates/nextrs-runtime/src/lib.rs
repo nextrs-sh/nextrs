@@ -33,6 +33,7 @@ mod os_info;
 mod pool;
 mod response;
 mod sandbox;
+mod sockets;
 mod web_patches;
 mod webcrypto;
 mod worker;
@@ -65,8 +66,9 @@ pub use crate::metrics::{
 };
 pub use crate::modules::{CacheHandlerFile, cache_handler_files};
 pub use crate::net::{
-    AddrRange, AllowRule, Denied, NetworkConfig, NetworkLimits, NetworkPolicy, Upstream,
-    UpstreamBody, UpstreamBodyStream, UpstreamError, UpstreamRequest, UpstreamResponse,
+    AddrRange, AllowRule, Denied, NetworkConfig, NetworkLimits, NetworkPolicy, Scheme,
+    SocketLimits, Upstream, UpstreamBody, UpstreamBodyStream, UpstreamError, UpstreamRequest,
+    UpstreamResponse,
 };
 pub use crate::pool::{Executor, FailureReason, ReclaimLevel, ReclaimReport};
 pub use crate::response::{ResponseEvent, ResponseStream};

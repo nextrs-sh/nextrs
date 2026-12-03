@@ -2265,6 +2265,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "socket2",
  "spki",
  "tokio",
  "tracing",

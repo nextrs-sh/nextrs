@@ -833,7 +833,7 @@ async fn pages_on_demand_revalidation_with_one_slot() {
                 max_in_flight_per_isolate: 16,
                 pool_idle_timeout: Duration::from_secs(4),
             },
-            extra_roots: Vec::new(),
+            ..NetworkConfig::default()
         });
     })
     .await;

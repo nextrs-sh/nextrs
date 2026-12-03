@@ -36,6 +36,8 @@ pub(crate) struct BootConfig {
     pub fault_injection: bool,
     /// Outbound fetch is configured (the policy itself stays in Rust).
     pub network: bool,
+    /// Outbound TCP sockets are configured (a `tcp://` rule exists).
+    pub sockets: bool,
     /// The shared data cache is offered to Next.js as its cache handler.
     pub cache: bool,
     /// Bytes of decoded response-cache entries one isolate keeps for reuse
@@ -83,6 +85,8 @@ pub(crate) struct ReadySignal(pub Option<std::sync::mpsc::Sender<Result<(), Stri
 pub(crate) struct HostServices {
     pub counters: Arc<Counters>,
     pub net: Option<Arc<NetClient>>,
+    /// Outbound TCP sockets, if any `tcp://` rule allows them.
+    pub sockets: Option<Arc<crate::sockets::SocketHost>>,
     pub cache: Option<Arc<CacheStore>>,
     pub internal: crate::internal::InternalRoute,
     /// The read policy, computed once per pool (`PoolInner::fs_policy`).
@@ -164,6 +168,15 @@ deno_core::extension!(
         op_nextrs_fetch_write,
         op_nextrs_fetch_write_end,
         op_nextrs_fetch_close,
+        crate::sockets::op_nextrs_socket_open,
+        crate::sockets::op_nextrs_socket_connect,
+        crate::sockets::op_nextrs_socket_read,
+        crate::sockets::op_nextrs_socket_write,
+        crate::sockets::op_nextrs_socket_shutdown,
+        crate::sockets::op_nextrs_socket_close,
+        crate::sockets::op_nextrs_socket_set_keepalive,
+        crate::sockets::op_nextrs_socket_set_nodelay,
+        crate::sockets::op_nextrs_socket_count,
         op_nextrs_cache_get,
         op_nextrs_cache_set,
         op_nextrs_cache_revalidate,
@@ -206,6 +219,8 @@ deno_core::extension!(
         state.put(Requests::default());
         state.put(NetCapability(options.services.net));
         state.put(Fetches::default());
+        state.put(crate::sockets::SocketCapability(options.services.sockets));
+        state.put(crate::sockets::Sockets::default());
         state.put(CacheCapability(options.services.cache));
         state.put(crate::webcrypto::CryptoKeys::default());
         state.put(options.services.internal);

@@ -47,10 +47,22 @@ warning for any other address.
 ## Outbound network policy
 
 Network access is opt-in and checked in Rust. Without `--net-allow`, `fetch`
-fails and external rewrites answer `502`. With it, only the listed origins
+fails, external rewrites answer `502`, and TCP sockets (`node:net`) fail
+when they connect. With it, only the listed destinations
 are reachable, and only at public addresses unless `--net-allow-addr` names a
 range. Addresses are checked after DNS resolution, redirects are re-checked,
 and proxy environment variables are ignored.
+
+A rule allows one capability. `api.example.com` or `https://host:port`
+allows requests; `tcp://host:port` allows a raw TCP connection to exactly
+that host and port, for database and Redis clients. A
+request rule never allows a socket to the same host and port, and a socket
+rule never allows a request. Socket destinations are matched before any
+name lookup, every address in the answer is checked (one address that is
+not allowed refuses the whole answer), and the socket connects only to the
+checked addresses, so a changing DNS answer cannot redirect it. Sockets are
+bounded per isolate and per process (`--net-max-sockets`) and close with
+their isolate.
 
 Allow only what the application needs: an allowed destination receives
 whatever the application sends it.

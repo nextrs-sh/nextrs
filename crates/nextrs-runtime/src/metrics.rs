@@ -62,6 +62,24 @@ pub(crate) struct Counters {
     pub fetch_duration_buckets: [AtomicU64; FETCH_BUCKETS.len()],
     pub fetch_duration_micros: AtomicU64,
     pub fetch_duration_count: AtomicU64,
+    /// Outbound TCP sockets (`node:net`, `node:tls`): connects attempted
+    /// (including refused ones), their failures by reason, the open
+    /// sockets (plain and TLS, gauges), bytes moved, how sockets closed,
+    /// connections made with verification turned off by an operator
+    /// opt-in, connect time (TCP, plus the handshake for TLS), and name
+    /// lookups by outcome.
+    pub socket_connects: AtomicU64,
+    pub socket_failures: [AtomicU64; SOCKET_REASONS.len()],
+    pub sockets_open: AtomicU64,
+    pub sockets_open_tls: AtomicU64,
+    pub socket_bytes_read: AtomicU64,
+    pub socket_bytes_written: AtomicU64,
+    pub socket_closed: [AtomicU64; SOCKET_CLOSED_BY.len()],
+    pub socket_tls_insecure: AtomicU64,
+    pub socket_connect_buckets: [AtomicU64; FETCH_BUCKETS.len()],
+    pub socket_connect_micros: AtomicU64,
+    pub socket_connect_count: AtomicU64,
+    pub dns_lookups: [AtomicU64; DNS_RESULTS.len()],
     /// Requests forwarded for external rewrites (including refused ones).
     pub upstream_requests: AtomicU64,
     pub upstream_in_flight: AtomicU64,
@@ -111,6 +129,34 @@ pub(crate) const FETCH_TIMEOUT: usize = 4;
 pub(crate) const FETCH_TOO_LARGE: usize = 5;
 pub(crate) const FETCH_REDIRECT: usize = 6;
 pub(crate) const FETCH_ABORTED: usize = 7;
+/// Socket failure reasons (metric label values), indexed by `SOCKET_*`.
+pub(crate) const SOCKET_REASONS: [&str; 9] = [
+    "denied",
+    "dns",
+    "refused",
+    "timeout",
+    "unreachable",
+    "tls",
+    "limit",
+    "cancelled",
+    "error",
+];
+pub(crate) const SOCKET_DENIED: usize = 0;
+pub(crate) const SOCKET_DNS: usize = 1;
+pub(crate) const SOCKET_REFUSED: usize = 2;
+pub(crate) const SOCKET_TIMEOUT: usize = 3;
+pub(crate) const SOCKET_UNREACHABLE: usize = 4;
+pub(crate) const SOCKET_LIMIT: usize = 6; // 5 is "tls" (the TLS driver)
+pub(crate) const SOCKET_CANCELLED: usize = 7;
+pub(crate) const SOCKET_ERROR: usize = 8;
+/// Who closed a socket: JavaScript (`destroy`, `end` completed), the peer
+/// (EOF or reset), an I/O error, or the isolate going away with it open.
+pub(crate) const SOCKET_CLOSED_BY: [&str; 4] = ["local", "remote", "error", "isolate"];
+pub(crate) const CLOSED_LOCAL: usize = 0;
+pub(crate) const CLOSED_REMOTE: usize = 1;
+pub(crate) const CLOSED_ERROR: usize = 2;
+pub(crate) const CLOSED_ISOLATE: usize = 3;
+pub(crate) const DNS_RESULTS: [&str; 4] = ["ok", "denied", "not_found", "error"];
 /// Upper bounds (seconds) of the fetch duration histogram buckets.
 pub(crate) const FETCH_BUCKETS: [f64; 12] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
@@ -152,6 +198,27 @@ impl Counters {
         if let Some(counter) = self.upstream_failures.get(reason) {
             add(counter, 1);
         }
+    }
+
+    pub fn socket_failed(&self, reason: usize) {
+        if let Some(counter) = self.socket_failures.get(reason) {
+            add(counter, 1);
+        }
+    }
+
+    pub fn socket_closed(&self, by: usize) {
+        if let Some(counter) = self.socket_closed.get(by) {
+            add(counter, 1);
+        }
+    }
+
+    pub fn observe_socket_connect(&self, elapsed: std::time::Duration) {
+        let seconds = elapsed.as_secs_f64();
+        if let Some(bucket) = FETCH_BUCKETS.iter().position(|bound| seconds <= *bound) {
+            add(&self.socket_connect_buckets[bucket], 1);
+        }
+        add(&self.socket_connect_micros, elapsed.as_micros() as u64);
+        add(&self.socket_connect_count, 1);
     }
 
     pub fn observe_fetch(&self, elapsed: std::time::Duration) {
@@ -324,6 +391,24 @@ pub struct FetchSnapshot {
     pub duration_count: u64,
 }
 
+/// Outbound TCP socket counters (`node:net`, `node:tls`, `node:dns`).
+#[derive(Debug, Clone, Serialize)]
+pub struct SocketSnapshot {
+    pub connects: u64,
+    pub failures: Vec<(&'static str, u64)>,
+    pub open: u64,
+    pub open_tls: u64,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub closed: Vec<(&'static str, u64)>,
+    pub tls_insecure: u64,
+    /// Cumulative counts per `le` bound, as Prometheus histograms.
+    pub connect_buckets: Vec<(f64, u64)>,
+    pub connect_seconds_sum: f64,
+    pub connect_count: u64,
+    pub dns_lookups: Vec<(&'static str, u64)>,
+}
+
 /// External-rewrite forwarding counters.
 #[derive(Debug, Clone, Serialize)]
 pub struct UpstreamSnapshot {
@@ -376,6 +461,7 @@ pub struct MetricsSnapshot {
     pub memory_reclaim_seconds_total: f64,
     pub memory_reclaim_heap_released_bytes: u64,
     pub fetch: FetchSnapshot,
+    pub sockets: SocketSnapshot,
     pub upstream: UpstreamSnapshot,
     /// `None` when the shared cache is disabled.
     pub cache: Option<CacheSnapshot>,
@@ -567,6 +653,39 @@ impl MetricsSnapshot {
                     .collect(),
                 duration_seconds_sum: get(&counters.fetch_duration_micros) as f64 / 1e6,
                 duration_count: get(&counters.fetch_duration_count),
+            },
+            sockets: SocketSnapshot {
+                connects: get(&counters.socket_connects),
+                failures: SOCKET_REASONS
+                    .iter()
+                    .zip(&counters.socket_failures)
+                    .map(|(reason, counter)| (*reason, get(counter)))
+                    .collect(),
+                open: get(&counters.sockets_open),
+                open_tls: get(&counters.sockets_open_tls),
+                bytes_read: get(&counters.socket_bytes_read),
+                bytes_written: get(&counters.socket_bytes_written),
+                closed: SOCKET_CLOSED_BY
+                    .iter()
+                    .zip(&counters.socket_closed)
+                    .map(|(by, counter)| (*by, get(counter)))
+                    .collect(),
+                tls_insecure: get(&counters.socket_tls_insecure),
+                connect_buckets: FETCH_BUCKETS
+                    .iter()
+                    .zip(&counters.socket_connect_buckets)
+                    .scan(0, |total, (bound, counter)| {
+                        *total += get(counter);
+                        Some((*bound, *total))
+                    })
+                    .collect(),
+                connect_seconds_sum: get(&counters.socket_connect_micros) as f64 / 1e6,
+                connect_count: get(&counters.socket_connect_count),
+                dns_lookups: DNS_RESULTS
+                    .iter()
+                    .zip(&counters.dns_lookups)
+                    .map(|(result, counter)| (*result, get(counter)))
+                    .collect(),
             },
             upstream: UpstreamSnapshot {
                 requests: get(&counters.upstream_requests),
@@ -812,6 +931,7 @@ impl MetricsSnapshot {
             }
         }
         self.fetch.write_prometheus(&mut out);
+        self.sockets.write_prometheus(&mut out);
         self.upstream.write_prometheus(&mut out);
         if let Some(cache) = &self.cache {
             cache.write_prometheus(&mut out);
@@ -1087,6 +1207,74 @@ impl UpstreamSnapshot {
             let _ = writeln!(
                 out,
                 "nextrs_external_rewrite_failures_total{{reason=\"{reason}\"}} {value}"
+            );
+        }
+    }
+}
+
+impl SocketSnapshot {
+    fn write_prometheus(&self, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_connects_total Outbound TCP socket connects started, including refused ones.\n# TYPE nextrs_socket_connects_total counter\nnextrs_socket_connects_total {}",
+            self.connects
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_failures_total Outbound socket connect and I/O failures by reason.\n# TYPE nextrs_socket_failures_total counter"
+        );
+        for (reason, value) in &self.failures {
+            let _ = writeln!(
+                out,
+                "nextrs_socket_failures_total{{reason=\"{reason}\"}} {value}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_sockets_open Outbound TCP sockets held open by isolates.\n# TYPE nextrs_sockets_open gauge\nnextrs_sockets_open{{tls=\"false\"}} {}\nnextrs_sockets_open{{tls=\"true\"}} {}",
+            self.open, self.open_tls
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_bytes_total Bytes read from and written to outbound sockets (TLS: plaintext).\n# TYPE nextrs_socket_bytes_total counter\nnextrs_socket_bytes_total{{direction=\"read\"}} {}\nnextrs_socket_bytes_total{{direction=\"written\"}} {}",
+            self.bytes_read, self.bytes_written
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_closed_total Outbound sockets closed, by who closed them.\n# TYPE nextrs_socket_closed_total counter"
+        );
+        for (by, value) in &self.closed {
+            let _ = writeln!(out, "nextrs_socket_closed_total{{by=\"{by}\"}} {value}");
+        }
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_tls_insecure_total TLS connections made without certificate verification (operator opt-in).\n# TYPE nextrs_socket_tls_insecure_total counter\nnextrs_socket_tls_insecure_total {}",
+            self.tls_insecure
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_socket_connect_seconds Time to connect an outbound socket (TLS: including the handshake).\n# TYPE nextrs_socket_connect_seconds histogram"
+        );
+        for (bound, count) in &self.connect_buckets {
+            let _ = writeln!(
+                out,
+                "nextrs_socket_connect_seconds_bucket{{le=\"{bound}\"}} {count}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "nextrs_socket_connect_seconds_bucket{{le=\"+Inf\"}} {count}\nnextrs_socket_connect_seconds_sum {sum}\nnextrs_socket_connect_seconds_count {count}",
+            count = self.connect_count,
+            sum = self.connect_seconds_sum
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_dns_lookups_total dns.lookup calls by outcome.\n# TYPE nextrs_dns_lookups_total counter"
+        );
+        for (result, value) in &self.dns_lookups {
+            let _ = writeln!(
+                out,
+                "nextrs_dns_lookups_total{{result=\"{result}\"}} {value}"
             );
         }
     }
