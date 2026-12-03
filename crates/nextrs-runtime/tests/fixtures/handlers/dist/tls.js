@@ -142,6 +142,14 @@ const cases = {
     return { error: describe(error) };
   },
 
+  async caAsLeaf(h) {
+    const socket = tls.connect({ ...target(h, "x-tls-ca-as-leaf"), ca: pem(h, "x-ca"), servername: "localhost" });
+    socket.on("error", () => {});
+    const error = await failure(socket);
+    await closed(socket);
+    return { error: describe(error) };
+  },
+
   async otherCa(h) {
     const socket = tls.connect({ ...target(h, "x-tls"), ca: pem(h, "x-other-ca") });
     socket.on("error", () => {});
