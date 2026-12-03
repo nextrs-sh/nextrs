@@ -361,3 +361,110 @@ async fn application_code_only_reaches_granted_capabilities() {
     );
     expect("crypto-hmac", "ok:InKOg_ANwCSyMVWw_TaA913nV49-eikir4WnCmri");
 }
+
+/// node:diagnostics_channel with Node's semantics (channels, stores,
+/// tracing channels), node:constants and buffer.constants with this
+/// platform's values, node:os host values (a path is not a permission),
+/// and Node's shape for the modules NextRS does not implement: members
+/// exist (feature detection), constants are real, calls throw
+/// ERR_NEXTRS_UNSUPPORTED, unknown names read as undefined.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_builtins_follow_node() {
+    let executor = executor();
+    let response = collect(&executor, request("node-builtins.js", &[])).await;
+    assert_eq!(
+        response.status, 200,
+        "{} {:?}",
+        response.body, response.error
+    );
+    let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let expect = |key: &str, value: serde_json::Value| assert_eq!(out[key], value, "{key}: {out}");
+    use serde_json::json;
+    expect("sameChannel", json!(true));
+    expect("before", json!([false, false]));
+    expect("after", json!([true, true]));
+    expect("seen", json!([[{ "n": 1 }, "nextrs:test"]]));
+    expect("unsubscribed", json!([true, false, false]));
+    expect("badSubscriber", json!("ERR_INVALID_ARG_TYPE"));
+    expect("badName", json!("ERR_INVALID_ARG_TYPE"));
+    expect("afterThrow", json!(["x"]));
+    expect("reported", json!("subscriber"));
+    expect("inStore", json!({ "wrapped": "m" }));
+    expect("outsideStore", json!(null));
+    expect("unbound", json!([true, false]));
+    expect(
+        "traceNames",
+        json!([
+            "tracing:nextrs:trace:start",
+            "tracing:nextrs:trace:end",
+            "tracing:nextrs:trace:asyncStart",
+            "tracing:nextrs:trace:asyncEnd",
+            "tracing:nextrs:trace:error"
+        ]),
+    );
+    expect("noSubscribersSync", json!(5));
+    expect("sync", json!(5));
+    expect("syncError", json!("E_SYNC"));
+    expect("promise", json!(42));
+    expect("promiseError", json!("async boom"));
+    expect("callback", json!(10));
+    // Node's publication order for each trace method.
+    expect(
+        "traceEvents",
+        json!([
+            ["start", null],
+            ["end", 5],
+            ["start", null],
+            ["error", "sync boom"],
+            ["end", "sync boom"],
+            ["start", null],
+            ["end", null],
+            ["asyncStart", 42],
+            ["asyncEnd", 42],
+            ["start", null],
+            ["end", null],
+            ["error", "async boom"],
+            ["asyncStart", "async boom"],
+            ["asyncEnd", "async boom"],
+            ["start", null],
+            ["end", null],
+            ["asyncStart", 10],
+            ["asyncEnd", 10]
+        ]),
+    );
+    expect("unsubscribedTrace", json!(true));
+    expect("traceHasSubscribers", json!(false));
+    expect("constants", json!([2, 15, 0, "number"]));
+    expect("bufferConstants", json!(["number", 536870888]));
+    expect(
+        "os",
+        json!({
+            "hostname": true, "release": true, "homedir": true, "cpus": true,
+            "signals": 9, "errno": 2, "totalmem": "ERR_NEXTRS_UNSUPPORTED", "unknown": null
+        }),
+    );
+    expect("homedirRead", json!("EACCES"));
+    expect(
+        "shaped",
+        json!({
+            "httpRequestType": "function", "httpHasRequest": true, "httpStatus": "Not Found",
+            "httpMethods": true, "httpUnknown": null, "httpUnknownIn": false,
+            "httpRequestCall": "ERR_NEXTRS_UNSUPPORTED", "netConnect": "ERR_NEXTRS_UNSUPPORTED",
+            "netSocket": "ERR_NEXTRS_UNSUPPORTED", "dnsNodata": "ENODATA",
+            "dnsPromisesLookup": "function", "tlsRootCertificates": "ERR_NEXTRS_UNSUPPORTED",
+            "keys": true
+        }),
+    );
+    // node:assert is itself a function, as in Node; using it throws.
+    expect(
+        "assert",
+        json!([
+            "function",
+            "ERR_NEXTRS_UNSUPPORTED",
+            "function",
+            "ERR_NEXTRS_UNSUPPORTED"
+        ]),
+    );
+    expect("sys", json!(true));
+    expect("console", json!(true));
+}
