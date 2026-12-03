@@ -19,6 +19,14 @@
   const { core, ops, boot, unsupported, NextRSUnsupportedError } = internal;
   const vendor = globalThis.__nextrsVendor;
   delete globalThis.__nextrsVendor;
+  // The exported members of Node.js's own modules for those NextRS does
+  // not implement or implements in part (node-shapes.js, generated from
+  // the Node.js version NextRS reports). Parsed on first use.
+  const shapesJson = globalThis.__nextrsNodeShapesJson;
+  delete globalThis.__nextrsNodeShapesJson;
+  let shapesTable;
+  const shapesData = () => (shapesTable ??= JSON.parse(shapesJson));
+  const shapeOf = (name) => shapesData().shapes[name];
 
   const { Buffer } = vendor.buffer;
   const EventEmitter = vendor.events;
@@ -349,22 +357,52 @@
     });
   }
 
-  // Modules NextRS does not implement at all: requiring them works (Next
-  // requires some eagerly), every use throws.
+  // Modules NextRS does not implement: requiring them works (Next requires
+  // some eagerly), and the module has Node's shape. The members Node
+  // exports exist: functions and classes throw NextRSUnsupportedError when
+  // called or constructed, constants carry Node's values, object members
+  // are shaped the same way, and large data NextRS does not provide
+  // throws when read. Any other name reads as undefined, as in Node. So
+  // feature detection sees Node's API (`typeof http.request`), and every
+  // use that needs the missing implementation fails loudly.
+  function shapedMember(path, key, member) {
+    switch (member.kind) {
+      case "function":
+      case "class": {
+        const fn = function () {
+          return unsupported(`node:${path}`, key);
+        };
+        Object.defineProperty(fn, "name", { value: key });
+        return { value: fn };
+      }
+      case "value":
+        return { value: structuredClone(member.value) };
+      case "object":
+        return { value: shapedObject(`${path}.${key}`, member.members) };
+      default:
+        return {
+          get() {
+            return unsupported(`node:${path}`, key);
+          },
+        };
+    }
+  }
+  function shapedObject(path, members, callable = false) {
+    const out = callable
+      ? function () {
+          return unsupported(`node:${path}`);
+        }
+      : {};
+    for (const [key, member] of Object.entries(members)) {
+      const { value, get } = shapedMember(path, key, member);
+      Object.defineProperty(out, key, get ? { get, enumerable: true, configurable: true } : { value, enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
   function unsupportedModule(name) {
-    const fail = (member) =>
-      function unsupportedMember() {
-        return unsupported(`node:${name}`, member);
-      };
-    return new Proxy(Object.create(null), {
-      get(_target, key) {
-        if (typeof key === "symbol" || IGNORED_MEMBERS.has(key)) return undefined;
-        return fail(key);
-      },
-      has() {
-        return false;
-      },
-    });
+    const shape = shapeOf(name);
+    if (!shape) throw new TypeError(`no Node.js shape for node:${name}`);
+    return observed(name, shapedObject(name, shape, shapesData().callable.includes(name)));
   }
 
   // --- errors -----------------------------------------------------------
@@ -1795,13 +1833,255 @@
   })();
 
   // --- registry -----------------------------------------------------------
+  // --- diagnostics_channel ---------------------------------------------
+  // Node.js's lib/diagnostics_channel.js semantics (Node 22): named
+  // channels with subscribers, store bindings run through
+  // AsyncLocalStorage, and tracing channels. Channels are per isolate here
+  // (per process in Node). A channel stays registered while it has
+  // subscribers or bound stores; otherwise it is held weakly, as in Node,
+  // so that dynamically named channels do not accumulate.
+  const diagnosticsChannel = (() => {
+    const invalidArg = (name, expected, value) =>
+      Object.assign(new TypeError(`The "${name}" argument must be ${expected}. Received ${value === null ? "null" : typeof value}`), {
+        code: "ERR_INVALID_ARG_TYPE",
+      });
+    const validateFunction = (value, name) => {
+      if (typeof value !== "function") throw invalidArg(name, "of type function", value);
+    };
+    const registry = new Map(); // name -> WeakRef<Channel>
+    const held = new Set(); // channels with subscribers or stores
+    const cleanup = new FinalizationRegistry((name) => {
+      if (registry.get(name)?.deref() === undefined) registry.delete(name);
+    });
+    const report = (error) => process.nextTick(() => {
+      throw error;
+    });
+
+    class Channel {
+      #subscribers = [];
+      #stores = new Map();
+      constructor(name) {
+        this.name = name;
+      }
+      #update() {
+        if (this.#subscribers.length > 0 || this.#stores.size > 0) held.add(this);
+        else held.delete(this);
+      }
+      get hasSubscribers() {
+        return this.#subscribers.length > 0 || this.#stores.size > 0;
+      }
+      subscribe(subscription) {
+        validateFunction(subscription, "subscription");
+        this.#subscribers = [...this.#subscribers, subscription];
+        this.#update();
+      }
+      unsubscribe(subscription) {
+        const index = this.#subscribers.indexOf(subscription);
+        if (index === -1) return false;
+        this.#subscribers = this.#subscribers.toSpliced(index, 1);
+        this.#update();
+        return true;
+      }
+      bindStore(store, transform) {
+        this.#stores.set(store, transform);
+        this.#update();
+      }
+      unbindStore(store) {
+        if (!this.#stores.delete(store)) return false;
+        this.#update();
+        return true;
+      }
+      publish(data) {
+        for (const onMessage of this.#subscribers) {
+          try {
+            onMessage(data, this.name);
+          } catch (error) {
+            report(error);
+          }
+        }
+      }
+      runStores(data, fn, thisArg, ...args) {
+        let run = () => {
+          this.publish(data);
+          return Reflect.apply(fn, thisArg, args);
+        };
+        for (const [store, transform] of this.#stores) {
+          const next = run;
+          run = () => {
+            let context;
+            try {
+              context = transform ? transform(data) : data;
+            } catch (error) {
+              report(error);
+              return next();
+            }
+            return store.run(context, next);
+          };
+        }
+        return run();
+      }
+    }
+
+    function channel(name) {
+      if (typeof name !== "string" && typeof name !== "symbol") throw invalidArg("channel", "of type string or symbol", name);
+      const existing = registry.get(name)?.deref();
+      if (existing) return existing;
+      const created = new Channel(name);
+      registry.set(name, new WeakRef(created));
+      cleanup.register(created, name);
+      return created;
+    }
+
+    const TRACE_EVENTS = ["start", "end", "asyncStart", "asyncEnd", "error"];
+    class TracingChannel {
+      constructor(nameOrChannels) {
+        if (typeof nameOrChannels === "string") {
+          for (const event of TRACE_EVENTS) this[event] = channel(`tracing:${nameOrChannels}:${event}`);
+        } else if (nameOrChannels !== null && typeof nameOrChannels === "object") {
+          for (const event of TRACE_EVENTS) {
+            const value = nameOrChannels[event];
+            if (!(value instanceof Channel)) throw invalidArg(`nameOrChannels.${event}`, "an instance of Channel", value);
+            this[event] = value;
+          }
+        } else {
+          throw invalidArg("nameOrChannels", "of type string or an instance of TracingChannel or Object", nameOrChannels);
+        }
+      }
+      get hasSubscribers() {
+        return TRACE_EVENTS.some((event) => this[event].hasSubscribers);
+      }
+      subscribe(handlers) {
+        for (const event of TRACE_EVENTS) if (handlers[event]) this[event].subscribe(handlers[event]);
+      }
+      unsubscribe(handlers) {
+        let done = true;
+        for (const event of TRACE_EVENTS) {
+          if (handlers[event] && !this[event].unsubscribe(handlers[event])) done = false;
+        }
+        return done;
+      }
+      traceSync(fn, context = {}, thisArg, ...args) {
+        if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
+        const { start, end, error } = this;
+        return start.runStores(context, () => {
+          try {
+            const result = Reflect.apply(fn, thisArg, args);
+            context.result = result;
+            return result;
+          } catch (err) {
+            context.error = err;
+            error.publish(context);
+            throw err;
+          } finally {
+            end.publish(context);
+          }
+        });
+      }
+      tracePromise(fn, context = {}, thisArg, ...args) {
+        if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
+        const { start, end, asyncStart, asyncEnd, error } = this;
+        function resolve(result) {
+          context.result = result;
+          asyncStart.publish(context);
+          asyncEnd.publish(context);
+          return result;
+        }
+        function reject(err) {
+          context.error = err;
+          error.publish(context);
+          asyncStart.publish(context);
+          asyncEnd.publish(context);
+          return Promise.reject(err);
+        }
+        return start.runStores(context, () => {
+          try {
+            let promise = Reflect.apply(fn, thisArg, args);
+            if (!(promise instanceof Promise)) promise = Promise.resolve(promise);
+            return promise.then(resolve, reject);
+          } catch (err) {
+            context.error = err;
+            error.publish(context);
+            throw err;
+          } finally {
+            end.publish(context);
+          }
+        });
+      }
+      traceCallback(fn, position = -1, context = {}, thisArg, ...args) {
+        if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
+        const { start, end, asyncStart, asyncEnd, error } = this;
+        const callback = args.at(position);
+        validateFunction(callback, "callback");
+        function wrappedCallback(err, res) {
+          if (err) {
+            context.error = err;
+            error.publish(context);
+          } else {
+            context.result = res;
+          }
+          return asyncStart.runStores(context, () => {
+            try {
+              return Reflect.apply(callback, this, arguments);
+            } finally {
+              asyncEnd.publish(context);
+            }
+          });
+        }
+        args.splice(position, 1, wrappedCallback);
+        return start.runStores(context, () => {
+          try {
+            return Reflect.apply(fn, thisArg, args);
+          } catch (err) {
+            context.error = err;
+            error.publish(context);
+            throw err;
+          } finally {
+            end.publish(context);
+          }
+        });
+      }
+    }
+
+    return {
+      channel,
+      hasSubscribers: (name) => registry.get(name)?.deref()?.hasSubscribers ?? false,
+      subscribe(name, subscription) {
+        channel(name).subscribe(subscription);
+      },
+      unsubscribe(name, subscription) {
+        const existing = registry.get(name)?.deref();
+        return existing ? existing.unsubscribe(subscription) : false;
+      },
+      tracingChannel: (nameOrChannels) => new TracingChannel(nameOrChannels),
+      Channel,
+    };
+  })();
+
   const implemented = {
     async_hooks: () => strict("async_hooks", asyncHooks),
     buffer: () =>
       // An ordinary object, as Node's: libraries call buffer.hasOwnProperty
       // (safer-buffer, inside the iconv-lite Next's body parser bundles).
-      strict("buffer", Object.assign({}, vendor.buffer, { Buffer, atob, btoa, Blob, File, isUtf8, isAscii })),
+      strict(
+        "buffer",
+        Object.assign({}, vendor.buffer, {
+          Buffer,
+          atob,
+          btoa,
+          Blob,
+          File,
+          isUtf8,
+          isAscii,
+          // This runtime's limits: the vendored Buffer's kMaxLength, and
+          // V8's longest string on 64-bit platforms.
+          constants: Object.freeze({ MAX_LENGTH: vendor.buffer.kMaxLength, MAX_STRING_LENGTH: (1 << 29) - 24 }),
+        }),
+      ),
+    // Node's values for this platform (the deprecated union of os, fs and
+    // crypto constants), from the generated shapes.
+    constants: () => strict("constants", shapedObject("constants", shapeOf("constants"))),
     crypto: () => strict("crypto", crypto),
+    diagnostics_channel: () => strict("diagnostics_channel", diagnosticsChannel),
     events: () => observed("events", events),
     fs: () => strict("fs", fs),
     "fs/promises": () => strict("fs/promises", fsPromises),
@@ -1827,37 +2107,45 @@
   };
   for (const [name, factory] of Object.entries(implemented)) BUILTINS.set(name, factory);
   for (const name of [
-    "assert", "assert/strict", "child_process", "cluster", "console", "constants", "dgram",
-    "diagnostics_channel", "dns", "dns/promises", "domain", "http", "http2", "https", "net",
-    "punycode", "readline", "repl", "sqlite", "sys", "test", "tls", "trace_events",
-    "v8", "wasi",
+    "assert", "assert/strict", "child_process", "cluster", "dgram", "dns", "dns/promises",
+    "domain", "http", "http2", "https", "net", "punycode", "readline", "readline/promises",
+    "repl", "sqlite", "test", "tls", "trace_events", "v8", "wasi",
   ]) {
     BUILTINS.set(name, () => unsupportedModule(name));
   }
-  // node:os: only what describes the runtime as process already does (the
-  // values NextRS reports for process.platform and process.arch). Host
-  // details (hostname, user, CPUs, memory, network interfaces, temp and
-  // home directories) are not the application's to read: calling them
-  // throws NextRSUnsupportedError, except homedir, which libraries probe
-  // for (`os.homedir || fallback`, OpenTelemetry's instrumentation loader
-  // does): it reads as undefined, with a diagnostic, so they fall back.
+  // node:os: the runtime's own description (as process reports it), the
+  // host facts Node reads the same way (hostname, kernel release, home
+  // directory, CPUs: from the host, not the container's CPU quota), and
+  // Node's constants for this platform. Returning a path grants no access
+  // to it. Other host details (memory, network interfaces, user, load,
+  // uptime, temp directory) are not implemented: calling them throws
+  // NextRSUnsupportedError.
   const os = {
     EOL: "\n",
     platform: () => process.platform,
     arch: () => process.arch,
     type: () => (process.platform === "linux" ? "Linux" : process.platform === "darwin" ? "Darwin" : "Windows_NT"),
     endianness: () => "LE",
-    constants: Object.freeze({ signals: Object.freeze({}), errno: Object.freeze({}) }),
+    hostname: () => ops.op_nextrs_os_hostname(),
+    release: () => ops.op_nextrs_os_release(),
+    homedir: () => ops.op_nextrs_os_homedir(),
+    cpus: () => ops.op_nextrs_os_cpus(),
+    get constants() {
+      const value = structuredClone(shapeOf("os").constants.value);
+      Object.defineProperty(os, "constants", { value, enumerable: true });
+      return value;
+    },
   };
-  // A module NextRS implements in part: `object`'s members, `absent` ones
-  // read as undefined (with a diagnostic) for libraries that probe for
-  // them, every other member throws NextRSUnsupportedError when called.
+  // A module NextRS implements in part: `object`'s members; the members
+  // Node has and NextRS lacks follow Node's shape (see unsupportedModule),
+  // `absent` ones read as undefined (with a diagnostic) for libraries that
+  // probe for them; other names read as undefined, as in Node.
   function partialModule(name, object, absent = new Set()) {
-    const missing = unsupportedModule(name);
+    const shape = shapeOf(name) ?? {};
+    const missing = shapedObject(name, Object.fromEntries(Object.entries(shape).filter(([key]) => !(key in object) && !absent.has(key))));
     return new Proxy(object, {
       get(target, key, receiver) {
         if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver);
-        if (IGNORED_MEMBERS.has(key)) return undefined;
         if (absent.has(key)) {
           const member = `node:${name}.${key}`;
           if (!reported.has(member)) {
@@ -1869,7 +2157,13 @@
         return missing[key];
       },
       has(target, key) {
-        return key in target;
+        return key in target || key in missing;
+      },
+      ownKeys(target) {
+        return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(missing)])];
+      },
+      getOwnPropertyDescriptor(target, key) {
+        return Reflect.getOwnPropertyDescriptor(target, key) ?? Reflect.getOwnPropertyDescriptor(missing, key);
       },
     });
   }
@@ -2082,7 +2376,12 @@
     };
   }
   BUILTINS.set("zlib", () => partialModule("zlib", zlib));
-  BUILTINS.set("os", () => partialModule("os", os, new Set(["homedir"])));
+  BUILTINS.set("os", () => partialModule("os", os));
+  // The global console (Node's module is that object); members it lacks
+  // (Console) follow Node's shape.
+  BUILTINS.set("console", () => partialModule("console", globalThis.console));
+  // Node's deprecated alias of util.
+  BUILTINS.set("sys", () => loadBuiltin("util"));
   // node:tty: no stream of the runtime is a terminal (process.stdout and
   // stderr say isTTY: false); logging libraries ask before using colors.
   BUILTINS.set("tty", () => partialModule("tty", { isatty: () => false }));

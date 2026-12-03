@@ -41,6 +41,11 @@ const SCRIPTS: &[(&str, &str)] = &[
         "ext:nextrs/02_webcrypto.js",
         include_str!("../js/02_webcrypto.js"),
     ),
+    // Generated (scripts/node-builtin-shapes.mjs); read by 02_node.js.
+    (
+        "ext:nextrs/node-shapes.js",
+        include_str!("../js/node-shapes.js"),
+    ),
     ("ext:nextrs/02_node.js", include_str!("../js/02_node.js")),
     (
         "ext:nextrs/03_server.js",

@@ -255,11 +255,24 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer. Node's
-  network modules (`http`, `https`, `net`, `dns`; use `fetch`), `zlib`
+  network modules (`http`, `https`, `net`, `tls`, `dns`; use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
-  codecs work), `child_process`, `worker_threads`, `vm` and native addons
-  are unavailable, and so are database drivers that need TCP sockets
-  (Auth.js database adapters, email providers). Web Crypto has PBKDF2
+  codecs work), `child_process`, `worker_threads` and native addons are
+  unavailable, and so are database drivers that need TCP sockets
+  (Auth.js database adapters, email providers). `vm` runs scripts in a new
+  context (`runInNewContext`; the sandbox is copied in and out, not
+  contextified). A module NextRS does not implement still has Node's
+  shape (the members of the Node.js version NextRS reports): its functions
+  and classes exist and throw `ERR_NEXTRS_UNSUPPORTED` when used, its
+  constants have Node's values, and other names read as `undefined`, as in
+  Node; so feature checks such as `typeof http.request` see Node's API.
+  `diagnostics_channel` is implemented as in Node (channels, stores,
+  tracing channels), per isolate. `constants` and `os.constants` have this
+  platform's values. `os.hostname()`, `os.release()`, `os.homedir()` and
+  `os.cpus()` return the host's values (the CPUs of the host, not a
+  container's CPU quota); a path returned this way grants no access to it.
+  Other `os` host details (memory, network interfaces, user, load) are not
+  implemented. Web Crypto has PBKDF2
   (`deriveBits` from a raw key) but no ECDH, RSA-OAEP, AES-KW, `deriveKey`
   or key wrapping, no P-521 (ES512), no RSA key generation, and refuses RSA
   keys under 2048 bits.
