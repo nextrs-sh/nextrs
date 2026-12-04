@@ -367,8 +367,10 @@ function startServer(name, port) {
     ];
     child = spawn(args.nextrs, [
       "start", fixture, "--port", String(port), "--js-runtime", "embedded-v8", "--isolates", isolates,
-      // Loading Next's bundles can take over the default 60 s on a loaded host.
-      "--js-stall-timeout", String(stallTimeout), "--js-bootstrap-timeout", "300", "--shutdown-grace", "5",
+      // Loading Next's bundles can take over the default 60 s on a loaded
+      // host, and so can a commit on a slow disk: next start has no request
+      // deadline, NextRS's default is 60 s.
+      "--js-stall-timeout", String(stallTimeout), "--js-bootstrap-timeout", "300", "--request-timeout", "300", "--shutdown-grace", "5",
       ...Object.keys(appEnv).flatMap((k) => ["--js-env", k]), ...netArgs,
     ], { env, stdio: ["ignore", "pipe", "pipe"] });
   }
@@ -494,7 +496,16 @@ async function replacement(port, isolates) {
   const owned = (counts, iso) => Object.fromEntries(Object.entries(counts).filter(([k]) => k.endsWith(`.${iso}`)));
   const targetBefore = Object.fromEntries(["pg", "mysql", "mongo"].map((db) => [db, sumPrefix(owned(before[db], target), "ecodb.")]));
   const spin = await getJson(port, "/api/spin?ms=180000", 300_000);
-  const replacedBy = (await getJson(port, "/api/health")).body.iso;
+  // The replacement isolate: the first answer from an isolate id not seen
+  // before (with several isolates, a surviving one may answer while the
+  // replaced one starts).
+  const knownIsos = new Set(["pg", "mysql", "mongo"].flatMap((db) => Object.keys(before[db]).map((k) => k.split(".").pop())));
+  knownIsos.add(target);
+  let replacedBy = null;
+  for (const until = Date.now() + 300_000; Date.now() < until; await sleep(250)) {
+    const iso = (await getJson(port, "/api/health", 10_000)).body.iso;
+    if (iso && !knownIsos.has(iso)) { replacedBy = iso; break; }
+  }
   // The replaced isolate's connections close; the others' stay.
   const targetAfter = {};
   for (const db of ["pg", "mysql", "mongo"]) {
@@ -517,7 +528,7 @@ async function replacement(port, isolates) {
   const newIsolateConnections = Object.fromEntries(["pg", "mysql", "mongo"].map((db) => [db, sumPrefix(owned(newIso[db], replacedBy), "ecodb.")]));
   const result = {
     spinStatus: spin.status,
-    replaced: replacedBy !== target,
+    replaced: replacedBy !== null,
     targetHadConnections: Object.fromEntries(Object.entries(targetBefore).map(([k, v]) => [k, v > 0])),
     targetConnectionsAfter: targetAfter,
     survivorsUnchanged,
@@ -607,7 +618,11 @@ function oracle(record) {
       expect(r.targetConnectionsAfter[db] === 0, `replacement: ${r.targetConnectionsAfter[db]} ${db} connection(s) of the replaced isolate still open`);
     }
     expect(r.survivorsUnchanged, "replacement: other isolates' connections changed");
-    for (const [pkg, v] of Object.entries(r.serves)) expect(v.ok, `replacement: ${pkg} failed on the new isolate: ${JSON.stringify(v.error)}`);
+    for (const [pkg, v] of Object.entries(r.serves)) {
+      expect(v.ok, `replacement: ${pkg} failed on the new isolate: ${JSON.stringify(v.error)}`);
+      expect(v.onNewIsolate, `replacement: ${pkg} was not served by the new isolate`);
+    }
+    for (const db of ["pg", "mysql", "mongo"]) expect(r.newIsolateHasConnections[db], `replacement: the new isolate opened no ${db} connection`);
   }
   const sh = record.shutdown;
   expect(sh.exitedWithin30s, "shutdown: the server did not exit within 30 s of SIGTERM");
