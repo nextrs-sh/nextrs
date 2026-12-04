@@ -164,14 +164,19 @@ out="$(cd "$out" && pwd)"
 # A base whose ports are all free (and none of them a system listener such
 # as systemd-resolved's LLMNR on 5355, which accepts but never answers).
 port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# NEXTRS_COMPAT_PORT_BASE fixes the first of the ten ports instead (to keep
+# several runs on one host apart); they must be free.
 for _ in $(seq 1 50); do
-  base_port=$((5100 + RANDOM % 600))
+  base_port=${NEXTRS_COMPAT_PORT_BASE:-$((5100 + RANDOM % 600))}
   free=1
   for offset in $(seq 0 9); do
     if port_in_use $((base_port + offset)); then free=0; break; fi
   done
-  [[ $free == 1 ]] && break
+  [[ $free == 1 || -n "${NEXTRS_COMPAT_PORT_BASE:-}" ]] && break
 done
+if [[ -n "${NEXTRS_COMPAT_PORT_BASE:-}" && $free != 1 ]]; then
+  echo "NEXTRS_COMPAT_PORT_BASE: ports $base_port-$((base_port + 9)) are not all free" >&2; exit 2
+fi
 next_port=$base_port
 nextrs_port=$((base_port + 1))
 # The data-fetching fixtures' upstream API (tests/compat/upstream.mjs), and

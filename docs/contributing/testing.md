@@ -61,6 +61,9 @@ Pages Router, hybrid and i18n fixtures with the deployment adapter and runs
 the same suites on those builds (next start serving the same build).
 `--deployment-id ID` builds every fixture with `NEXT_DEPLOYMENT_ID=ID`
 (starting `next start` with it too) and adds the deployment ID suites.
+The suite listens on ten consecutive ports from a random free base;
+`NEXTRS_COMPAT_PORT_BASE=PORT` fixes the base instead, to keep several runs
+on one host apart (the ten ports must be free).
 
 | Suite | What it checks |
 |---|---|
