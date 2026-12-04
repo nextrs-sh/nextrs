@@ -518,7 +518,16 @@ async function replacement(port, isolates) {
   }
   const after = await allCounts();
   const others = (counts) => Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(`.${target}`)));
-  const survivorsUnchanged = ["pg", "mysql", "mongo"].every((db) => JSON.stringify(others(before[db])) === JSON.stringify(others(after[db])));
+  // The SQL pools here never close idle connections (idleTimeoutMillis: 0,
+  // a long idleTimeout), so the surviving isolates' PostgreSQL and MySQL
+  // connections must be exactly as before. The MongoDB driver opens and
+  // recycles its own monitoring connections on its schedule, which
+  // $currentOp counts too: each surviving isolate that had MongoDB
+  // connections must still have some, not the same number.
+  const survivorsUnchanged =
+    ["pg", "mysql"].every((db) => JSON.stringify(others(before[db])) === JSON.stringify(others(after[db]))) &&
+    Object.entries(others(before.mongo)).every(([app, n]) => n === 0 || (others(after.mongo)[app] ?? 0) > 0);
+  const survivors = Object.fromEntries(["pg", "mysql", "mongo"].map((db) => [db, { before: others(before[db]), after: others(after[db]) }]));
   const serves = {};
   for (const pkg of packages) {
     const r = await getJson(port, `/api/${pkg}/warm?key=${pkg}-warm`);
@@ -537,6 +546,7 @@ async function replacement(port, isolates) {
     detail: { target, replacedBy, targetBefore, sqlPkgs },
   };
   log(`  replacement: ${JSON.stringify({ replaced: result.replaced, targetBefore, targetAfter, survivorsUnchanged })}`);
+  if (!survivorsUnchanged) log(`  replacement survivors: ${JSON.stringify(survivors)}`);
   return result;
 }
 
