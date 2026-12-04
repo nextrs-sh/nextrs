@@ -1192,6 +1192,10 @@
   // records them there.
   const cacheHandlerFiles = new Map((boot.cacheHandlers ?? []).map((handler) => [handler.path, handler]));
   const revalidatingHandlers = new WeakMap();
+  // The wrapped classes (to tell a CommonJS handler's module from an ES
+  // module handler's), and the mark of a revalidateTag wrapped in place.
+  const wrappedHandlers = new WeakSet();
+  const kStoreRevalidation = Symbol("nextrs.storeRevalidation");
   // Next takes `(await import(url)).default || module`, then
   // interopDefault's `.default || value`: the class it constructs is the
   // CommonJS export's `default` when there is one, else the export.
@@ -1229,6 +1233,7 @@
         },
       });
       revalidatingHandlers.set(Handler, wrapped);
+      wrappedHandlers.add(wrapped);
     }
     return exported?.default ? { ...exported, default: wrapped } : wrapped;
   }
@@ -1246,18 +1251,48 @@
       writable: false,
     });
   }
-  // Loaded once at startup: a handler that cannot load (an ES module, a
-  // missing package, a Node.js API NextRS does not provide) fails the
-  // isolate's start with its own error, instead of every request.
-  function preloadCacheHandlers() {
-    for (const file of cacheHandlerFiles.keys()) {
+  // Loaded once at startup, as Next loads them (import() of the file URL;
+  // CommonJS or ES module): a handler that cannot load (a missing package,
+  // a Node.js API NextRS does not provide) fails the isolate's start with
+  // its own error, instead of every request.
+  async function preloadCacheHandlers() {
+    for (const [file, handler] of cacheHandlerFiles) {
+      let exported;
       try {
-        rootRequire(file);
+        exported = await import(rootRequire("node:url").pathToFileURL(file).href);
       } catch (error) {
-        const message = error instanceof SyntaxError ? `${errorText(error)} (NextRS loads cache handlers as CommonJS modules)` : errorText(error);
-        throw new Error(`cache handler ${file} could not be loaded: ${message}`);
+        throw new Error(`cache handler ${file} could not be loaded: ${errorText(error)}`);
+      }
+      // A legacy cacheHandler written as an ES module is the module itself
+      // (its default export cannot be replaced by the wrapping Proxy that
+      // CommonJS handlers get): its class's revalidateTag is wrapped in
+      // place instead.
+      if (handler.kind === null && !wrappedHandlers.has(exported?.default)) {
+        revalidateThroughStore(exported?.default, file);
       }
     }
+  }
+  function revalidateThroughStore(Handler, file) {
+    if (typeof Handler !== "function" || !boot.cache) return;
+    const prototype = Handler.prototype;
+    const original = prototype?.revalidateTag;
+    if (typeof original !== "function") {
+      ops.op_nextrs_diagnostic(
+        "cache",
+        `the cacheHandler ${file} (an ES module) has no revalidateTag method on its prototype: its revalidations do not reach NextRS's shared cache`,
+      );
+      return;
+    }
+    if (original[kStoreRevalidation]) return;
+    const revalidateTag = async function revalidateTag(...tagArgs) {
+      try {
+        return await original.apply(this, tagArgs);
+      } finally {
+        await revalidateStore(...tagArgs);
+      }
+    };
+    revalidateTag[kStoreRevalidation] = true;
+    Object.defineProperty(prototype, "revalidateTag", { value: revalidateTag, writable: true, configurable: true });
   }
 
   // The "use cache" handler (Cache Components), offered as DefaultCache on
@@ -1409,6 +1444,9 @@
         configurable: true,
       });
     }
+    // The built-ins `import "x"` / `"node:x"` resolve to: every module the
+    // bootstrap scripts registered (02_node.js and the later 02_*.js).
+    ops.op_nextrs_esm_builtins(internal.Module.builtinModules);
     try {
       // Next's official adapter bootstrap: AsyncLocalStorage global,
       // require hooks, crypto polyfills, error handling.
@@ -1427,14 +1465,13 @@
     registerInstrumentation().then(
       () => {
         // After register(), as next start loads them on the first request.
-        try {
-          preloadCacheHandlers();
-        } catch (error) {
-          ops.op_nextrs_ready(errorText(error));
-          return;
-        }
-        ops.op_nextrs_ready(null);
-        loop().catch((error) => core.reportUnhandledException(error));
+        return preloadCacheHandlers().then(
+          () => {
+            ops.op_nextrs_ready(null);
+            loop().catch((error) => core.reportUnhandledException(error));
+          },
+          (error) => ops.op_nextrs_ready(errorText(error)),
+        );
       },
       (error) => ops.op_nextrs_ready(`instrumentation register() failed: ${errorText(error)}`),
     );

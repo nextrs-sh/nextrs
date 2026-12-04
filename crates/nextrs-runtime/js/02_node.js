@@ -320,6 +320,9 @@
 
   // --- diagnostics for missing members --------------------------------
   const reported = new Set();
+  // Set while an ES module facade reads a built-in's exports (esmHook):
+  // importing a module is not a use of every member it lacks.
+  let quietMembers = false;
   const IGNORED_MEMBERS = new Set(["__esModule", "default", "then", "toJSON", "constructor", "inspect"]);
 
   const traced = new Set();
@@ -336,7 +339,7 @@
         if (typeof key !== "symbol") trace(`node:${name}.${key}`);
         if (typeof key === "symbol" || key in object) return Reflect.get(object, key, receiver);
         const member = `node:${name}.${key}`;
-        if (!IGNORED_MEMBERS.has(key) && !reported.has(member)) {
+        if (!quietMembers && !IGNORED_MEMBERS.has(key) && !reported.has(member)) {
           reported.add(member);
           ops.op_nextrs_diagnostic("missing-member", `${member} is not implemented (read as undefined)`);
         }
@@ -1241,7 +1244,12 @@
     },
     pathToFileURL(file) {
       const url = new URL("file://");
-      url.pathname = path.resolve(boot.projectDir, file);
+      let resolved = path.resolve(boot.projectDir, file);
+      // path.resolve drops a trailing slash; Node keeps it.
+      if (String(file).endsWith("/") && !resolved.endsWith("/")) resolved += "/";
+      // Node's encodePathChars: the pathname setter leaves these as they are
+      // ("%" would then read as an escape).
+      url.pathname = resolved.replaceAll("%", "%25").replaceAll("\\", "%5C").replaceAll("\n", "%0A").replaceAll("\r", "%0D").replaceAll("\t", "%09");
       return url;
     },
     format(value) {
@@ -1264,6 +1272,8 @@
 
   // --- vm ---------------------------------------------------------------
   const contexts = new WeakSet();
+  // deno_core's host_defined_options_kind::VM_DYNAMIC_IMPORT_MISSING.
+  const VM_DYNAMIC_IMPORT_MISSING = 1;
   function runInNewContext(code, sandbox = {}, options) {
     const filename = (typeof options === "string" ? options : options?.filename) ?? "evalmachine.<anonymous>";
     const [result, exception] = ops.op_nextrs_vm_run_in_new_context(String(code), filename, sandbox);
@@ -1282,7 +1292,14 @@
     },
     isContext: (value) => contexts.has(value),
     compileFunction(code, params = [], options = {}) {
-      const [fn, error] = core.compileFunction(String(code), fileUrl(options.filename ?? "evalmachine.<anonymous>"), undefined, params);
+      // Tagged as node:vm code without an importModuleDynamically callback
+      // (deno_core's VM_DYNAMIC_IMPORT_MISSING): import() inside it rejects
+      // with ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING, as in Node, instead of
+      // reaching the module loader.
+      // Node's default name is not a path: as a file URL it would be a host.
+      const name = options.filename ?? "evalmachine.<anonymous>";
+      const specifier = name.startsWith("/") ? fileUrl(name) : `file:///${encodeURIComponent(name)}`;
+      const [fn, error] = core.compileFunction(String(code), specifier, [VM_DYNAMIC_IMPORT_MISSING], params);
       if (error) throw error.thrown;
       return fn;
     },
@@ -1326,140 +1343,38 @@
 
   // --- module (CommonJS loader) -------------------------------------------
   const decoder = new TextDecoder();
-  const fileUrl = (file) => `file://${encodeURI(file)}`;
+  // The URL CommonJS functions are compiled under: the referrer of their
+  // import() (encoded as Node's pathToFileURL encodes, so `#`, `?` and `%`
+  // in a path stay part of it).
+  const fileUrl = (file) => nodeUrl.pathToFileURL(file).href;
   const stripBOM = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   const readText = (file) => stripBOM(decoder.decode(readBytes(file)));
 
-  // The build output does not change while the runtime runs.
-  const statCache = new Map();
-  function kind(file) {
-    if (!statCache.has(file)) {
-      let info = null;
-      try {
-        info = ops.op_nextrs_fs_stat(file);
-      } catch {
-        // Outside the read roots: resolution treats it as absent.
-      }
-      statCache.set(file, info?.kind ?? null);
+  // Resolution of require() is Node 22's, in the runtime's module resolver
+  // (src/esm/resolve.rs, shared with import): op_nextrs_resolve_require
+  // does package imports, self-reference and Module._findPath through the
+  // read policy. Node's patchable entry points stay here.
+  const isRelativeRequest = (request) =>
+    request === "." || request === ".." || request.startsWith("./") || request.startsWith("../");
+
+  // Resolutions by request, requiring directory, lookup paths and
+  // registered extensions (the inputs of the answer; the build does not
+  // change), as Node keeps Module._pathCache: a require() of a module
+  // already loaded costs one map lookup, not a call into the resolver.
+  const resolveCache = new Map();
+  const RESOLVE_CACHE_LIMIT = 10_000;
+  function resolveRequire(request, parentFile, paths, findOnly) {
+    const extensions = Object.keys(Module._extensions);
+    const key = `${findOnly ? 1 : 0}\0${request}\0${parentFile ? path.dirname(parentFile) : ""}\0${paths.join("\0")}\0${extensions.join("\0")}`;
+    let resolved = resolveCache.get(key);
+    if (resolved === undefined) {
+      resolved = ops.op_nextrs_resolve_require(request, parentFile, paths, extensions, findOnly);
+      if (resolveCache.size >= RESOLVE_CACHE_LIMIT) resolveCache.clear();
+      // Misses are not cached: a module may be required before a file
+      // the policy grants exists (never in a build; cheap either way).
+      if (resolved !== "") resolveCache.set(key, resolved);
     }
-    return statCache.get(file);
-  }
-
-  const packageJsonCache = new Map();
-  function readPackageJson(dir) {
-    const file = path.join(dir, "package.json");
-    if (!packageJsonCache.has(file)) {
-      packageJsonCache.set(file, kind(file) === "file" ? JSON.parse(readText(file)) : null);
-    }
-    return packageJsonCache.get(file);
-  }
-
-  const EXTENSIONS = [".js", ".json", ".node", ".cjs"];
-  const CONDITIONS = ["require", "node", "node-addons", "default"];
-
-  function tryFile(file) {
-    return kind(file) === "file" ? file : null;
-  }
-
-  // Node resolves every module filename to its real path (Module._findPath's
-  // toRealPath; no --preserve-symlinks). A package linked into node_modules
-  // (pnpm, workspaces, output: 'standalone') then finds its own dependencies
-  // beside its real location, and one file reached through two links is one
-  // module (one React).
-  const realpathCache = new Map();
-  function toRealPath(file) {
-    if (!realpathCache.has(file)) {
-      let real = file;
-      try {
-        real = ops.op_nextrs_fs_realpath(file);
-      } catch {
-        // Unreachable for files found through the read policy; keep the path.
-      }
-      realpathCache.set(file, real);
-    }
-    return realpathCache.get(file);
-  }
-
-  function tryExtensions(base) {
-    for (const extension of EXTENSIONS) {
-      const file = tryFile(base + extension);
-      if (file) return file;
-    }
-    return null;
-  }
-
-  function tryDirectory(dir) {
-    if (kind(dir) !== "dir") return null;
-    const pkg = readPackageJson(dir);
-    if (pkg?.main) {
-      const main = path.resolve(dir, pkg.main);
-      const found = tryFile(main) ?? tryExtensions(main) ?? tryExtensions(path.join(main, "index"));
-      if (found) return found;
-    }
-    return tryExtensions(path.join(dir, "index"));
-  }
-
-  function resolvePath(base) {
-    return tryFile(base) ?? tryExtensions(base) ?? tryDirectory(base);
-  }
-
-  function resolveConditional(target) {
-    if (typeof target === "string" || target === null) return target;
-    if (Array.isArray(target)) {
-      for (const item of target) {
-        const resolved = resolveConditional(item);
-        if (resolved) return resolved;
-      }
-      return null;
-    }
-    for (const [condition, value] of Object.entries(target)) {
-      if (CONDITIONS.includes(condition)) {
-        const resolved = resolveConditional(value);
-        if (resolved !== undefined && resolved !== null) return resolved;
-      }
-    }
-    return null;
-  }
-
-  // package.json "exports" for require(): exact subpaths and "*" patterns.
-  function resolveExports(pkgDir, subpath, exports, request) {
-    const map =
-      typeof exports === "string" || Array.isArray(exports) || !Object.keys(exports).some((k) => k.startsWith("."))
-        ? { ".": exports }
-        : exports;
-    let target = null;
-    if (Object.hasOwn(map, subpath)) {
-      target = resolveConditional(map[subpath]);
-    } else {
-      let best = null;
-      for (const key of Object.keys(map)) {
-        const star = key.indexOf("*");
-        if (star === -1) continue;
-        const prefix = key.slice(0, star);
-        const suffix = key.slice(star + 1);
-        if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= key.length - 1) {
-          if (!best || prefix.length > best.prefix.length) best = { key, prefix, suffix };
-        }
-      }
-      if (best) {
-        const match = subpath.slice(best.prefix.length, subpath.length - best.suffix.length);
-        const resolved = resolveConditional(map[best.key]);
-        target = resolved && resolved.replaceAll("*", match);
-      }
-    }
-    if (!target) {
-      throw nodeError(`Package subpath '${subpath}' is not defined by "exports" in ${pkgDir}/package.json`, {
-        code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
-        request,
-      });
-    }
-    return path.resolve(pkgDir, target);
-  }
-
-  function splitPackage(request) {
-    const parts = request.split("/");
-    const nameLength = request.startsWith("@") ? 2 : 1;
-    return { name: parts.slice(0, nameLength).join("/"), subpath: `.${parts.length > nameLength ? "/" + parts.slice(nameLength).join("/") : ""}` };
+    return resolved;
   }
 
   function nodeModulePaths(from) {
@@ -1473,7 +1388,13 @@
 
   const BUILTINS = new Map();
   const builtinCache = new Map();
-  const isBuiltin = (request) => BUILTINS.has(String(request).replace(/^node:/, ""));
+  // Built-ins that exist only with the node: scheme (Node's
+  // canBeRequiredWithoutScheme): require("test") is a package.
+  const SCHEME_ONLY = new Set(["sea", "sqlite", "test", "test/reporters"]);
+  const isBuiltin = (request) => {
+    const id = String(request);
+    return id.startsWith("node:") ? BUILTINS.has(id.slice(5)) : BUILTINS.has(id) && !SCHEME_ONLY.has(id);
+  };
 
   function loadBuiltin(request) {
     const name = request.replace(/^node:/, "");
@@ -1505,51 +1426,70 @@
     load(filename) {
       this.filename = filename;
       this.paths = Module._nodeModulePaths(path.dirname(filename));
-      const extension = path.extname(filename);
-      const loader = Module._extensions[extension] ?? Module._extensions[".js"];
-      loader(this, filename);
+      // Node: the longest registered extension's loader, else .js's (which
+      // loads .mjs as an ES module and .cjs as CommonJS, by format).
+      Module._extensions[findLongestRegisteredExtension(filename)](this, filename);
       this.loaded = true;
     }
 
-    _compile(content, filename) {
-      const [fn, error] = core.compileFunction(content, fileUrl(filename), undefined, [
-        "exports",
-        "require",
-        "module",
-        "__filename",
-        "__dirname",
-      ]);
-      if (error) throw error.thrown;
+    _compile(content, filename, format) {
+      const [fn, error] = core.compileFunction(content, fileUrl(filename), undefined, CJS_PARAMETERS);
+      if (error) {
+        // Node 22 (--experimental-detect-module, on by default): a .js file
+        // without a package "type" whose syntax is a module's is an ES
+        // module.
+        if (format === "ambiguous" && isModuleSyntaxError(error.thrown)) {
+          ops.op_nextrs_esm_mark_module(filename);
+          return requireModule(this, filename);
+        }
+        throw error.thrown;
+      }
       return fn.call(this.exports, this.exports, makeRequire(this), this, filename, path.dirname(filename));
     }
 
-    static _resolveFilename(request, parent, _isMain, _options) {
+    static _resolveFilename(request, parent, _isMain, options) {
       if (isBuiltin(request)) return request;
-      const fromDir = parent?.filename ? path.dirname(parent.filename) : boot.projectDir;
-      let resolved = null;
-      if (request.startsWith("./") || request.startsWith("../") || request === "." || request === ".." || request.startsWith("/")) {
-        resolved = resolvePath(path.resolve(fromDir, request));
-      } else {
-        const { name, subpath } = splitPackage(request);
-        for (const dir of parent?.paths?.length ? parent.paths : nodeModulePaths(fromDir)) {
-          const pkgDir = path.join(dir, name);
-          if (kind(pkgDir) !== "dir") continue;
-          const pkg = readPackageJson(pkgDir);
-          if (pkg?.exports !== undefined && pkg.exports !== null) {
-            resolved = tryFile(resolveExports(pkgDir, subpath, pkg.exports, request));
-          } else {
-            resolved = resolvePath(path.join(pkgDir, subpath));
-          }
-          if (resolved) break;
+      let paths;
+      if (typeof options === "object" && options !== null && options.paths !== undefined) {
+        if (!Array.isArray(options.paths)) {
+          throw nodeError(`The property 'options.paths' is invalid. Received ${String(options.paths)}`, { code: "ERR_INVALID_ARG_VALUE" });
         }
+        if (isRelativeRequest(request)) {
+          paths = options.paths.map((base) => path.resolve(boot.projectDir, base));
+        } else {
+          const fakeParent = new Module("", null);
+          paths = [];
+          for (const base of options.paths) {
+            fakeParent.paths = Module._nodeModulePaths(path.resolve(boot.projectDir, base));
+            for (const lookup of Module._resolveLookupPaths(request, fakeParent)) {
+              if (!paths.includes(lookup)) paths.push(lookup);
+            }
+          }
+        }
+      } else {
+        paths = Module._resolveLookupPaths(request, parent) ?? [];
       }
-      if (!resolved) {
-        throw nodeError(`Cannot find module '${request}'\nRequire stack:\n- ${parent?.filename ?? boot.projectDir}`, {
-          code: "MODULE_NOT_FOUND",
-          requireStack: parent?.filename ? [parent.filename] : [],
-        });
-      }
-      return toRealPath(resolved);
+      const resolved = resolveRequire(request, parent?.filename ?? "", paths, false);
+      if (resolved !== "") return resolved;
+      throw nodeError(`Cannot find module '${request}'\nRequire stack:\n- ${parent?.filename ?? boot.projectDir}`, {
+        code: "MODULE_NOT_FOUND",
+        requireStack: parent?.filename ? [parent.filename] : [],
+      });
+    }
+
+    // Node's: the file `request` names on `paths` (exports of each
+    // node_modules candidate, extensions, package main, index), or false.
+    static _findPath(request, paths, _isMain) {
+      if (!Array.isArray(paths)) return false;
+      return resolveRequire(request, "", paths.map(String), true) || false;
+    }
+
+    // Node's: a relative request resolves from its parent's directory,
+    // others from the parent's node_modules paths.
+    static _resolveLookupPaths(request, parent) {
+      if (isBuiltin(request)) return null;
+      if (isRelativeRequest(request)) return [parent?.filename ? path.dirname(parent.filename) : boot.projectDir];
+      return parent?.paths?.length ? [...parent.paths] : Module._nodeModulePaths(boot.projectDir);
     }
 
     static _load(request, parent, isMain) {
@@ -1559,7 +1499,17 @@
       const filename = Module._resolveFilename(request, parent, isMain);
       if (isBuiltin(filename)) return loadBuiltin(filename);
       const cached = Module._cache[filename];
-      if (cached) return cached.exports;
+      if (cached) {
+        // Node's getExportsForCircularRequire: a require() back into an ES
+        // module that is still being required cannot see its namespace.
+        if (!cached.loaded && cached[kRequiringModule]) {
+          throw nodeError(
+            `Cannot require() ES Module ${filename} in a cycle. (from ${parent?.filename ?? boot.projectDir}) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.`,
+            { code: "ERR_REQUIRE_CYCLE_MODULE" },
+          );
+        }
+        return cached.exports;
+      }
       const module = new Module(filename, parent);
       Module._cache[filename] = module;
       try {
@@ -1571,8 +1521,20 @@
       return module.exports;
     }
 
+    // Node's createRequire: an absolute path or a file URL (string or URL);
+    // a directory path (trailing slash) resolves from inside it.
     static createRequire(filename) {
-      const file = typeof filename === "string" && filename.startsWith("file:") ? nodeUrl.fileURLToPath(filename) : String(filename);
+      let file;
+      if (filename instanceof URL || (typeof filename === "string" && filename.startsWith("file:"))) {
+        file = nodeUrl.fileURLToPath(filename);
+      } else if (typeof filename === "string" && path.isAbsolute(filename)) {
+        file = filename;
+      } else {
+        throw nodeError(`The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received ${String(filename)}`, {
+          code: "ERR_INVALID_ARG_VALUE",
+        });
+      }
+      if (file.endsWith("/")) file = path.join(file, "noop.js");
       const module = new Module(file, null);
       module.filename = file;
       module.paths = Module._nodeModulePaths(path.dirname(file));
@@ -1595,22 +1557,249 @@
   }
   Module._cache = Object.create(null);
   Module._pathCache = Object.create(null);
+  // Node 22.20's registered extensions (what require() probes).
   Module._extensions = Object.assign(Object.create(null), {
-    ".js": (module, filename) => module._compile(readText(filename), filename),
-    ".cjs": (module, filename) => module._compile(readText(filename), filename),
+    ".js": (module, filename) => {
+      // A .js file in a "type": "module" scope is an ES module (Node's
+      // require(esm)); without a "type", _compile detects the syntax. .cjs
+      // and other extensions without a loader are CommonJS.
+      const format = ops.op_nextrs_esm_format(filename);
+      if (format === "module") return requireModule(module, filename);
+      return module._compile(readText(filename), filename, format === "ambiguous" ? format : "commonjs");
+    },
     ".json": (module, filename) => {
       module.exports = JSON.parse(readText(filename));
     },
     ".node": (_module, filename) => unsupported("require", "native addon", filename),
-    ".mjs": (_module, filename) => unsupported("require", "ES module", filename),
   });
+
+  // Node's findLongestRegisteredExtension: `.a.b` before `.b`, dotfiles
+  // skipped, `.js` when none is registered.
+  function findLongestRegisteredExtension(filename) {
+    const name = path.basename(filename);
+    let index;
+    let start = 0;
+    while ((index = name.indexOf(".", start)) !== -1) {
+      start = index + 1;
+      if (index === 0) continue;
+      const extension = name.slice(index);
+      if (Module._extensions[extension]) return extension;
+    }
+    return ".js";
+  }
   Module.Module = Module;
   Module.wrap = (script) => `(function (exports, require, module, __filename, __dirname) { ${script}\n});`;
+
+  // --- ES modules (esm/loader.rs) -------------------------------------
+  const CJS_PARAMETERS = ["exports", "require", "module", "__filename", "__dirname"];
+
+  // V8's messages for module syntax in a CommonJS function body, as Node
+  // 22's detection matches them (src/node_contextify.cc).
+  const MODULE_SYNTAX_MESSAGES = new Set([
+    "Cannot use import statement outside a module",
+    "Unexpected token 'export'",
+    "Cannot use 'import.meta' outside a module",
+  ]);
+  // Errors only CommonJS's wrapper causes; with them Node retries the
+  // source as a module (top-level await, or a top-level declaration of a
+  // wrapper parameter).
+  const CJS_ONLY_MESSAGES = new Set([
+    "Identifier 'module' has already been declared",
+    "Identifier 'exports' has already been declared",
+    "Identifier 'require' has already been declared",
+    "Identifier '__filename' has already been declared",
+    "Identifier '__dirname' has already been declared",
+    "await is only valid in async functions and the top level bodies of modules",
+  ]);
+  function isModuleSyntaxError(error) {
+    const message = error instanceof SyntaxError ? error.message : null;
+    return MODULE_SYNTAX_MESSAGES.has(message) || CJS_ONLY_MESSAGES.has(message);
+  }
+
+  // require() of an ES module (Node 22.12+): the module map's namespace,
+  // evaluated synchronously; a graph with top-level await, or a cycle back
+  // into a module being required, is refused with Node's codes.
+  const kRequiringModule = Symbol("nextrs.requiringModule");
+  // JavaScript can run while deno_core loads a module graph inside
+  // op_import_sync's blocking executor: the module loader's hook (names,
+  // detect; an application's patched Module._resolveFilename runs there)
+  // and a user Error.prepareStackTrace formatting a load error. require(esm)
+  // from there would nest that executor, which aborts the process; it is
+  // refused instead (the hook's counter, and the executor itself).
+  let resolving = 0;
+  function requireModule(module, filename) {
+    if (resolving > 0 || !ops.op_nextrs_esm_can_import_sync()) {
+      throw nodeError(`require() of the ES module ${filename} while the module loader resolves an import is not supported by NextRS`, {
+        code: "ERR_NEXTRS_UNSUPPORTED",
+      });
+    }
+    let namespace;
+    module[kRequiringModule] = true;
+    try {
+      namespace = ops.op_import_sync(nodeUrl.pathToFileURL(filename).href);
+    } catch (thrown) {
+      const error = evaluationError(thrown);
+      const message = String(error?.message ?? "");
+      const parent = module.parent?.filename ?? boot.projectDir;
+      if (message.startsWith("Top-level await is not allowed in synchronous evaluation")) {
+        throw nodeError(
+          `require() cannot be used on an ESM graph with top-level await. Use import() instead.\n  From ${parent}\n  Requiring ${filename}`,
+          { code: "ERR_REQUIRE_ASYNC_MODULE" },
+        );
+      }
+      if (/^Cannot require\(\) ES Module .+ in a cycle\./.test(message)) {
+        throw nodeError(
+          `Cannot require() ES Module ${filename} in a cycle. (from ${parent}) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.`,
+          { code: "ERR_REQUIRE_CYCLE_MODULE" },
+        );
+      }
+      throw error;
+    }
+    module.exports = namespace;
+  }
+
+  // deno_core's op_import_sync rethrows an exception the module graph
+  // threw while it evaluated as a new error whose message is the original
+  // `stack` (limitation L5 of the ESM design: the original object and its
+  // own properties are lost). Restore the message and the stack's shape.
+  function evaluationError(error) {
+    if (!(error instanceof Error) || typeof error.message !== "string") return error;
+    const prefix = `${error.name}: `;
+    const frames = error.message.indexOf("\n    at ");
+    if (!error.message.startsWith(prefix) || frames === -1) return error;
+    const stack = error.message;
+    const restored = new error.constructor(stack.slice(prefix.length, frames));
+    Object.defineProperty(restored, "stack", { value: stack, writable: true, configurable: true });
+    return restored;
+  }
+
+  let cjsParse = null;
+  // The vendored cjs-module-lexer, compiled on first use.
+  function lexer() {
+    if (cjsParse === null) {
+      const lexerModule = { exports: {} };
+      const [fn, error] = core.compileFunction(ops.op_nextrs_esm_lexer_source(), "ext:nextrs/cjs-module-lexer.js", undefined, [
+        "module",
+        "exports",
+      ]);
+      if (error) throw error.thrown;
+      fn(lexerModule, lexerModule.exports);
+      cjsParse = lexerModule.exports.parse;
+    }
+    return cjsParse;
+  }
+
+  // Node's cjsPreparseModuleExports: the names the lexer finds in a
+  // CommonJS file, with the names of the files it re-exports
+  // (`module.exports = require(...)`, `__exportStar(require(...))`),
+  // resolved as its require() resolves them. Cached; the set is recorded
+  // before re-exports are followed, so cycles end.
+  const cjsNames = new Map();
+  const REEXPORT_DEPTH = 32;
+  function commonJsExportNames(file, depth) {
+    const cached = cjsNames.get(file);
+    if (cached) return cached;
+    const names = new Set();
+    cjsNames.set(file, names);
+    let found;
+    try {
+      found = lexer()(readText(file));
+    } catch {
+      found = { exports: [], reexports: [] };
+    }
+    for (const name of found.exports) names.add(name);
+    if (depth < REEXPORT_DEPTH && found.reexports.length > 0) {
+      const parent = new Module(file, null);
+      parent.filename = file;
+      parent.paths = Module._nodeModulePaths(path.dirname(file));
+      for (const request of found.reexports) {
+        let resolved;
+        try {
+          resolved = Module._resolveFilename(request, parent, false);
+        } catch {
+          continue;
+        }
+        const extension = path.extname(resolved);
+        if ((extension === ".js" || extension === ".cjs" || !Module._extensions[extension]) && path.isAbsolute(resolved)) {
+          for (const name of commonJsExportNames(resolved, depth + 1)) names.add(name);
+        }
+      }
+    }
+    return names;
+  }
+
+  // What the module loader's generated facades call. Frozen and not
+  // replaceable; it grants nothing require() does not.
+  const esmHook = Object.freeze({
+    // node:<name>: the object require(name) returns, and the values of
+    // Node's export names (a member NextRS lacks reads as require's
+    // object reads it, without a diagnostic per member).
+    builtin(name, names) {
+      if (!BUILTINS.has(name)) throw nodeError(`No such built-in module: node:${name}`, { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+      const exported = loadBuiltin(name);
+      quietMembers = true;
+      try {
+        return [
+          exported,
+          names.map((key) => {
+            try {
+              return exported[key];
+            } catch {
+              return undefined;
+            }
+          }),
+        ];
+      } finally {
+        quietMembers = false;
+      }
+    },
+    // A CommonJS file (real path): module.exports from the require cache
+    // (one instance for require and import), and the named exports' values
+    // now, as Node snapshots them (own properties only; a throwing getter
+    // reads as undefined).
+    commonjs(file, names) {
+      const exported = Module._load(file, null, false);
+      const values = names.map((key) => {
+        if (exported === null || exported === undefined || !Object.hasOwn(Object(exported), key)) return undefined;
+        try {
+          return exported[key];
+        } catch {
+          return undefined;
+        }
+      });
+      return [exported, values];
+    },
+    // The named exports of a CommonJS file: well-formed strings only.
+    names(file) {
+      resolving++;
+      try {
+        return [...commonJsExportNames(file, 0)].filter((name) => typeof name === "string" && name !== "default" && name.isWellFormed());
+      } finally {
+        resolving--;
+      }
+    },
+    // Whether a .js file without a package "type" has module syntax.
+    detect(file) {
+      resolving++;
+      try {
+        const [, error] = core.compileFunction(readText(file), fileUrl(file), undefined, CJS_PARAMETERS);
+        return error !== undefined && error !== null && isModuleSyntaxError(error.thrown);
+      } finally {
+        resolving--;
+      }
+    },
+  });
+  Object.defineProperty(globalThis, Symbol.for("nextrs.esm"), {
+    value: esmHook,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
 
   function makeRequire(module) {
     const require = (id) => module.require(id);
     require.resolve = (request, options) => Module._resolveFilename(request, module, false, options);
-    require.resolve.paths = (request) => (isBuiltin(request) ? null : module.paths);
+    require.resolve.paths = (request) => Module._resolveLookupPaths(request, module);
     require.cache = Module._cache;
     require.extensions = Module._extensions;
     require.main = undefined;
@@ -2151,7 +2340,7 @@
         if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver);
         if (absent.has(key)) {
           const member = `node:${name}.${key}`;
-          if (!reported.has(member)) {
+          if (!quietMembers && !reported.has(member)) {
             reported.add(member);
             ops.op_nextrs_diagnostic("missing-member", `${member} is not implemented (read as undefined)`);
           }

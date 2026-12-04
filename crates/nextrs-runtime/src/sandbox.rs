@@ -65,6 +65,14 @@ impl FsPolicy {
         Ok(canonical)
     }
 
+    /// Whether `path`, normalized without touching the filesystem, lies
+    /// inside a root. With [`Self::resolve_read`] refusing it, the path is
+    /// a link inside the roots whose target lies outside them (the module
+    /// resolver names that case). Grants nothing.
+    pub fn lexically_inside(&self, path: &str) -> bool {
+        lexical_absolute(path).is_some_and(|lexical| self.inside(&lexical))
+    }
+
     fn inside(&self, path: &Path) -> bool {
         self.read_roots.iter().any(|root| path.starts_with(root))
     }

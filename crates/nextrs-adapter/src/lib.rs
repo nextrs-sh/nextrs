@@ -950,13 +950,15 @@ fn detect_features(
         );
     }
     // next/og (ImageResponse) loads @vercel/og, an ES module with
-    // WebAssembly, when the route runs; NextRS cannot load ES modules from
-    // node_modules yet, so those routes fail at request time. Detected from
-    // the route's output file trace; prerendered routes (a static
-    // opengraph-image) ran it at build time and are not affected. Only
-    // route handlers return an ImageResponse: a page whose trace lists
-    // @vercel/og through its metadata image route renders normally
-    // (verified: such a page answers 200, its image route fails).
+    // WebAssembly, when the route runs. It renders under NextRS as under
+    // Node.js without sharp (the same PNG bytes): sharp, a native addon,
+    // cannot load, so @vercel/og uses its WebAssembly renderer (resvg), as
+    // Node does when sharp is not installed. Fonts and images such a route
+    // reads must be in node_modules or the build output; other project
+    // files are not readable. Detected from the route's output file trace;
+    // prerendered routes (a static opengraph-image) ran it at build time.
+    // Only route handlers return an ImageResponse: a page whose trace lists
+    // @vercel/og through its metadata image route is not one of them.
     let og: Vec<&str> = info
         .routes
         .iter()
@@ -971,9 +973,10 @@ fn detect_features(
             Severity::Warning,
             "next-og-image-response",
             format!(
-                "{} route(s) generate images with next/og (ImageResponse), which loads \
-                 @vercel/og at request time: NextRS cannot load it yet and these routes fail \
-                 when requested: {}{}",
+                "{} route(s) generate images with next/og (ImageResponse) at request time, with \
+                 @vercel/og's WebAssembly renderer (sharp, a native addon, is not loaded); \
+                 fonts and images they read must be in node_modules or the build output (a font \
+                 read from the project's own files fails when the route runs): {}{}",
                 og.len(),
                 og[..shown].join(", "),
                 if og.len() > shown { ", ..." } else { "" }

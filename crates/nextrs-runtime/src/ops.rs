@@ -151,6 +151,12 @@ deno_core::extension!(
         op_nextrs_fs_stat,
         op_nextrs_fs_readdir,
         op_nextrs_fs_realpath,
+        op_nextrs_esm_builtins,
+        op_nextrs_resolve_require,
+        op_nextrs_esm_lexer_source,
+        op_nextrs_esm_format,
+        op_nextrs_esm_mark_module,
+        op_nextrs_esm_can_import_sync,
         op_nextrs_hash,
         op_nextrs_zlib,
         op_nextrs_utf8_length,
@@ -212,6 +218,7 @@ deno_core::extension!(
     options = {
         boot: BootConfig,
         policy: FsPolicy,
+        resolver: Rc<crate::esm::resolve::Resolver>,
         inbox: Inbox,
         ready: ReadySignal,
         worker: Arc<WorkerShared>,
@@ -220,6 +227,7 @@ deno_core::extension!(
     state = |state, options| {
         state.put(options.boot);
         state.put(options.policy);
+        state.put(options.resolver);
         state.put(options.inbox);
         state.put(options.ready);
         state.put(options.worker);
@@ -599,6 +607,88 @@ fn op_nextrs_fs_read(state: &mut OpState, #[string] path: &str) -> Result<Vec<u8
         .resolve_read(path)
         .map_err(|denied| fs_error(denied, "open", path))?;
     std::fs::read(&resolved).map_err(|error| io_error(&error, "open", path))
+}
+
+/// The built-in modules the bootstrap registered (names without `node:`),
+/// sent once when bootstrap ends: what `import "x"` / `"node:x"` resolve.
+#[op2]
+fn op_nextrs_esm_builtins(state: &mut OpState, #[serde] names: Vec<String>) {
+    state
+        .borrow::<Rc<crate::esm::resolve::Resolver>>()
+        .set_builtins(names);
+}
+
+/// `require()`'s resolution (Node 22's `Module._resolveFilename` after the
+/// built-in check): the real path, or "" when nothing matches (the caller
+/// throws MODULE_NOT_FOUND). `parent` is the requiring module's
+/// file ("" for none); `paths` and `extensions` are what the JavaScript
+/// side's `Module._resolveLookupPaths` and `Module._extensions` give;
+/// `find_only` is `Module._findPath` alone.
+#[op2]
+#[string]
+fn op_nextrs_resolve_require(
+    state: &mut OpState,
+    #[string] request: String,
+    #[string] parent: String,
+    #[serde] paths: Vec<String>,
+    #[serde] extensions: Vec<String>,
+    find_only: bool,
+) -> Result<String, JsErrorBox> {
+    let resolver = state.borrow::<Rc<crate::esm::resolve::Resolver>>().clone();
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    let parent = (!parent.is_empty()).then(|| std::path::PathBuf::from(parent));
+    resolver
+        .resolve_require(&request, parent.as_deref(), &paths, &extensions, find_only)
+        .map(|found| found.map_or_else(String::new, |path| path.to_string_lossy().into_owned()))
+        .map_err(JsErrorBox::from_err)
+}
+
+/// The vendored cjs-module-lexer's source, for the bootstrap to compile on
+/// the first import of a CommonJS module.
+#[op2]
+#[string]
+fn op_nextrs_esm_lexer_source() -> &'static str {
+    crate::esm::CJS_LEXER
+}
+
+/// How the module loader loads a file (its real path): "module",
+/// "commonjs", "ambiguous" (a `.js` file without a package `type`, not
+/// yet detected: `require` compiles it as CommonJS and detects module
+/// syntax from the error), "json", or "other". `require` loads "module"
+/// files as ES modules (require(esm)).
+#[op2]
+#[string]
+fn op_nextrs_esm_format(state: &mut OpState, #[string] path: &str) -> &'static str {
+    use crate::esm::resolve::Format;
+    match state
+        .borrow::<Rc<crate::esm::resolve::Resolver>>()
+        .format(std::path::Path::new(path))
+    {
+        Ok(Format::Module) => "module",
+        Ok(Format::CommonJs) => "commonjs",
+        Ok(Format::Ambiguous) => "ambiguous",
+        Ok(Format::Json) => "json",
+        _ => "other",
+    }
+}
+
+/// Whether `require()` may load an ES module now: deno_core's
+/// `op_import_sync` loads the graph inside `futures::executor::block_on`,
+/// and JavaScript that runs there (the module loader's hook, a user
+/// `Error.prepareStackTrace` formatting a load error) must not start a
+/// second one, which panics inside a V8 callback and aborts the process.
+#[op2(fast)]
+fn op_nextrs_esm_can_import_sync() -> bool {
+    futures_executor::enter().is_ok()
+}
+
+/// `require` found module syntax in an ambiguous file: the module loader
+/// loads it as an ES module from now on (the same instance for `import`).
+#[op2(fast)]
+fn op_nextrs_esm_mark_module(state: &mut OpState, #[string] path: &str) {
+    state
+        .borrow::<Rc<crate::esm::resolve::Resolver>>()
+        .set_detected(std::path::PathBuf::from(path), true);
 }
 
 #[derive(Serialize)]

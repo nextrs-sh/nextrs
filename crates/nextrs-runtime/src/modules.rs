@@ -1,27 +1,15 @@
-//! The one use of ES module loading in the runtime: Next's compiled
-//! handlers load the build's custom cache handlers (`cacheHandlers` and the
-//! legacy `cacheHandler` of next.config, recorded in
-//! `required-server-files.json`) with a dynamic `import()` of their file
-//! URL (route-module.js `dynamicImportEsmDefault`). Next's documentation
-//! writes these modules in CommonJS (`module.exports = …`).
-//!
-//! This loader resolves only those files. Each becomes a one-line
-//! synthetic module whose default export is the CommonJS module, loaded by
-//! the runtime's `require` (the same file-system policy as every other
-//! module): `export default globalThis[Symbol.for(…)](path)`. Any other
-//! `import()` is refused, as before. Handlers written as ES modules are not
-//! supported: their `require` fails with the syntax error, which the
-//! runtime reports when it loads them at startup.
+//! The build's custom cache handlers (`cacheHandlers` and the legacy
+//! `cacheHandler` of next.config, recorded in `required-server-files.json`)
+//! and the files they need. Next's compiled handlers load them with a
+//! dynamic `import()` of their file URL (route-module.js
+//! `dynamicImportEsmDefault`); the module loader (`esm::loader`) serves a
+//! CommonJS handler as a one-line module whose default export is the
+//! runtime's cache handler hook's value for it (03_server.js), so that the
+//! legacy handler's revalidations also reach the shared store.
 
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use deno_core::error::ModuleLoaderError;
-use deno_core::{
-    ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleResolveResponse,
-    ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind,
-};
-use deno_error::JsErrorBox;
+use deno_core::ModuleSpecifier;
 
 /// The global the synthetic modules call (installed by 03_server.js).
 pub(crate) const REQUIRE_HOOK: &str = "nextrs.cacheHandlerModule";
@@ -74,7 +62,7 @@ pub fn cache_handler_files(dist_dir: &Path) -> Vec<CacheHandlerFile> {
 ///
 /// Local modules are found through `require("./…")` / `require("../…")`
 /// calls with a literal path, resolved in the order the runtime's own
-/// `require` resolves them (the path, then `.js`, `.json`, `.cjs`; not
+/// `require` resolves them (the path, then `.js`, `.json`; not
 /// directories, see [`resolve_local`]). A module is granted only
 /// when Next's output file tracing also lists it (`*.nft.json`: the build's
 /// tracer parses the modules, so a `require` in a comment or a string is
@@ -136,10 +124,16 @@ pub fn handler_read_files(
         let (Ok(source), Some(dir)) = (std::fs::read_to_string(&path), path.parent()) else {
             continue;
         };
-        for specifier in local_requires(&source) {
-            let Some(found) = resolve_local(&normalize(&dir.join(&specifier))) else {
-                continue;
-            };
+        // require() probes extensions; an ES module import names the exact
+        // file (Node's ESM resolution).
+        let requires = local_requires(&source)
+            .into_iter()
+            .filter_map(|specifier| resolve_local(&normalize(&dir.join(specifier))));
+        let imports = local_imports(&source)
+            .into_iter()
+            .map(|specifier| normalize(&dir.join(specifier)))
+            .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()));
+        for found in requires.chain(imports).collect::<Vec<_>>() {
             let Some(real) = grantable(&found) else {
                 continue;
             };
@@ -152,14 +146,14 @@ pub fn handler_read_files(
 }
 
 /// The file a relative `require` names, in the order the runtime's
-/// `require` tries files (`02_node.js` `resolvePath`: the path, then `.js`,
-/// `.json`, `.cjs`; native addons are refused). Directories are not
+/// `require` tries files (Node's: the path, then `.js`, `.json`; native
+/// addons are refused). Directories are not
 /// resolved: the runtime's `require` stats a directory before reading its
 /// `package.json` `main` or `index`, and the read policy grants single
 /// files, so a handler's `require("./dir")` fails at startup whatever is
 /// granted here (require the file instead).
 fn resolve_local(base: &Path) -> Option<PathBuf> {
-    const EXTENSIONS: [&str; 3] = [".js", ".json", ".cjs"];
+    const EXTENSIONS: [&str; 2] = [".js", ".json"];
     let is_file = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
     if is_file(base) {
         return Some(base.to_path_buf());
@@ -228,6 +222,53 @@ fn traced_local_files(dist: &Path) -> std::collections::HashSet<PathBuf> {
     local
 }
 
+/// The literal relative specifiers an ES module imports: `import … from
+/// "./x"`, `export … from "./x"`, `import "./x"` and `import("./x")`. A
+/// textual scan, like [`local_requires`]: a match inside a comment or a
+/// string only matters if the build's traces also list the file.
+fn local_imports(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for keyword in ["from", "import"] {
+        let mut rest = source;
+        while let Some(at) = rest.find(keyword) {
+            let before = &source[..source.len() - rest.len() + at];
+            rest = &rest[at + keyword.len()..];
+            // A whole word only (not `imports`, `fromage`, `x.from`).
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+            {
+                continue;
+            }
+            let mut tail = rest.trim_start();
+            if keyword == "import" {
+                if let Some(call) = tail.strip_prefix('(') {
+                    tail = call.trim_start();
+                } else if tail.len() == rest.len() {
+                    // `import"./x"` needs no space; anything else is not a
+                    // side-effect import.
+                    if !tail.starts_with(['"', '\'']) {
+                        continue;
+                    }
+                }
+            }
+            let Some(quote) = tail.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                continue;
+            };
+            let body = &tail[1..];
+            let Some(end) = body.find(quote) else {
+                continue;
+            };
+            let specifier = &body[..end];
+            if specifier.starts_with("./") || specifier.starts_with("../") {
+                out.push(specifier.to_owned());
+            }
+        }
+    }
+    out
+}
+
 /// The literal relative specifiers of `require(...)` calls in `source`.
 fn local_requires(source: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -283,82 +324,6 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// Resolves `import()` of the build's cache handler files only.
-pub(crate) struct CacheHandlerLoader {
-    /// Normalized path -> the path given to the require hook.
-    allowed: HashMap<PathBuf, PathBuf>,
-}
-
-impl CacheHandlerLoader {
-    pub(crate) fn new(files: &[CacheHandlerFile]) -> Self {
-        let mut allowed = HashMap::new();
-        for file in files {
-            allowed.insert(file.path.clone(), file.path.clone());
-            // A handler reached through a symlink is the same file.
-            if let Ok(real) = file.path.canonicalize() {
-                allowed.insert(real, file.path.clone());
-            }
-        }
-        Self { allowed }
-    }
-
-    fn lookup(&self, specifier: &ModuleSpecifier) -> Option<&PathBuf> {
-        if specifier.scheme() != "file" {
-            return None;
-        }
-        let path = normalize(&specifier.to_file_path().ok()?);
-        self.allowed.get(&path).or_else(|| {
-            let real = path.canonicalize().ok()?;
-            self.allowed.get(&real)
-        })
-    }
-}
-
-fn refused(specifier: &str) -> ModuleLoaderError {
-    JsErrorBox::generic(format!(
-        "NextRS loads no ES modules except the build's custom cache handlers \
-         (cacheHandlers, cacheHandler): import(\"{specifier}\") is not supported"
-    ))
-}
-
-impl ModuleLoader for CacheHandlerLoader {
-    fn resolve(
-        &self,
-        specifier: &str,
-        _referrer: &str,
-        kind: ResolutionKind,
-    ) -> ModuleResolveResponse {
-        if !matches!(kind, ResolutionKind::DynamicImport) {
-            return Err(refused(specifier));
-        }
-        let url = ModuleSpecifier::parse(specifier).map_err(|_| refused(specifier))?;
-        match self.lookup(&url) {
-            Some(_) => Ok(url),
-            None => Err(refused(specifier)),
-        }
-    }
-
-    fn load(
-        &self,
-        specifier: &ModuleSpecifier,
-        _maybe_referrer: Option<&ModuleLoadReferrer>,
-        _options: ModuleLoadOptions,
-    ) -> ModuleLoadResponse {
-        let Some(path) = self.lookup(specifier) else {
-            return ModuleLoadResponse::Sync(Err(refused(specifier.as_str())));
-        };
-        let path = serde_json::to_string(&path.to_string_lossy()).expect("a string serializes");
-        let hook = serde_json::to_string(REQUIRE_HOOK).expect("a string serializes");
-        let code = format!("export default globalThis[Symbol.for({hook})]({path});\n");
-        ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-            ModuleType::JavaScript,
-            ModuleSourceCode::String(code.into()),
-            specifier,
-            None,
-        )))
-    }
 }
 
 #[cfg(test)]
@@ -579,6 +544,21 @@ mod tests {
     }
 
     #[test]
+    fn literal_imports_only() {
+        let mut found = local_imports(
+            "import a from './a.mjs';\nimport { b } from\"../b.js\";\nexport * from './c.js';\n\
+             import './d.mjs';\nconst e = await import( './e.mjs' );\nimport x from 'pkg';\n\
+             const imports = './no.js'; fromage('./no2.js'); obj.from('./no3.js');\n\
+             import(`./${t}.js`);",
+        );
+        found.sort();
+        assert_eq!(
+            found,
+            ["../b.js", "./a.mjs", "./c.js", "./d.mjs", "./e.mjs"]
+        );
+    }
+
+    #[test]
     fn literal_requires_only() {
         assert_eq!(
             local_requires(
@@ -593,61 +573,5 @@ mod tests {
         let dir = dist_with(serde_json::json!({ "cacheHandlers": {} }));
         assert!(cache_handler_files(&dir.path().join(".next")).is_empty());
         assert!(cache_handler_files(Path::new("/nonexistent/.next")).is_empty());
-    }
-
-    #[test]
-    fn only_the_handlers_resolve() {
-        let loader = CacheHandlerLoader::new(&[CacheHandlerFile {
-            kind: Some("default".into()),
-            path: PathBuf::from("/proj/cache-handlers/default.js"),
-        }]);
-        let ok = loader.resolve(
-            "file:///proj/.next/../cache-handlers/default.js",
-            "",
-            ResolutionKind::DynamicImport,
-        );
-        assert!(ok.is_ok(), "{ok:?}");
-        for (specifier, kind) in [
-            (
-                "file:///proj/cache-handlers/other.js",
-                ResolutionKind::DynamicImport,
-            ),
-            ("file:///etc/passwd", ResolutionKind::DynamicImport),
-            ("https://example.com/x.js", ResolutionKind::DynamicImport),
-            ("node:fs", ResolutionKind::DynamicImport),
-            (
-                "file:///proj/cache-handlers/default.js",
-                ResolutionKind::Import,
-            ),
-        ] {
-            assert!(loader.resolve(specifier, "", kind).is_err(), "{specifier}");
-        }
-    }
-
-    #[test]
-    fn the_module_defaults_to_the_commonjs_export() {
-        let loader = CacheHandlerLoader::new(&[CacheHandlerFile {
-            kind: None,
-            path: PathBuf::from("/proj/h\"andler.js"),
-        }]);
-        let url = ModuleSpecifier::from_file_path("/proj/h\"andler.js").unwrap();
-        let ModuleLoadResponse::Sync(Ok(source)) = loader.load(
-            &url,
-            None,
-            ModuleLoadOptions {
-                is_dynamic_import: true,
-                is_synchronous: false,
-                requested_module_type: deno_core::RequestedModuleType::None,
-            },
-        ) else {
-            panic!("not loaded");
-        };
-        let ModuleSourceCode::String(code) = &source.code else {
-            panic!("not a string");
-        };
-        assert_eq!(
-            code.as_str(),
-            "export default globalThis[Symbol.for(\"nextrs.cacheHandlerModule\")](\"/proj/h\\\"andler.js\");\n"
-        );
     }
 }

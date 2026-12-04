@@ -184,14 +184,15 @@ async fn the_builds_handlers_load_and_nothing_else_does() {
     assert_eq!(out["hook"], "TypeError", "{out}");
     assert_ne!(out["require"], "loaded", "{out}");
     assert_ne!(out["read"], "read", "{out}");
-    // Anything else is refused: another file beside them, a file outside,
-    // other schemes.
+    // Anything the read policy does not allow is refused: another file
+    // beside them, a file outside, other schemes, a file that does not
+    // exist. (Modules inside the read roots, such as node: built-ins,
+    // import as ES modules; tests/esm.rs.)
     for url in [
         file_url(&p.0.join("handlers/other.js")),
         file_url(&p.0.join("secret.txt")),
         "file:///etc/passwd".to_owned(),
         "https://example.com/x.js".to_owned(),
-        "node:fs".to_owned(),
         "./default.js".to_owned(),
     ] {
         let out = import(&executor, &p.0, &url).await;
@@ -200,17 +201,86 @@ async fn the_builds_handlers_load_and_nothing_else_does() {
     executor.shutdown();
 }
 
+/// Handlers written as ES modules load as Next loads them (`import()`):
+/// a `.js` file with module syntax and no package `type` (Node 22 detects
+/// it), its own modules imported by relative path (granted only when the
+/// build traced them), and a legacy `cacheHandler` class whose
+/// revalidations still reach the shared store.
 #[tokio::test]
-async fn an_es_module_handler_fails_the_start_with_its_error() {
-    let p = project("esm", "export default { marker: 'esm' };\n");
+async fn es_module_handlers_load_as_next_loads_them() {
+    let p = project(
+        "esm",
+        "import { marker } from './esm-helper.mjs';\nexport default { marker };\n",
+    );
+    std::fs::write(
+        p.0.join("handlers/esm-helper.mjs"),
+        "export const marker = 'esm-helper';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.0.join("handlers/legacy.mjs"),
+        "export default class LegacyEsm { async revalidateTag() { return 'legacy-esm'; } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.0.join("dist/required-server-files.json"),
+        serde_json::to_vec(&serde_json::json!({ "config": {
+            "cacheHandlers": { "default": "../handlers/default.js" },
+            "cacheHandler": "../handlers/legacy.mjs",
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        p.0.join("dist/server/app/page.js.nft.json"),
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "files": [
+            "../../../handlers/default.js",
+            "../../../handlers/esm-helper.mjs",
+            "../../../handlers/legacy.mjs",
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let executor = start(&p.0).expect("starts");
+    let out = import(&executor, &p.0, &file_url(&p.0.join("handlers/default.js"))).await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["marker"], "esm-helper", "{out}");
+    let out = import(&executor, &p.0, &file_url(&p.0.join("handlers/legacy.mjs"))).await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["name"], "LegacyEsm", "{out}");
+    assert_eq!(out["revalidated"], "legacy-esm", "{out}");
+    assert!(executor.tags_revalidated_since(&["t".to_owned()], 0));
+    // Files beside them that the handlers do not import stay unreadable.
+    let out = import(&executor, &p.0, &file_url(&p.0.join("handlers/other.js"))).await;
+    assert_eq!(out["ok"], false, "{out}");
+    executor.shutdown();
+}
+
+/// An ES module handler's import that the build did not trace is not
+/// granted, and a handler that cannot load fails the start with its error.
+#[tokio::test]
+async fn an_es_module_handler_that_cannot_load_fails_the_start() {
+    let p = project(
+        "esm-untraced",
+        "import { marker } from './untraced.mjs';\nexport default { marker };\n",
+    );
+    std::fs::write(
+        p.0.join("handlers/untraced.mjs"),
+        "export const marker = 'never';\n",
+    )
+    .unwrap();
     let Err(error) = start(&p.0) else {
-        panic!("an ES module handler must stop the start");
+        panic!("a handler whose import is not readable must stop the start");
     };
     assert!(
         error.contains("handlers/default.js could not be loaded"),
         "{error}"
     );
-    assert!(error.contains("CommonJS"), "{error}");
+    assert!(error.contains("untraced.mjs"), "{error}");
+    assert!(
+        error.contains("outside the runtime's read roots"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
