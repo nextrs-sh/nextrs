@@ -73,7 +73,10 @@ const servers = (args.servers ?? "next,nextrs-1,nextrs-4").split(",");
 const only = args.only ? new Set(args.only.split(",")) : null;
 const containerCli = (args["container-cli"] ?? "docker").split(" ");
 const containers = args.containers ? Object.fromEntries(args.containers.split(",").map((kv) => kv.split("="))) : null;
-const stallTimeout = 3;
+// NextRS's default. The isolate replacement phase spins the CPU past it; a
+// lower value also shortens the wall-clock limit for turns blocked off the
+// CPU (6 x this), which a slow disk on a loaded host can reach.
+const stallTimeout = 10;
 const fixtureRequire = createRequire(path.join(fixture, "package.json"));
 const pg = fixtureRequire("pg");
 const mysql = fixtureRequire("mysql2/promise");
@@ -98,17 +101,40 @@ const DB = { postgres: "pg", pg: "pg", "drizzle-postgres": "pg", "drizzle-pg": "
 const WARM_LIMIT = { pg: 2, mysql: 2, mongo: 4 };
 const packages = Object.keys(PLAN).filter((p) => !only || only.has(p));
 
-// Differences from next start that are expected, with the reason. `path`
-// is a prefix of the flattened outcome path; `servers` the servers it
-// applies to.
+// Differences from next start that are expected, with the reason. `match`
+// is tested against the flattened outcome path (package/scenario/field...);
+// `servers` are the servers it applies to.
 const NEXTRS = ["nextrs-1", "nextrs-4"];
 const KNOWN_DIFFERENCES = [
   {
-    path: "mysql2/plaintext/",
+    match: /^mysql2\/plaintext\//,
     servers: NEXTRS,
     reason:
       "mysql2 without TLS: a first login (empty authentication cache) encrypts the password with the server's RSA key, " +
-      "crypto.publicEncrypt, which NextRS does not implement (ERR_NEXTRS_UNSUPPORTED). Use TLS to the database.",
+      "crypto.publicEncrypt, which NextRS does not implement (NextRSUnsupportedError). Use TLS to the database.",
+  },
+  {
+    match: /^(postgres|pg|mysql2)\/tls\/result\/(wrongCa|defaultTrust)\/(code|message)$/,
+    servers: NEXTRS,
+    reason:
+      "A certificate from an untrusted CA is refused by both servers, with another reason: Node (OpenSSL) reports " +
+      "UNABLE_TO_VERIFY_LEAF_SIGNATURE (or SELF_SIGNED_CERT_IN_CHAIN when the server sends its CA), NextRS's verifier " +
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY. The error class and the refusal are the same.",
+  },
+  {
+    match: /^prisma-fetch\/refused\/result\/error\/cause\/(errno|message)$/,
+    servers: NEXTRS,
+    reason:
+      "fetch to a closed port: both reject with TypeError 'fetch failed' and a cause whose code is ECONNREFUSED; " +
+      "undici's cause is a Node system error (errno -111, message 'connect ECONNREFUSED host:port'), NextRS's has no " +
+      "errno and the message 'connection refused'.",
+  },
+  {
+    match: /\/warm\/second\/result\/reused$/,
+    servers: ["nextrs-4"],
+    reason:
+      "Module scope is per isolate: with 4 isolates the second request may run on another isolate, whose client " +
+      "is new. Reuse within one isolate is checked by the 1-isolate run and the sustained phase.",
   },
 ];
 
@@ -436,6 +462,12 @@ async function exercise(name, port, server) {
   if (exit.timeout) server.child.kill("SIGKILL");
   const after = {};
   for (const db of ["pg", "mysql", "mongo"]) after[db] = await settle(db, "ecodb.", 0, 10_000);
+  if (name !== "next") {
+    // Every isolate the supervisor replaced, from NextRS's log.
+    await sleep(200);
+    const logText = fs.readFileSync(path.join(out, `${name}.log`), "utf8").replace(/\x1b\[[0-9;]*m/g, "");
+    record.isolateFailures = [...logText.matchAll(/isolate failed: .*?slot=(\d+).*?reason="([^"]+)"/g)].map((m) => ({ slot: Number(m[1]), reason: m[2] }));
+  }
   record.shutdown = { exitedWithin30s: !exit.timeout, openBefore: Object.fromEntries(Object.entries(beforeWarm).map(([k, v]) => [k, v > 0])), openAfter: after, countsBefore: beforeWarm, exit };
   log(`  ${name} shutdown: before ${JSON.stringify(beforeWarm)} after ${JSON.stringify(after)} exit ${JSON.stringify(exit)}`);
   return record;
@@ -456,7 +488,7 @@ async function replacement(port, isolates) {
   const before = await allCounts();
   const owned = (counts, iso) => Object.fromEntries(Object.entries(counts).filter(([k]) => k.endsWith(`.${iso}`)));
   const targetBefore = Object.fromEntries(["pg", "mysql", "mongo"].map((db) => [db, sumPrefix(owned(before[db], target), "ecodb.")]));
-  const spin = await getJson(port, "/api/spin?ms=15000", 60_000);
+  const spin = await getJson(port, "/api/spin?ms=180000", 300_000);
   const replacedBy = (await getJson(port, "/api/health")).body.iso;
   // The replaced isolate's connections close; the others' stay.
   const targetAfter = {};
@@ -507,7 +539,7 @@ function normalize(v, key = "") {
   if (v && typeof v === "object") {
     const o = {};
     for (const [k, x] of Object.entries(v)) {
-      if (["iso", "attempts", "stack", "detail", "perIsolate", "countsBefore", "exit", "isolatesSeen"].includes(k)) continue;
+      if (["iso", "attempts", "stack", "detail", "perIsolate", "countsBefore", "exit", "isolatesSeen", "timeTaken", "isolateFailures"].includes(k)) continue;
       o[k] = normalize(x, k);
     }
     return o;
@@ -521,7 +553,9 @@ function flatten(v, prefix, outMap) {
     if (!keys.length) outMap[prefix] = "{}";
     for (const k of keys) flatten(v[k], `${prefix}${k}/`, outMap);
   } else {
-    outMap[prefix.replace(/\/$/, "")] = JSON.stringify(v);
+    // Key order inside arrays of objects is not compared (MongoDB builds an
+    // upserted document's fields in an order of its own).
+    outMap[prefix.replace(/\/$/, "")] = JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
   }
   return outMap;
 }
@@ -550,7 +584,8 @@ function oracle(record) {
     if (k.endsWith("/transaction") && r.rows) expect(JSON.stringify(r.rows.map((x) => x.n)) === "[1]", `${k}: rows ${JSON.stringify(r.rows)}, expected only n=1`);
     if (k.endsWith("/server-terminate")) expect(r.inflightError && r.recovered, `${k}: no in-flight error or no recovery`);
     if (k.endsWith("/pool") && r.distinctBackends !== undefined) expect(r.distinctBackends <= 3, `${k}: ${r.distinctBackends} backends for a pool of 3`);
-    if (k.endsWith("/constraint-error")) expect(r.rowsAfter === 1, `${k}: ${r.rowsAfter} rows after a rejected duplicate`);
+    // MongoDB's ordered insertMany keeps the documents before the duplicate.
+    if (k.endsWith("/constraint-error")) expect(r.rowsAfter === (pkg === "mongodb" ? 2 : 1), `${k}: ${r.rowsAfter} rows after a rejected duplicate`);
     if (k.endsWith("/tls") && r.verified) expect(r.wrongCa && r.defaultTrust, `${k}: an untrusted certificate was accepted`);
     if (pkg === "mongodb" && k.endsWith("/pool")) expect(r.connectionsCreated <= 3, `${k}: ${r.connectionsCreated} connections for maxPoolSize 3`);
   }
@@ -571,7 +606,14 @@ function oracle(record) {
   }
   const sh = record.shutdown;
   expect(sh.exitedWithin30s, "shutdown: the server did not exit within 30 s of SIGTERM");
-  for (const db of ["pg", "mysql", "mongo"]) expect(sh.openAfter[db] === 0, `shutdown: ${sh.openAfter[db]} ${db} connection(s) still open after the server exited`);
+  for (const db of ["pg", "mysql", "mongo"]) {
+    expect(sh.openBefore[db], `shutdown: no ${db} connection open before SIGTERM (the module-scope clients were lost)`);
+    expect(sh.openAfter[db] === 0, `shutdown: ${sh.openAfter[db]} ${db} connection(s) still open after the server exited`);
+  }
+  if (record.isolateFailures) {
+    const unplanned = record.isolateFailures.length - (record.replacement ? 1 : 0);
+    expect(unplanned === 0, `isolates: ${unplanned} replacement(s) besides the planned one: ${JSON.stringify(record.isolateFailures)}`);
+  }
   return problems;
 }
 
@@ -606,7 +648,7 @@ try {
     for (const p of [...new Set([...Object.keys(baseMap), ...Object.keys(m)])].sort()) {
       if (baseMap[p] === m[p]) continue;
       const d = { server: name, path: p, baseline: baseMap[p], candidate: m[p] };
-      const known = KNOWN_DIFFERENCES.find((kd) => p.startsWith(kd.path) && kd.servers.includes(name));
+      const known = KNOWN_DIFFERENCES.find((kd) => kd.match.test(p) && kd.servers.includes(name));
       if (known) {
         usedKnown.add(known);
         report.known.push({ ...d, reason: known.reason });
@@ -615,7 +657,7 @@ try {
       }
     }
   }
-  report.knownNotObserved = KNOWN_DIFFERENCES.filter((k) => !usedKnown.has(k)).map((k) => k.path);
+  report.knownNotObserved = KNOWN_DIFFERENCES.filter((k) => !usedKnown.has(k)).map((k) => String(k.match));
   if (report.differences.length) exitCode = 1;
   fs.writeFileSync(path.join(out, "comparison.json"), JSON.stringify(report, null, 2));
 
