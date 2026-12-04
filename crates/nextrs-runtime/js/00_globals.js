@@ -487,7 +487,9 @@
     execPath: "/nextrs",
     exitCode: undefined,
     env,
-    features: {},
+    // require(esm) is supported (Node 22.12+); the other features Node
+    // reports describe its build and are left out.
+    features: { require_module: true },
     config: { variables: {} },
     stdout: writer(false),
     stderr: writer(true),

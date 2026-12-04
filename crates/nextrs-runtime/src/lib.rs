@@ -21,6 +21,7 @@
 mod admission;
 mod cache;
 mod embedded_js;
+mod esm;
 mod external;
 mod internal;
 mod memory;

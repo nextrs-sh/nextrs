@@ -320,6 +320,9 @@
 
   // --- diagnostics for missing members --------------------------------
   const reported = new Set();
+  // Set while an ES module facade reads a built-in's exports (esmHook):
+  // importing a module is not a use of every member it lacks.
+  let quietMembers = false;
   const IGNORED_MEMBERS = new Set(["__esModule", "default", "then", "toJSON", "constructor", "inspect"]);
 
   const traced = new Set();
@@ -336,7 +339,7 @@
         if (typeof key !== "symbol") trace(`node:${name}.${key}`);
         if (typeof key === "symbol" || key in object) return Reflect.get(object, key, receiver);
         const member = `node:${name}.${key}`;
-        if (!IGNORED_MEMBERS.has(key) && !reported.has(member)) {
+        if (!quietMembers && !IGNORED_MEMBERS.has(key) && !reported.has(member)) {
           reported.add(member);
           ops.op_nextrs_diagnostic("missing-member", `${member} is not implemented (read as undefined)`);
         }
@@ -1241,7 +1244,12 @@
     },
     pathToFileURL(file) {
       const url = new URL("file://");
-      url.pathname = path.resolve(boot.projectDir, file);
+      let resolved = path.resolve(boot.projectDir, file);
+      // path.resolve drops a trailing slash; Node keeps it.
+      if (String(file).endsWith("/") && !resolved.endsWith("/")) resolved += "/";
+      // Node's encodePathChars: the pathname setter leaves these as they are
+      // ("%" would then read as an escape).
+      url.pathname = resolved.replaceAll("%", "%25").replaceAll("\\", "%5C").replaceAll("\n", "%0A").replaceAll("\r", "%0D").replaceAll("\t", "%09");
       return url;
     },
     format(value) {
@@ -1264,6 +1272,8 @@
 
   // --- vm ---------------------------------------------------------------
   const contexts = new WeakSet();
+  // deno_core's host_defined_options_kind::VM_DYNAMIC_IMPORT_MISSING.
+  const VM_DYNAMIC_IMPORT_MISSING = 1;
   function runInNewContext(code, sandbox = {}, options) {
     const filename = (typeof options === "string" ? options : options?.filename) ?? "evalmachine.<anonymous>";
     const [result, exception] = ops.op_nextrs_vm_run_in_new_context(String(code), filename, sandbox);
@@ -1282,7 +1292,14 @@
     },
     isContext: (value) => contexts.has(value),
     compileFunction(code, params = [], options = {}) {
-      const [fn, error] = core.compileFunction(String(code), fileUrl(options.filename ?? "evalmachine.<anonymous>"), undefined, params);
+      // Tagged as node:vm code without an importModuleDynamically callback
+      // (deno_core's VM_DYNAMIC_IMPORT_MISSING): import() inside it rejects
+      // with ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING, as in Node, instead of
+      // reaching the module loader.
+      // Node's default name is not a path: as a file URL it would be a host.
+      const name = options.filename ?? "evalmachine.<anonymous>";
+      const specifier = name.startsWith("/") ? fileUrl(name) : `file:///${encodeURIComponent(name)}`;
+      const [fn, error] = core.compileFunction(String(code), specifier, [VM_DYNAMIC_IMPORT_MISSING], params);
       if (error) throw error.thrown;
       return fn;
     },
@@ -1355,7 +1372,8 @@
   }
 
   const EXTENSIONS = [".js", ".json", ".node", ".cjs"];
-  const CONDITIONS = ["require", "node", "node-addons", "default"];
+  // Node 22.20's require() conditions (module-sync: require(esm) is on).
+  const CONDITIONS = ["require", "node", "module-sync", "node-addons", "default"];
 
   function tryFile(file) {
     return kind(file) === "file" ? file : null;
@@ -1511,15 +1529,18 @@
       this.loaded = true;
     }
 
-    _compile(content, filename) {
-      const [fn, error] = core.compileFunction(content, fileUrl(filename), undefined, [
-        "exports",
-        "require",
-        "module",
-        "__filename",
-        "__dirname",
-      ]);
-      if (error) throw error.thrown;
+    _compile(content, filename, format) {
+      const [fn, error] = core.compileFunction(content, fileUrl(filename), undefined, CJS_PARAMETERS);
+      if (error) {
+        // Node 22 (--experimental-detect-module, on by default): a .js file
+        // without a package "type" whose syntax is a module's is an ES
+        // module.
+        if (format === "ambiguous" && isModuleSyntaxError(error.thrown)) {
+          ops.op_nextrs_esm_mark_module(filename);
+          return requireModule(this, filename);
+        }
+        throw error.thrown;
+      }
       return fn.call(this.exports, this.exports, makeRequire(this), this, filename, path.dirname(filename));
     }
 
@@ -1559,7 +1580,17 @@
       const filename = Module._resolveFilename(request, parent, isMain);
       if (isBuiltin(filename)) return loadBuiltin(filename);
       const cached = Module._cache[filename];
-      if (cached) return cached.exports;
+      if (cached) {
+        // Node's getExportsForCircularRequire: a require() back into an ES
+        // module that is still being required cannot see its namespace.
+        if (!cached.loaded && cached[kRequiringModule]) {
+          throw nodeError(
+            `Cannot require() ES Module ${filename} in a cycle. (from ${parent?.filename ?? boot.projectDir}) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.`,
+            { code: "ERR_REQUIRE_CYCLE_MODULE" },
+          );
+        }
+        return cached.exports;
+      }
       const module = new Module(filename, parent);
       Module._cache[filename] = module;
       try {
@@ -1596,16 +1627,227 @@
   Module._cache = Object.create(null);
   Module._pathCache = Object.create(null);
   Module._extensions = Object.assign(Object.create(null), {
-    ".js": (module, filename) => module._compile(readText(filename), filename),
-    ".cjs": (module, filename) => module._compile(readText(filename), filename),
+    ".js": (module, filename) => {
+      // A .js file in a "type": "module" scope is an ES module (Node's
+      // require(esm)); without a "type", _compile detects the syntax.
+      const format = ops.op_nextrs_esm_format(filename);
+      if (format === "module") return requireModule(module, filename);
+      return module._compile(readText(filename), filename, format);
+    },
+    ".cjs": (module, filename) => module._compile(readText(filename), filename, "commonjs"),
     ".json": (module, filename) => {
       module.exports = JSON.parse(readText(filename));
     },
     ".node": (_module, filename) => unsupported("require", "native addon", filename),
-    ".mjs": (_module, filename) => unsupported("require", "ES module", filename),
+    ".mjs": (module, filename) => requireModule(module, filename),
   });
   Module.Module = Module;
   Module.wrap = (script) => `(function (exports, require, module, __filename, __dirname) { ${script}\n});`;
+
+  // --- ES modules (esm/loader.rs) -------------------------------------
+  const CJS_PARAMETERS = ["exports", "require", "module", "__filename", "__dirname"];
+
+  // V8's messages for module syntax in a CommonJS function body, as Node
+  // 22's detection matches them (src/node_contextify.cc).
+  const MODULE_SYNTAX_MESSAGES = new Set([
+    "Cannot use import statement outside a module",
+    "Unexpected token 'export'",
+    "Cannot use 'import.meta' outside a module",
+  ]);
+  // Errors only CommonJS's wrapper causes; with them Node retries the
+  // source as a module (top-level await, or a top-level declaration of a
+  // wrapper parameter).
+  const CJS_ONLY_MESSAGES = new Set([
+    "Identifier 'module' has already been declared",
+    "Identifier 'exports' has already been declared",
+    "Identifier 'require' has already been declared",
+    "Identifier '__filename' has already been declared",
+    "Identifier '__dirname' has already been declared",
+    "await is only valid in async functions and the top level bodies of modules",
+  ]);
+  function isModuleSyntaxError(error) {
+    const message = error instanceof SyntaxError ? error.message : null;
+    return MODULE_SYNTAX_MESSAGES.has(message) || CJS_ONLY_MESSAGES.has(message);
+  }
+
+  // require() of an ES module (Node 22.12+): the module map's namespace,
+  // evaluated synchronously; a graph with top-level await, or a cycle back
+  // into a module being required, is refused with Node's codes.
+  const kRequiringModule = Symbol("nextrs.requiringModule");
+  // The module loader's hook (names, detect) runs while deno_core loads a
+  // module graph, possibly inside op_import_sync's blocking executor;
+  // require(esm) from there (an application's patched
+  // Module._resolveFilename) would nest that executor, which aborts the
+  // process. It is refused instead.
+  let resolving = 0;
+  function requireModule(module, filename) {
+    if (resolving > 0) {
+      throw nodeError(`require() of the ES module ${filename} while the module loader resolves an import is not supported by NextRS`, {
+        code: "ERR_NEXTRS_UNSUPPORTED",
+      });
+    }
+    let namespace;
+    module[kRequiringModule] = true;
+    try {
+      namespace = ops.op_import_sync(nodeUrl.pathToFileURL(filename).href);
+    } catch (thrown) {
+      const error = evaluationError(thrown);
+      const message = String(error?.message ?? "");
+      const parent = module.parent?.filename ?? boot.projectDir;
+      if (message.startsWith("Top-level await is not allowed in synchronous evaluation")) {
+        throw nodeError(
+          `require() cannot be used on an ESM graph with top-level await. Use import() instead.\n  From ${parent}\n  Requiring ${filename}`,
+          { code: "ERR_REQUIRE_ASYNC_MODULE" },
+        );
+      }
+      if (/^Cannot require\(\) ES Module .+ in a cycle\./.test(message)) {
+        throw nodeError(
+          `Cannot require() ES Module ${filename} in a cycle. (from ${parent}) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.`,
+          { code: "ERR_REQUIRE_CYCLE_MODULE" },
+        );
+      }
+      throw error;
+    }
+    module.exports = namespace;
+  }
+
+  // deno_core's op_import_sync rethrows an exception the module graph
+  // threw while it evaluated as a new error whose message is the original
+  // `stack` (limitation L5 of the ESM design: the original object and its
+  // own properties are lost). Restore the message and the stack's shape.
+  function evaluationError(error) {
+    if (!(error instanceof Error) || typeof error.message !== "string") return error;
+    const prefix = `${error.name}: `;
+    const frames = error.message.indexOf("\n    at ");
+    if (!error.message.startsWith(prefix) || frames === -1) return error;
+    const stack = error.message;
+    const restored = new error.constructor(stack.slice(prefix.length, frames));
+    Object.defineProperty(restored, "stack", { value: stack, writable: true, configurable: true });
+    return restored;
+  }
+
+  let cjsParse = null;
+  // The vendored cjs-module-lexer, compiled on first use.
+  function lexer() {
+    if (cjsParse === null) {
+      const lexerModule = { exports: {} };
+      const [fn, error] = core.compileFunction(ops.op_nextrs_esm_lexer_source(), "ext:nextrs/cjs-module-lexer.js", undefined, [
+        "module",
+        "exports",
+      ]);
+      if (error) throw error.thrown;
+      fn(lexerModule, lexerModule.exports);
+      cjsParse = lexerModule.exports.parse;
+    }
+    return cjsParse;
+  }
+
+  // Node's cjsPreparseModuleExports: the names the lexer finds in a
+  // CommonJS file, with the names of the files it re-exports
+  // (`module.exports = require(...)`, `__exportStar(require(...))`),
+  // resolved as its require() resolves them. Cached; the set is recorded
+  // before re-exports are followed, so cycles end.
+  const cjsNames = new Map();
+  const REEXPORT_DEPTH = 32;
+  function commonJsExportNames(file, depth) {
+    const cached = cjsNames.get(file);
+    if (cached) return cached;
+    const names = new Set();
+    cjsNames.set(file, names);
+    let found;
+    try {
+      found = lexer()(readText(file));
+    } catch {
+      found = { exports: [], reexports: [] };
+    }
+    for (const name of found.exports) names.add(name);
+    if (depth < REEXPORT_DEPTH && found.reexports.length > 0) {
+      const parent = new Module(file, null);
+      parent.filename = file;
+      parent.paths = Module._nodeModulePaths(path.dirname(file));
+      for (const request of found.reexports) {
+        let resolved;
+        try {
+          resolved = Module._resolveFilename(request, parent, false);
+        } catch {
+          continue;
+        }
+        const extension = path.extname(resolved);
+        if ((extension === ".js" || extension === ".cjs" || !Module._extensions[extension]) && path.isAbsolute(resolved)) {
+          for (const name of commonJsExportNames(resolved, depth + 1)) names.add(name);
+        }
+      }
+    }
+    return names;
+  }
+
+  // What the module loader's generated facades call. Frozen and not
+  // replaceable; it grants nothing require() does not.
+  const esmHook = Object.freeze({
+    // node:<name>: the object require(name) returns, and the values of
+    // Node's export names (a member NextRS lacks reads as require's
+    // object reads it, without a diagnostic per member).
+    builtin(name, names) {
+      if (!BUILTINS.has(name)) throw nodeError(`No such built-in module: node:${name}`, { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+      const exported = loadBuiltin(name);
+      quietMembers = true;
+      try {
+        return [
+          exported,
+          names.map((key) => {
+            try {
+              return exported[key];
+            } catch {
+              return undefined;
+            }
+          }),
+        ];
+      } finally {
+        quietMembers = false;
+      }
+    },
+    // A CommonJS file (real path): module.exports from the require cache
+    // (one instance for require and import), and the named exports' values
+    // now, as Node snapshots them (own properties only; a throwing getter
+    // reads as undefined).
+    commonjs(file, names) {
+      const exported = Module._load(file, null, false);
+      const values = names.map((key) => {
+        if (exported === null || exported === undefined || !Object.hasOwn(Object(exported), key)) return undefined;
+        try {
+          return exported[key];
+        } catch {
+          return undefined;
+        }
+      });
+      return [exported, values];
+    },
+    // The named exports of a CommonJS file: well-formed strings only.
+    names(file) {
+      resolving++;
+      try {
+        return [...commonJsExportNames(file, 0)].filter((name) => typeof name === "string" && name !== "default" && name.isWellFormed());
+      } finally {
+        resolving--;
+      }
+    },
+    // Whether a .js file without a package "type" has module syntax.
+    detect(file) {
+      resolving++;
+      try {
+        const [, error] = core.compileFunction(readText(file), fileUrl(file), undefined, CJS_PARAMETERS);
+        return error !== undefined && error !== null && isModuleSyntaxError(error.thrown);
+      } finally {
+        resolving--;
+      }
+    },
+  });
+  Object.defineProperty(globalThis, Symbol.for("nextrs.esm"), {
+    value: esmHook,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
 
   function makeRequire(module) {
     const require = (id) => module.require(id);
@@ -2151,7 +2393,7 @@
         if (typeof key === "symbol" || key in target) return Reflect.get(target, key, receiver);
         if (absent.has(key)) {
           const member = `node:${name}.${key}`;
-          if (!reported.has(member)) {
+          if (!quietMembers && !reported.has(member)) {
             reported.add(member);
             ops.op_nextrs_diagnostic("missing-member", `${member} is not implemented (read as undefined)`);
           }

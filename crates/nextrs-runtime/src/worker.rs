@@ -167,6 +167,13 @@ fn run(
         crate::web_patches::apply(&mut web);
         let mut webidl = deno_webidl::deno_webidl::init();
         crate::embedded_js::embed(&mut webidl, crate::embedded_js::DENO_WEBIDL);
+        // One resolver per isolate, shared by the module loader and the ops
+        // (the CommonJS loader's built-in list, require(esm)); it reads
+        // through the same policy as the fs ops.
+        let resolver = Rc::new(crate::esm::resolve::Resolver::new(
+            services.policy.clone(),
+            config.project_dir.clone(),
+        ));
         let mut runtime = JsRuntime::new(RuntimeOptions {
             extensions: vec![
                 webidl,
@@ -174,6 +181,7 @@ fn run(
                 ops::nextrs_runtime::init(
                     boot,
                     services.policy.clone(),
+                    resolver.clone(),
                     ops::Inbox(Rc::new(tokio::sync::Mutex::new(jobs))),
                     ops::ReadySignal(Some(ready)),
                     worker.clone(),
@@ -181,8 +189,9 @@ fn run(
                 ),
             ],
             create_params,
-            // Only for Next's import() of the build's custom cache handlers.
-            module_loader: Some(Rc::new(crate::modules::CacheHandlerLoader::new(
+            // ES modules, CommonJS and JSON modules, node: built-ins (esm/).
+            module_loader: Some(Rc::new(crate::esm::loader::NodeModuleLoader::new(
+                resolver,
                 &cache_handlers,
             ))),
             ..Default::default()

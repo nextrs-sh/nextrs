@@ -1,4 +1,19 @@
-# Vendored Deno extension sources
+# Vendored JavaScript
+
+## cjs-module-lexer
+
+`cjs-module-lexer/lexer.js` is an unmodified copy of `lexer.js` from the npm
+package `cjs-module-lexer` 2.1.0 (MIT, `Copyright (C) 2018-2020 Guy Bedford`,
+`cjs-module-lexer/LICENSE`): the JavaScript lexer Node.js 22.20.0 bundles
+(`lib/internal/deps/cjs-module-lexer/lexer.js`, byte for byte) to find the
+named exports of a CommonJS module imported from an ES module. NextRS
+compiles it on the first such import (`02_node.js`), so the names match
+Node's. Package integrity (npm): `sha512-UX0OwmYRYQQetfrLEZeewIFFI+wSTofC+pMBLNuH3RUuu/xzG1oz84UCEDOSoQlN3fZ4+AzmV50ZYvGqkMh9yA==`;
+`lexer.js` SHA-256: `71f16e08fa3ed1a23893b996fd7fae79849f83cc56bd09b6cee7b185a39ff1be`.
+When the Node.js version NextRS reports changes, replace it with the
+version that Node.js bundles (`process.versions.cjs_module_lexer`).
+
+## Deno extension sources
 
 These are unmodified copies of the JavaScript sources in two pinned crates:
 

@@ -144,6 +144,26 @@ for (const component of [...new Set(sources.map(([c]) => c))]) {
   native.push(`==============================================================================\n${component} (compiled into the v8 crate's static library)\n\n${parts.join("\n\n")}\n`);
 }
 
+// JavaScript vendored into crates/nextrs-runtime/js/vendor/ and compiled
+// into the binary as text (not a crate; its license file is vendored with
+// it).
+const VENDORED_JS = [
+  {
+    component: "cjs-module-lexer",
+    version: "2.1.0",
+    license: "MIT",
+    file: "crates/nextrs-runtime/js/vendor/cjs-module-lexer/LICENSE",
+    source: "npm cjs-module-lexer@2.1.0 (the copy Node.js 22.20.0 bundles)",
+  },
+];
+const vendoredRows = [];
+const vendored = [];
+for (const { component, version, license, file, source } of VENDORED_JS) {
+  const text = readFileSync(join(ROOT, file), "utf8").trim();
+  vendoredRows.push(`| ${component} | ${version} | ${license} | ${source} |`);
+  vendored.push(`==============================================================================\n${component} ${version} (JavaScript compiled into the binary as text)\n\n${text}\n`);
+}
+
 const header = `Third-party notices for the nextrs binary
 
 The nextrs binary statically links the Rust crates listed below (the
@@ -152,11 +172,12 @@ Cargo.lock) and, through the v8 crate (rusty_v8 150.4.0), the V8 JavaScript
 engine and the C/C++ libraries listed at the end. The JavaScript of deno_web
 0.291.0 and deno_webidl 0.260.0 is compiled into the binary as text; it is
 covered by those crates' entries (MIT, Copyright 2018-2026 the Deno
-authors). At run time it links only the system C library (glibc: libc,
+authors). The JavaScript listed at the end (cjs-module-lexer) is compiled
+in as text too. At run time it links only the system C library (glibc: libc,
 libm, ld-linux) and libgcc_s.
 
 `;
-writeFileSync(args.texts, `${header}${sections.join("\n")}\n${native.join("\n")}`);
+writeFileSync(args.texts, `${header}${sections.join("\n")}\n${native.join("\n")}\n${vendored.join("\n")}`);
 writeFileSync(
   args.table,
   `# Third-party components
@@ -172,6 +193,12 @@ ${rows.join("\n")}
 | Component | Source | Revision |
 |---|---|---|
 ${nativeRows.join("\n")}
+
+## JavaScript compiled into the binary
+
+| Component | Version | License | Source |
+|---|---|---|---|
+${vendoredRows.join("\n")}
 `,
 );
 console.error(`${crates.length} crates, ${nativeRows.length} native components, ${printed.size} distinct license texts`);

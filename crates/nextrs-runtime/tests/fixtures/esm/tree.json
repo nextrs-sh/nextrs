@@ -1,0 +1,1338 @@
+{
+ "comment": "Fixture tree for the differential resolution corpus (scripts/esm-resolution-corpus.mjs, src/esm/resolve.rs tests). Paths are relative to the tree root.",
+ "files": {
+  "app/package.json": "{\"type\": \"commonjs\"}",
+  "app/a.mjs": "export default 1;\n",
+  "app/b.mjs": "export default 2;\n",
+  "app/with space.mjs": "export default 3;\n",
+  "app/dir/index.mjs": "export default 4;\n",
+  "app/cjs.js": "module.exports = 5;\n",
+  "app/data.json": "{}",
+  "app/a%2fb.mjs": "",
+  "node_modules/esm-only/package.json": "{\"name\": \"esm-only\", \"type\": \"module\", \"exports\": {\".\": {\"import\": \"./index.js\", \"default\": \"./index.js\"}, \"./feature\": \"./feature.js\"}}",
+  "node_modules/esm-only/index.js": "export const x = 1;\n",
+  "node_modules/esm-only/feature.js": "export const y = 2;\n",
+  "node_modules/esm-only/private.js": "",
+  "node_modules/esm-only/node_modules/dep/package.json": "{\"name\": \"dep\", \"version\": \"2.0.0\", \"main\": \"v2.js\"}",
+  "node_modules/esm-only/node_modules/dep/v2.js": "",
+  "node_modules/dep/package.json": "{\"name\": \"dep\", \"version\": \"1.0.0\", \"main\": \"v1.js\"}",
+  "node_modules/dep/v1.js": "",
+  "node_modules/dual/package.json": "{\"name\": \"dual\", \"exports\": {\".\": {\"node\": {\"import\": \"./esm/node.mjs\", \"require\": \"./cjs/node.cjs\"}, \"default\": \"./esm/default.mjs\"}, \"./feature\": [{\"worker\": \"./w.js\"}, {\"module-sync\": \"./sync.mjs\", \"default\": \"./feature.cjs\"}], \"./order\": {\"default\": \"./default-first.js\", \"import\": \"./import.mjs\"}, \"./react\": {\"react-server\": \"./rsc.js\", \"edge-light\": \"./edge.js\", \"browser\": \"./browser.js\", \"node\": \"./node.js\"}}}",
+  "node_modules/dual/esm/node.mjs": "",
+  "node_modules/dual/cjs/node.cjs": "",
+  "node_modules/dual/esm/default.mjs": "",
+  "node_modules/dual/w.js": "",
+  "node_modules/dual/sync.mjs": "",
+  "node_modules/dual/feature.cjs": "",
+  "node_modules/dual/default-first.js": "",
+  "node_modules/dual/import.mjs": "",
+  "node_modules/dual/rsc.js": "",
+  "node_modules/dual/edge.js": "",
+  "node_modules/dual/browser.js": "",
+  "node_modules/dual/node.js": "",
+  "node_modules/sugar/package.json": "{\"name\": \"sugar\", \"exports\": \"./main.js\"}",
+  "node_modules/sugar/main.js": "",
+  "node_modules/sugarcond/package.json": "{\"name\": \"sugarcond\", \"exports\": {\"import\": \"./m.mjs\", \"require\": \"./c.cjs\"}}",
+  "node_modules/sugarcond/m.mjs": "",
+  "node_modules/sugarcond/c.cjs": "",
+  "node_modules/arr/package.json": "{\"name\": \"arr\", \"exports\": {\".\": [\"../bad.js\", \"./good.js\"], \"./nul\": [null, \"./never.js\"], \"./empty\": [], \"./allbad\": [\"../x.js\", \"/abs.js\"]}}",
+  "node_modules/arr/good.js": "",
+  "node_modules/arr/never.js": "",
+  "node_modules/pat/package.json": "{\"name\": \"pat\", \"exports\": {\"./features/*.js\": \"./src/features/*.js\", \"./features/private/*\": null, \"./a/*\": \"./short/*\", \"./a/b/*\": \"./long/*\", \"./x/*.cjs\": \"./cjs/*.cjs\", \"./multi/*\": \"./m/*/*.js\", \"./dir/\": \"./dist/\", \"./exact\": \"./src/exact.js\", \"./star*\": \"./stars/*.js\"}}",
+  "node_modules/pat/src/features/one.js": "",
+  "node_modules/pat/src/features/sub/two.js": "",
+  "node_modules/pat/src/features/private/p.js": "",
+  "node_modules/pat/short/b/c.js": "",
+  "node_modules/pat/long/c.js": "",
+  "node_modules/pat/cjs/k.cjs": "",
+  "node_modules/pat/m/q/q.js": "",
+  "node_modules/pat/dist/x.js": "",
+  "node_modules/pat/src/exact.js": "",
+  "node_modules/pat/stars/foo.js": "",
+  "node_modules/pat/src/x.js": "",
+  "node_modules/badtarget/package.json": "{\"name\": \"badtarget\", \"exports\": {\".\": \"../outside.js\", \"./nm\": \"./node_modules/x.js\", \"./dots\": \"./a/../../b.js\", \"./abs\": \"/etc/passwd\", \"./bare\": \"other\", \"./num\": 42, \"./sub/*\": \"./ok/*\"}}",
+  "node_modules/badtarget/ok/fine.js": "",
+  "node_modules/badconfig/package.json": "{\"name\": \"badconfig\", \"exports\": {\".\": \"./a.js\", \"import\": \"./b.js\"}}",
+  "node_modules/numkey/package.json": "{\"name\": \"numkey\", \"exports\": {\".\": {\"0\": \"./a.js\", \"default\": \"./a.js\"}}}",
+  "node_modules/numkey/a.js": "",
+  "node_modules/invalidjson/package.json": "{ not json",
+  "node_modules/emptyexports/package.json": "{\"name\": \"emptyexports\", \"exports\": {}}",
+  "node_modules/nullexports/package.json": "{\"name\": \"nullexports\", \"exports\": null, \"main\": \"m.js\"}",
+  "node_modules/nullexports/m.js": "",
+  "node_modules/legacy/package.json": "{\"name\": \"legacy\", \"main\": \"lib/main\"}",
+  "node_modules/legacy/lib/main.js": "",
+  "node_modules/legacy/lib/other.js": "",
+  "node_modules/nomain/package.json": "{\"name\": \"nomain\"}",
+  "node_modules/nomain/index.js": "",
+  "node_modules/maindir/package.json": "{\"name\": \"maindir\", \"main\": \"lib\"}",
+  "node_modules/maindir/lib/index.json": "{}",
+  "node_modules/nopkgjson/index.js": "",
+  "node_modules/missingmain/package.json": "{\"name\": \"missingmain\", \"main\": \"gone.js\"}",
+  "node_modules/missingmain/index.json": "{}",
+  "node_modules/nothing/package.json": "{\"name\": \"nothing\"}",
+  "node_modules/addon/package.json": "{\"name\": \"addon\", \"main\": \"build/addon.node\"}",
+  "node_modules/addon/build/addon.node": "",
+  "node_modules/addoncond/package.json": "{\"name\": \"addoncond\", \"exports\": {\"node-addons\": \"./native.node\", \"default\": \"./fallback.js\"}}",
+  "node_modules/addoncond/native.node": "",
+  "node_modules/addoncond/fallback.js": "",
+  "node_modules/@scope/pkg/package.json": "{\"name\": \"@scope/pkg\", \"exports\": {\".\": \"./i.mjs\", \"./sub\": \"./s.mjs\"}}",
+  "node_modules/@scope/pkg/i.mjs": "",
+  "node_modules/@scope/pkg/s.mjs": "",
+  "node_modules/selfref/package.json": "{\"name\": \"selfref\", \"type\": \"module\", \"exports\": {\".\": \"./src/main.js\", \"./feature\": \"./src/feature.js\"}, \"imports\": {\"#internal\": \"./src/internal.js\", \"#dep\": \"esm-only\", \"#depsub\": \"esm-only/feature\", \"#cond\": {\"import\": \"./src/i.js\", \"require\": \"./src/r.cjs\"}, \"#pat/*\": \"./src/pat/*.js\", \"#builtin\": \"fs\", \"#nodefs\": \"node:fs\", \"#out\": \"../outside.js\", \"#nul\": null, \"#bad/*\": \"./src/*/x.js\", \"#url\": \"https://example.com/x.js\"}}",
+  "node_modules/selfref/src/main.js": "",
+  "node_modules/selfref/src/feature.js": "",
+  "node_modules/selfref/src/internal.js": "",
+  "node_modules/selfref/src/i.js": "",
+  "node_modules/selfref/src/r.cjs": "",
+  "node_modules/selfref/src/pat/p.js": "",
+  "node_modules/selfref/src/deep/a.js": "",
+  "node_modules/noexportsself/package.json": "{\"name\": \"noexportsself\", \"main\": \"m.js\"}",
+  "node_modules/noexportsself/m.js": "",
+  "node_modules/noexportsself/sub/x.js": "",
+  "node_modules/.store/linked@1/node_modules/linked/package.json": "{\"name\": \"linked\", \"exports\": \"./real.mjs\"}",
+  "node_modules/.store/linked@1/node_modules/linked/real.mjs": "",
+  "node_modules/.store/linked@1/node_modules/dep/package.json": "{\"name\": \"dep\", \"main\": \"store.js\"}",
+  "node_modules/.store/linked@1/node_modules/dep/store.js": "",
+  "node_modules/.store/linked@1/node_modules/linked/uses-dep.mjs": "",
+  "node_modules/nm-in-nm/node_modules/node_modules/odd/package.json": "{\"name\": \"odd\"}",
+  "node_modules/nm-in-nm/node_modules/node_modules/odd/index.js": "",
+  "node_modules/nm-in-nm/package.json": "{\"name\": \"nm-in-nm\"}",
+  "node_modules/nm-in-nm/index.js": ""
+ },
+ "links": {
+  "node_modules/linked": ".store/linked@1/node_modules/linked",
+  "app/link.mjs": "a.mjs"
+ },
+ "cases": [
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./missing.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./missing.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./dir",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./dir",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./dir/",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./dir/",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "../app/b.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "../app/b.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs?x=1#h",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs?x=1#h",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./with%20space.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./with%20space.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./with space.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./with space.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./a%2fb.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./a%2fb.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./data.json",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./data.json",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./link.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./link.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": ".",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": ".",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/feature",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/feature",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/private.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/private.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/package.json",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/package.json",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/feature",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/feature",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/order",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/order",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/react",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dual/react",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugar",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugar",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugar/main.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugar/main.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugarcond",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sugarcond",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/nul",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/nul",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/empty",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/empty",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/allbad",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "arr/allbad",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/one.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/one.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/sub/two.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/sub/two.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/private/p.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/private/p.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/a/b/c.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/a/b/c.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/k.cjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/k.cjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/multi/q",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/multi/q",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/dir/x.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/dir/x.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/exact",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/exact",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/exact/",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/exact/",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/starfoo",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/starfoo",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/../x.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/../x.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/%2e%2e/x.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/%2e%2e/x.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/node_modules/x.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/features/node_modules/x.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/nm",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/nm",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/dots",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/dots",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/abs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/abs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/bare",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/bare",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/num",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/num",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/sub/fine.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/sub/fine.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/sub/../../x",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badtarget/sub/../../x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badconfig",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "badconfig",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "numkey",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "numkey",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "invalidjson",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "invalidjson",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "emptyexports",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "emptyexports",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nullexports",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nullexports",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy/lib/other.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy/lib/other.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy/lib/other",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "legacy/lib/other",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nomain",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nomain",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "maindir",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "maindir",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nopkgjson",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nopkgjson",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "missingmain",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "missingmain",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nothing",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nothing",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "addon",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "addon",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "addoncond",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "addoncond",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/pkg",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/pkg",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/pkg/sub",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/pkg/sub",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/missing",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "@scope/missing",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dep",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dep",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "linked",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "linked",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nm-in-nm",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "nm-in-nm",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "fs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "fs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:fs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:fs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "fs/promises",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "fs/promises",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:fs/promises",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:fs/promises",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "path/posix",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "path/posix",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:nope",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:nope",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:test",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:test",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "test",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "test",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:sqlite",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "node:sqlite",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sqlite",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "sqlite",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "https://example.com/x.js",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "https://example.com/x.js",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "data:text/javascript,export default 1",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "data:text/javascript,export default 1",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "npm:pkg",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "npm:pkg",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "blob:x",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "blob:x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./%2e%2e/a.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./%2e%2e/a.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "%40scope/pkg",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "%40scope/pkg",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": ".hidden",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": ".hidden",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pkg\\x",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pkg\\x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "#internal",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "#internal",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref/feature",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref/feature",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref/missing",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "selfref/missing",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#internal",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#internal",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#dep",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#dep",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#depsub",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#depsub",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#cond",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#cond",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/p",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/p",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/missing",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/missing",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#builtin",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#builtin",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#nodefs",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#nodefs",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#out",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#out",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#nul",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#nul",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#bad/deep",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#bad/deep",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#url",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#url",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#missing",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#missing",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#/x",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#/x",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "#pat/",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "esm-only",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/selfref/src/main.js",
+   "specifier": "esm-only",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/noexportsself/m.js",
+   "specifier": "noexportsself/sub/x.js",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/noexportsself/m.js",
+   "specifier": "noexportsself/sub/x.js",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/esm-only/index.js",
+   "specifier": "dep",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/esm-only/index.js",
+   "specifier": "dep",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/.store/linked@1/node_modules/linked/real.mjs",
+   "specifier": "dep",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/.store/linked@1/node_modules/linked/real.mjs",
+   "specifier": "dep",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/nm-in-nm/index.js",
+   "specifier": "odd",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/nm-in-nm/index.js",
+   "specifier": "odd",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only?x",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only?x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only#x",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only#x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/feature?q=1",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "esm-only/feature?q=1",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "file://host/x.mjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "file://host/x.mjs",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs#frag",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs#frag",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs?",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./b.mjs?",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dep/../esm-only",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "dep/../esm-only",
+   "mode": "require"
+  }
+ ]
+}
