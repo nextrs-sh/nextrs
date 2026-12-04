@@ -35,6 +35,7 @@ fn executor() -> Arc<Executor> {
         network: None,
         cache: None,
         build_route_cache: Vec::new(),
+        traced_files: None,
     })
     .expect("executor starts")
 }

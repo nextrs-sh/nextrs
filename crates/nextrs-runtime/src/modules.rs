@@ -94,6 +94,7 @@ pub fn handler_read_files(
         let inside = roots.iter().any(|root| real.starts_with(root));
         (regular
             && inside
+            && !system_path(&real)
             && !packages(path)
             && !packages(&real)
             && !real.starts_with(&dist)
@@ -170,6 +171,20 @@ fn resolve_local(base: &Path) -> Option<PathBuf> {
 /// there) and every `*.nft.json` under `server/` (Turbopack traces them
 /// with each route). Bounded; empty when the build has no traces.
 fn traced_local_files(dist: &Path) -> std::collections::HashSet<PathBuf> {
+    let mut local = traced_local_paths(dist);
+    // Every route's trace repeats the same handler closure: canonicalize
+    // each distinct path once.
+    let real: Vec<PathBuf> = local.iter().filter_map(|p| p.canonicalize().ok()).collect();
+    local.extend(real);
+    local
+}
+
+/// The project-local paths (outside the dist directory and every
+/// `node_modules`) that the build's output file traces list, lexically
+/// normalized as the traces name them: `next-server.js.nft.json` and every
+/// `*.nft.json` under `server/`. Bounded; empty when the build has no
+/// traces.
+fn traced_local_paths(dist: &Path) -> std::collections::HashSet<PathBuf> {
     const MAX_TRACES: usize = 20_000;
     const MAX_TRACE_BYTES: u64 = 16 * 1024 * 1024;
     let mut traces = vec![dist.join("next-server.js.nft.json")];
@@ -215,11 +230,229 @@ fn traced_local_files(dist: &Path) -> std::collections::HashSet<PathBuf> {
             }
         }
     }
-    // Every route's trace repeats the same handler closure: canonicalize
-    // each distinct path once.
-    let real: Vec<PathBuf> = local.iter().filter_map(|p| p.canonicalize().ok()).collect();
-    local.extend(real);
     local
+}
+
+/// A project file `--allow-traced-files` grants: its path as the traces
+/// name it and the real path vetted with it. The read policy grants
+/// exactly these two paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracedFile {
+    /// Absolute, lexically normalized.
+    pub path: PathBuf,
+    /// Canonical.
+    pub real: PathBuf,
+}
+
+/// The project files `--allow-traced-files` grants, and those it refuses.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TracedGrants {
+    pub files: Vec<TracedFile>,
+    /// Traced paths not granted, with the reason.
+    pub refused: Vec<(PathBuf, &'static str)>,
+    /// Traced paths not examined because [`MAX_TRACED_GRANTS`] files were
+    /// already granted.
+    pub over_limit: usize,
+}
+
+/// Most files granted; the rest are not examined.
+pub const MAX_TRACED_GRANTS: usize = 10_000;
+
+/// File types `--allow-traced-files` grants: fonts, images, documents and
+/// data a route reads, certificates (CA bundles) and WebAssembly. Anything
+/// else (code, configuration formats that commonly hold secrets, files
+/// without an extension) is refused.
+const DATA_EXTENSIONS: [&str; 27] = [
+    "ttf", "otf", "woff", "woff2", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico",
+    "bmp", "json", "md", "mdx", "txt", "csv", "tsv", "xml", "html", "htm", "css", "wasm", "pdf",
+    "pem", "crt",
+];
+
+/// The roots single-file grants (custom cache handlers, traced files) may
+/// lie in, canonical: the project, and the workspace root when it is
+/// plausibly one: not the filesystem root, and holding a `package.json` or
+/// a lockfile. The workspace root comes from the build
+/// (`required-server-files.json`), so a build that names `/` must not make
+/// the whole filesystem grantable.
+pub(crate) fn grant_roots(project_dir: &Path, workspace_dir: Option<&Path>) -> Vec<PathBuf> {
+    const MARKERS: [&str; 6] = [
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "yarn.lock",
+        "bun.lock",
+    ];
+    let mut roots = Vec::new();
+    if let Ok(project) = project_dir.canonicalize()
+        && project.parent().is_some()
+    {
+        roots.push(project);
+    }
+    if let Some(workspace) = workspace_dir.and_then(|w| w.canonicalize().ok()) {
+        let plausible = workspace.parent().is_some()
+            && MARKERS
+                .iter()
+                .any(|m| std::fs::metadata(workspace.join(m)).is_ok_and(|meta| meta.is_file()));
+        if plausible {
+            roots.push(workspace);
+        } else {
+            tracing::warn!(
+                workspace = %workspace.display(),
+                "the build's workspace root is the filesystem root or holds no package.json or \
+                 lockfile; files there are not granted"
+            );
+        }
+    }
+    roots
+}
+
+/// Pseudo and runtime filesystems: never granted, whatever the roots.
+fn system_path(real: &Path) -> bool {
+    ["/proc", "/sys", "/dev", "/run"]
+        .iter()
+        .any(|dir| real.starts_with(dir))
+}
+
+/// The single files `--allow-traced-files` makes readable: the project
+/// files that Next's output file tracing (`*.nft.json`, written by `next
+/// build` for each route) lists as read at runtime, such as a font a
+/// `next/og` route reads through `process.cwd()` or a JSON or Markdown
+/// content file. A file is granted only if:
+///
+/// - it is a regular file with a single hard link whose path, both as
+///   traced and with symbolic links resolved, lies inside `roots`
+///   ([`grant_roots`]), outside the dist directory, every `node_modules`,
+///   the `excluded` directories (the data and image cache directories) and
+///   `/proc`, `/sys`, `/dev`, `/run`;
+/// - no component of its path below the root starts with `.` (no `.env*`,
+///   `.git`, `.npmrc`, hidden directories), and its name is not an env file
+///   (`*.env`, `*.env.*`) or an SSH key name (`id_rsa`, …);
+/// - its extension is a data type ([`DATA_EXTENSIONS`]): fonts, images,
+///   documents, data, certificates, WebAssembly; never code;
+/// - it holds no PEM or PGP private key (certificate files are scanned
+///   whole, up to 4 MiB, and refused above; other files up to 1 MiB).
+///
+/// Directories are never granted (no listing, nothing below them), and
+/// nothing becomes readable because a package's metadata names it: only
+/// the build's own traces count. At most [`MAX_TRACED_GRANTS`] files.
+pub fn traced_file_grants(
+    dist_dir: &Path,
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+) -> TracedGrants {
+    let dist = normalize(dist_dir);
+    let excluded: Vec<PathBuf> = excluded
+        .iter()
+        .map(|dir| dir.canonicalize().unwrap_or_else(|_| normalize(dir)))
+        .collect();
+    let mut candidates: Vec<PathBuf> = traced_local_paths(&dist).into_iter().collect();
+    candidates.sort();
+    let mut out = TracedGrants::default();
+    for path in candidates {
+        if out.files.len() >= MAX_TRACED_GRANTS {
+            out.over_limit += 1;
+            continue;
+        }
+        match grant_traced(&path, &dist, roots, &excluded) {
+            Ok(real) => out.files.push(TracedFile { path, real }),
+            // A trace may name a file the build read and the deployment no
+            // longer has; nothing to grant or report.
+            Err(None) => {}
+            Err(Some(reason)) => out.refused.push((path, reason)),
+        }
+    }
+    out
+}
+
+/// The real path `--allow-traced-files` grants for `path` (see
+/// [`traced_file_grants`]); `Err(None)` for a path that does not exist.
+fn grant_traced(
+    path: &Path,
+    dist: &Path,
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+) -> Result<PathBuf, Option<&'static str>> {
+    use std::os::unix::fs::MetadataExt;
+    const KEY_NAMES: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+    const SCAN_LIMIT: u64 = 1 << 20;
+    const CERT_LIMIT: u64 = 4 << 20;
+    let Ok(real) = path.canonicalize() else {
+        return Err(None);
+    };
+    if system_path(path) || system_path(&real) {
+        return Err(Some("a system file"));
+    }
+    let packages = |p: &Path| p.components().any(|c| c.as_os_str() == "node_modules");
+    if packages(path) || packages(&real) || path.starts_with(dist) || real.starts_with(dist) {
+        return Err(Some("in the build output or node_modules"));
+    }
+    if excluded
+        .iter()
+        .any(|dir| path.starts_with(dir) || real.starts_with(dir))
+    {
+        return Err(Some("in a cache directory"));
+    }
+    // Below which root, both as traced and as resolved.
+    let below = |p: &Path| {
+        roots
+            .iter()
+            .find_map(|root| p.strip_prefix(root).ok().map(Path::to_path_buf))
+    };
+    let (Some(traced_rel), Some(real_rel)) = (below(path), below(&real)) else {
+        return Err(Some("outside the project (or a link out of it)"));
+    };
+    let meta = std::fs::metadata(&real).map_err(|_| None)?;
+    if !meta.is_file() {
+        return Err(Some("not a regular file"));
+    }
+    let mut certificate = false;
+    for rel in [&traced_rel, &real_rel] {
+        if rel
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+        {
+            return Err(Some("a dotfile or inside a hidden directory"));
+        }
+        let name = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if name.ends_with(".env") || name.contains(".env.") || name.starts_with("env.") {
+            return Err(Some("an env file"));
+        }
+        if KEY_NAMES.iter().any(|k| name.starts_with(k)) {
+            return Err(Some("a private key or keystore file"));
+        }
+        // Exactly the bytes after the last dot: `util.js ` (with a space)
+        // has the extension `js `, which is not a data type.
+        let extension = name.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
+        if !DATA_EXTENSIONS.contains(&extension) {
+            return Err(Some(
+                "not a data file type (fonts, images, documents, data)",
+            ));
+        }
+        certificate |= matches!(extension, "pem" | "crt");
+    }
+    // A second name for the same file (a hard link to `.env`) could not
+    // be told apart from a data file.
+    if meta.nlink() > 1 {
+        return Err(Some("a file with more than one hard link"));
+    }
+    if certificate && meta.len() > CERT_LIMIT {
+        return Err(Some("a certificate file larger than 4 MiB"));
+    }
+    if meta.len() <= if certificate { CERT_LIMIT } else { SCAN_LIMIT } {
+        const MARKERS: [&[u8]; 2] = [b"PRIVATE KEY-----", b"PRIVATE KEY BLOCK-----"];
+        let bytes = std::fs::read(&real).map_err(|_| Some("cannot be read"))?;
+        if MARKERS
+            .iter()
+            .any(|marker| bytes.windows(marker.len()).any(|w| w == *marker))
+        {
+            return Err(Some("contains a private key"));
+        }
+    }
+    Ok(real)
 }
 
 /// The literal relative specifiers an ES module imports: `import … from

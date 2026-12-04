@@ -34,6 +34,7 @@ pub fn config(limits: Limits) -> ExecutorConfig {
         network: None,
         cache: None,
         build_route_cache: Vec::new(),
+        traced_files: None,
     }
 }
 
