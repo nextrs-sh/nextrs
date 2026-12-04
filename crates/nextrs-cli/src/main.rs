@@ -1,4 +1,5 @@
 mod doctor;
+mod env_files;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -81,6 +82,13 @@ enum Command {
         /// Nothing else is inherited; NODE_ENV is always "production".
         #[arg(long = "js-env", value_name = "NAME")]
         js_env: Vec<String>,
+        /// Load the project's .env.production.local, .env.local,
+        /// .env.production and .env into process.env, as next start does
+        /// (same precedence and $NAME expansion). Values passed with
+        /// --js-env win. Other host variables are still not exposed. Files
+        /// must be regular files inside the project. Off by default.
+        #[arg(long)]
+        load_env: bool,
         /// Let JavaScript read the project files the build's output file
         /// traces (*.nft.json) list as read at runtime, such as a font a
         /// next/og route reads from the project: single regular data files
@@ -1166,6 +1174,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             ignore_adapter_output,
             js_runtime,
             js_env,
+            load_env,
             allow_traced_files,
             limits,
             resources,
@@ -1174,6 +1183,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             proxy,
             images,
         } => {
+            if load_env && js_runtime == JsRuntime::None {
+                tracing::warn!(
+                    "--load-env has no effect without --js-runtime embedded-v8 (no JavaScript runs)"
+                );
+            }
             if allow_traced_files && js_runtime == JsRuntime::None {
                 tracing::warn!(
                     "--allow-traced-files has no effect without --js-runtime embedded-v8 (no JavaScript runs)"
@@ -1335,7 +1349,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         config.env.insert(ACTION_KEY.to_owned(), value);
                         tracing::info!("{ACTION_KEY} is set; Server Actions use it");
                     }
-                    if let Some(warning) = unloaded_env_files(&info.project_dir, &js_env) {
+                    if !load_env
+                        && let Some(warning) = unloaded_env_files(&info.project_dir, &js_env)
+                    {
                         tracing::warn!("{warning}");
                     }
                     for name in js_env {
@@ -1345,6 +1361,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             Err(_) => tracing::warn!(%name, "--js-env variable is not set"),
                         }
+                    }
+                    if load_env {
+                        config.env = load_env_files(&info.project_dir, &config.env)?;
                     }
                     // next start's base server assigns its deployment ID to
                     // process.env.NEXT_DEPLOYMENT_ID before any route runs
@@ -1359,8 +1378,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         tracing::warn!(
                             passed = %passed,
                             deployment_id = %id,
-                            "--js-env {DEPLOYMENT_ID_ENV} replaced by the build's deploymentId, \
-                             as next start replaces it"
+                            "{DEPLOYMENT_ID_ENV} (from --js-env or, with --load-env, an env \
+                             file) replaced by the build's deploymentId, as next start replaces it"
                         );
                     }
                     if !id.is_empty() {
@@ -1704,6 +1723,71 @@ fn render_report(info: &BuildInfo) -> String {
     out
 }
 
+/// `--load-env`: `explicit` (the environment so far) with the project's env
+/// files loaded into it (`env_files`). Logs file names, counts and variable
+/// names, never values. A file NextRS refuses to read fails startup.
+fn load_env_files(
+    project_dir: &Path,
+    explicit: &std::collections::BTreeMap<String, String>,
+) -> Result<std::collections::BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let loaded = env_files::load(project_dir, explicit, &env_files::host_environment)?;
+    let names = |set: &std::collections::BTreeSet<String>| {
+        set.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if loaded.already_processed {
+        tracing::warn!(
+            "--load-env: __NEXT_PROCESSED_ENV is set, so no env file is loaded (as next start)"
+        );
+    } else if loaded.files.is_empty() {
+        tracing::info!("--load-env: the project has no .env files");
+    } else {
+        let read: Vec<&str> = loaded
+            .files
+            .iter()
+            .filter(|file| !loaded.failed.iter().any(|(failed, _)| failed == *file))
+            .copied()
+            .collect();
+        tracing::info!(
+            files = %read.join(", "),
+            variables = loaded.loaded.len(),
+            "--load-env: environment files loaded"
+        );
+    }
+    for (file, reason) in &loaded.failed {
+        tracing::error!(
+            file,
+            reason,
+            "--load-env: file skipped, as next start skips it (its variables are not set)"
+        );
+    }
+    if !loaded.overridden.is_empty() {
+        tracing::info!(
+            variables = %names(&loaded.overridden),
+            "--load-env: explicit values (--js-env, NODE_ENV) take precedence over the env files"
+        );
+    }
+    if !loaded.host_shadowed.is_empty() {
+        tracing::warn!(
+            variables = %names(&loaded.host_shadowed),
+            "--load-env: also set in the host environment, but not passed with --js-env; \
+             NextRS uses the env file's value (next start would use the host's): pass \
+             --js-env NAME to use the host's"
+        );
+    }
+    if !loaded.host_references.is_empty() {
+        tracing::warn!(
+            variables = %names(&loaded.host_references),
+            "--load-env: referenced as $NAME in an env file and set only in the host \
+             environment; NextRS expands them without the host's value (next start would \
+             use it): pass --js-env NAME to use it"
+        );
+    }
+    Ok(loaded.env)
+}
+
 /// What `--allow-traced-files` grants and refuses (paths relative to the
 /// project, never contents): a summary at info, every path at debug.
 fn report_traced_files(project_dir: &Path, grants: &nextrs_runtime::TracedGrants) {
@@ -1812,6 +1896,31 @@ mod tests {
         let passed = ["API_KEY".to_owned(), "DATABASE_URL".to_owned()];
         assert_eq!(unloaded_env_files(&dir, &passed), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_env_files_keeps_explicit_values_and_adds_the_files() {
+        let dir = std::env::temp_dir().join(format!("nextrs-cli-load-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".env.production"),
+            "NODE_ENV=development\nAPI_URL=https://api.test\nTOKEN=from-file\n",
+        )
+        .unwrap();
+        let explicit = std::collections::BTreeMap::from([
+            ("NODE_ENV".to_owned(), "production".to_owned()),
+            ("TOKEN".to_owned(), "explicit".to_owned()),
+        ]);
+        let env = load_env_files(&dir, &explicit).unwrap();
+        assert_eq!(env["NODE_ENV"], "production");
+        assert_eq!(env["TOKEN"], "explicit");
+        assert_eq!(env["API_URL"], "https://api.test");
+        assert_eq!(env["__NEXT_PROCESSED_ENV"], "true");
+        // No env files: the explicit environment, unchanged.
+        std::fs::remove_file(dir.join(".env.production")).unwrap();
+        assert_eq!(load_env_files(&dir, &explicit).unwrap(), explicit);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     use super::create_private_dir;

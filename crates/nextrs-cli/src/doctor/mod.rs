@@ -20,7 +20,7 @@ mod build;
 mod compat;
 mod config;
 mod environment;
-pub(crate) use environment::env_file_names;
+pub(crate) use environment::{ENV_FILES, env_file_names};
 mod fsread;
 mod node;
 mod render;
@@ -97,6 +97,10 @@ pub struct RuntimeArgs {
     /// set here; values are never read into the report.
     #[arg(long = "js-env", value_name = "NAME")]
     pub js_env: Vec<String>,
+    /// You will start with --load-env. Doctor checks that the env files can
+    /// be loaded; values are never read into the report.
+    #[arg(long)]
+    pub load_env: bool,
     /// The --max-request-body you will start with (default 10).
     #[arg(long, value_name = "MIB")]
     pub max_request_body: Option<u64>,
