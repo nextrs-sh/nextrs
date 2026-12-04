@@ -117,6 +117,7 @@ jobs:
             fixtures/next-intl-proxy/package-lock.json
             fixtures/next-platform-proxy/package-lock.json
             fixtures/next-image/package-lock.json
+            fixtures/next-og/package-lock.json
       # rusty_v8's build script downloads its static library into
       # target/<profile>/gn_out, which rust-cache does not keep. When a
       # partially matching cache restores v8's build-script output but v8
@@ -154,13 +155,14 @@ jobs:
       # Also runs a local upstream API for the data-fetching suites and
       # restarts both servers once to check data cache persistence. --images
       # runs the /_next/image suites against a local image upstream (no
-      # public hosts; the image engine needs no system libraries).
+      # public hosts; the image engine needs no system libraries). --og
+      # compares next/og images with next start without sharp.
       - name: HTTP comparison against next start
         run: |
           if [ "${{ matrix.next }}" = pinned ]; then
-            scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out compat-out --browser --cache-components --intercept --proxy --proxy-combinations --images --pages --adapter
+            scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out compat-out --browser --cache-components --intercept --proxy --proxy-combinations --images --pages --og --adapter
           else
-            scripts/compat-suite.sh --next ${{ matrix.next }} --isolates ${{ matrix.isolates }} --out compat-out --cache-components --intercept --proxy --images --pages
+            scripts/compat-suite.sh --next ${{ matrix.next }} --isolates ${{ matrix.isolates }} --out compat-out --cache-components --intercept --proxy --images --pages --og
           fi
       # Applications using maintained libraries in proxy.ts (jose sessions,
       # next-intl locale routing) and a data-driven proxy with external
@@ -285,6 +287,65 @@ jobs:
         with:
           name: resource-controls-i${{ matrix.isolates }}
           path: resource-out
+          if-no-files-found: ignore
+
+  # Database drivers and ORMs (postgres.js, pg, drizzle-orm, Prisma 7 with
+  # @prisma/adapter-pg and a fetch-based adapter, mongodb, mysql2) in route
+  # handlers of fixtures/next-ecosystem-db, against real PostgreSQL 17,
+  # MySQL 8.4 and MongoDB 7 in Docker: queries, transactions, pools, failures
+  # (refused, timeouts, wrong password, untrusted certificates, server-side
+  # termination), a database restart, isolate replacement and graceful
+  # shutdown, compared with next start at 1 and 4 isolates
+  # (tests/compat/ecosystem-db.mjs). PostgreSQL STARTTLS and MySQL TLS are
+  # verified against a test CA made with openssl in this job.
+  ecosystem-db:
+    name: database drivers and ORMs against next start
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+          cache-dependency-path: fixtures/next-ecosystem-db/package-lock.json
+      # See the compat job.
+      - name: Re-fetch rusty_v8 when the cache lacks it
+        run: |
+          for profile in debug release; do
+            if [ -d "target/$profile/build" ] && ! ls target/$profile/gn_out/obj/librusty_v8.a >/dev/null 2>&1; then
+              flag=""; [ "$profile" = release ] && flag="--release"
+              cargo clean -p v8 $flag
+            fi
+          done
+      - run: cargo build --release -p nextrs-cli
+      - name: Databases with TLS (a test CA made for this job)
+        run: tests/compat/ecosystem-db-services.sh "$RUNNER_TEMP/ecodb-certs"
+      - name: Build the fixture (prisma generate, next build)
+        working-directory: fixtures/next-ecosystem-db
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Drivers and ORMs against next start, 1 and 4 isolates
+        run: |
+          node tests/compat/ecosystem-db.mjs --nextrs target/release/nextrs --fixture fixtures/next-ecosystem-db \
+            --pg postgres://eco:eco@127.0.0.1:15432/eco \
+            --mysql mysql://eco:eco@127.0.0.1:13306/eco --mysql-admin mysql://root:root@127.0.0.1:13306/eco \
+            --mongo 'mongodb://eco:eco@127.0.0.1:27018/?directConnection=true&authSource=admin' \
+            --mongo-admin 'mongodb://127.0.0.1:27018/?directConnection=true' \
+            --ca "$RUNNER_TEMP/ecodb-certs/ca.pem" --wrong-ca "$RUNNER_TEMP/ecodb-certs/wrong-ca.pem" \
+            --containers postgres=ecodb-postgres,mysql=ecodb-mysql,mongo=ecodb-mongo --container-cli docker \
+            --out ecosystem-db-out
+      - name: Database logs
+        if: failure()
+        run: for c in ecodb-postgres ecodb-mysql ecodb-mongo; do echo "== $c"; docker logs --tail 100 "$c" 2>&1; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecosystem-db
+          path: ecosystem-db-out
           if-no-files-found: ignore
 
   # Redis clients (node-redis, ioredis) and Redis-backed custom cache

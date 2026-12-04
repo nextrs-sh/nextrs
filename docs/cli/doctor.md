@@ -71,6 +71,7 @@ nextrs doctor . --js-runtime embedded-v8 --isolates 4 \
 | `--cache-dir`, `--no-shared-cache`, `--isolates` | Whether the directory is outside the build and `node_modules` and writable (it is never created); the refusal `start` applies to `--no-shared-cache` with several isolates |
 | `--image-cache-dir` | Outside the project and writable (it is never created) |
 | `--js-env NAME` | Whether the variable is set where Doctor runs. Only its presence is reported |
+| `--load-env` | Whether the project's `.env` files can be loaded (regular files inside the project); values are never reported |
 | `--max-request-body` | Compared with `serverActions.bodySizeLimit` |
 
 Colors are used only when stdout is a terminal. They are off with
@@ -261,12 +262,12 @@ version.
 | `NEXTRS-DOC-218` | Interception routes (info, experimental) | Nothing to change: soft navigations are rewritten to the intercepting route as `next start` rewrites them |
 | `NEXTRS-DOC-219` | `i18n` config with App Router routes (warning, experimental) | Served as `next start` serves it (App Router routes are not localized); for localized App Router routes use `next-intl`'s middleware instead of Next's `i18n` config |
 | `NEXTRS-DOC-224` | Intercepting routes whose own paths the proxy matcher misses while it covers the pages they intercept (warning, experimental) | A client can request an intercepting route's path directly, without the proxy (as with `next start`): check authorization in the intercepting page or its layout, or add the intercepting paths to the matcher. Doctor reads path patterns only, not `has`/`missing` conditions; a matcher is not authorization ([security.md](../security.md#proxies-are-not-authorization)) |
-| `NEXTRS-DOC-225` | Route handlers that generate images with `next/og` (`ImageResponse`) at request time (warning, experimental) | They render with `@vercel/og`'s WebAssembly renderer; `sharp`, a native addon, is not loaded. Read fonts and images from `node_modules`, or fetch them (with a `--net-allow` rule): other project files, such as `assets/` read through `process.cwd()`, are not readable |
+| `NEXTRS-DOC-225` | Route handlers that generate images with `next/og` (`ImageResponse`) at request time (warning, experimental) | They render with `@vercel/og`'s WebAssembly renderer; `sharp`, a native addon, is not loaded. Read fonts and images from `node_modules`, fetch them (with a `--net-allow` rule), or start with `--allow-traced-files`: project files, such as `assets/` read through `process.cwd()`, are readable only with it, and only when the build's file traces list them |
 | `NEXTRS-DOC-301`, `-302`, `-303` | Native addons, TCP clients, process spawners in server code | Use pure-JavaScript, WebAssembly or `fetch`-based alternatives, or move the work behind an HTTP service |
 | `NEXTRS-DOC-401` | Dynamic routes require `--js-runtime embedded-v8` | Start with `--js-runtime embedded-v8` |
 | `NEXTRS-DOC-404`, `-405` | Cache directory unusable | Choose a directory outside the build and `node_modules`, writable by the service user |
 | `NEXTRS-DOC-406` | Forwarded headers trusted from every client on a public address | `--trusted-proxy <proxy CIDR>` behind a proxy, `--strip-forwarded-headers` without one |
-| `NEXTRS-DOC-407` | `.env` files are not loaded by NextRS | Set the variables in the service environment and pass each with `--js-env NAME` |
+| `NEXTRS-DOC-407` | `.env` files are not loaded by NextRS (without `--load-env`), or with `--load-env` a file would stop startup | Pass each variable with `--js-env NAME`, or start with `--load-env`; with it, keep env files as regular files inside the project |
 | `NEXTRS-DOC-409` | `NEXT_DEPLOYMENT_ID` required at runtime | Set it and pass `--js-env NEXT_DEPLOYMENT_ID` |
 | `NEXTRS-DOC-413`, `-414`, `-415` | External rewrites, remote images or `fetch` need `--net-allow` | Add `--net-allow <host>` per destination (`--net-allow-addr` for private addresses) |
 | `NEXTRS-DOC-307` | Node.js API usage not fully analyzed | Exercise every server route under `nextrs start --js-runtime embedded-v8` and look for `NextRSUnsupportedError` |
