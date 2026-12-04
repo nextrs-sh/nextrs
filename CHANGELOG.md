@@ -25,6 +25,14 @@ of rc.2 and later are also in [`release/`](release/README.md).
   from `--port` and `--host`, as `next start` sets them, so Next's default
   `metadataBase` names the server's port instead of `3000`. Server Action
   redirects to that origin are served in-process.
+- **Per-isolate V8 heap metrics on an idle isolate:** the heap figures
+  were sampled only while the isolate ran event-loop turns, so after V8
+  had shrunk an idle isolate's heap the metrics kept the figure from under
+  load. They are now also recorded after every full GC.
+  `nextrs_executor_heap_total_bytes` is described as the heap
+  *committed* (V8's `total_heap_size`, including free space and both
+  young-generation semispaces), not *reserved*; its name and value are
+  unchanged.
 
 ### Changed
 
