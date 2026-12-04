@@ -367,7 +367,8 @@ function startServer(name, port) {
     ];
     child = spawn(args.nextrs, [
       "start", fixture, "--port", String(port), "--js-runtime", "embedded-v8", "--isolates", isolates,
-      "--js-stall-timeout", String(stallTimeout), "--shutdown-grace", "5",
+      // Loading Next's bundles can take over the default 60 s on a loaded host.
+      "--js-stall-timeout", String(stallTimeout), "--js-bootstrap-timeout", "300", "--shutdown-grace", "5",
       ...Object.keys(appEnv).flatMap((k) => ["--js-env", k]), ...netArgs,
     ], { env, stdio: ["ignore", "pipe", "pipe"] });
   }
@@ -379,9 +380,10 @@ function startServer(name, port) {
 }
 // Generous: on a loaded host next start alone can take minutes to load
 // next.config.ts.
-async function ready(port) {
+async function ready(port, server) {
   const until = Date.now() + 600_000;
   while (Date.now() < until) {
+    if (server.child.exitCode !== null || server.child.signalCode !== null) throw new Error(`server on ${port} exited before it was ready (see its log)`);
     const r = await getJson(port, "/api/health", 5000);
     if (r.status === 200) return r.body.iso;
     await sleep(250);
@@ -402,7 +404,7 @@ async function runServer(name, port) {
 
 async function exercise(name, port, server) {
   const record = { server: name, scenarios: {}, sustained: {}, restart: null, replacement: null, shutdown: null };
-  await ready(port);
+  await ready(port, server);
   const isolates = name === "next" ? 1 : Number(name.split("-")[1]);
 
   // 1. Scenarios.
