@@ -59,6 +59,7 @@ use code paths none of them reach.
 | [`next-platform-proxy`](../fixtures/next-platform-proxy/) | A proxy that fetches, external rewrites, `waitUntil`, `instrumentation.ts`, Draft Mode, `dynamicParams = false` |
 | [`next-otel`](../fixtures/next-otel/) | OpenTelemetry through `@vercel/otel` |
 | [`next-image`](../fixtures/next-image/) | `next/image` and `/_next/image` with local and remote sources |
+| [`next-og`](../fixtures/next-og/) | `next/og` `ImageResponse`: route handler images, dynamic `icon`, `apple-icon`, `opengraph-image` and `twitter-image` (also `generateImageMetadata`), a prerendered image, rendering failures |
 | [`next-pages`](../fixtures/next-pages/) | The Pages Router: every data function, ISR, Preview Mode, API routes, `/_next/data`, a proxy (also built with the deployment adapter) |
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
@@ -261,11 +262,19 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   is released when its request's handler finishes.
 - **`next/og` (`ImageResponse`):** request-time images (a dynamic
   `opengraph-image` or `icon`, a route handler returning `ImageResponse`)
-  render with `@vercel/og`'s WebAssembly renderer. Compared with
-  `next start` on Next.js 16.4.6 (2026-12-04): the same status, headers and
-  image size, and the same PNG bytes as `next start` without `sharp`.
-  `sharp` is a native addon and is not loaded; where `next start` uses it,
-  its PNG bytes differ. Fonts and images the route reads must be in
+  render with `@vercel/og`'s WebAssembly renderer. The `next-og` fixture
+  is compared with `next start` in CI ([`og.mjs`](../tests/compat/og.mjs)):
+  the same status, headers and image size, and the same PNG bytes as
+  `next start` without `sharp`. `sharp` is a native addon and is not
+  loaded; where `next start` uses it, its PNG bytes differ. A render that
+  fails before the first byte of the body (an element satori refuses,
+  returned without awaiting the image) makes `next start` close the
+  connection without a response; NextRS answers `502` with
+  `x-nextrs-error: render-failed`. A render is CPU work that does not
+  yield, and the renders of concurrent requests in one isolate run one
+  after another: `--js-stall-timeout` must cover the renders an isolate
+  receives at once, or the isolate is replaced and its requests fail.
+  Fonts and images the route reads must be in
   `node_modules` or the build output: Next's documented pattern of reading
   a font from the project (`readFile(join(process.cwd(), "assets/…"))`)
   fails when the route runs (fetch the font instead, with a `--net-allow`

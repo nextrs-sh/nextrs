@@ -117,6 +117,7 @@ jobs:
             fixtures/next-intl-proxy/package-lock.json
             fixtures/next-platform-proxy/package-lock.json
             fixtures/next-image/package-lock.json
+            fixtures/next-og/package-lock.json
       # rusty_v8's build script downloads its static library into
       # target/<profile>/gn_out, which rust-cache does not keep. When a
       # partially matching cache restores v8's build-script output but v8
@@ -154,13 +155,14 @@ jobs:
       # Also runs a local upstream API for the data-fetching suites and
       # restarts both servers once to check data cache persistence. --images
       # runs the /_next/image suites against a local image upstream (no
-      # public hosts; the image engine needs no system libraries).
+      # public hosts; the image engine needs no system libraries). --og
+      # compares next/og images with next start without sharp.
       - name: HTTP comparison against next start
         run: |
           if [ "${{ matrix.next }}" = pinned ]; then
-            scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out compat-out --browser --cache-components --intercept --proxy --proxy-combinations --images --pages --adapter
+            scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out compat-out --browser --cache-components --intercept --proxy --proxy-combinations --images --pages --og --adapter
           else
-            scripts/compat-suite.sh --next ${{ matrix.next }} --isolates ${{ matrix.isolates }} --out compat-out --cache-components --intercept --proxy --images --pages
+            scripts/compat-suite.sh --next ${{ matrix.next }} --isolates ${{ matrix.isolates }} --out compat-out --cache-components --intercept --proxy --images --pages --og
           fi
       # Applications using maintained libraries in proxy.ts (jose sessions,
       # next-intl locale routing) and a data-driven proxy with external
