@@ -111,11 +111,16 @@ pub(crate) fn op_nextrs_stdio_fsync(#[smi] fd: i32) -> Result<(), JsErrorBox> {
 pub(crate) async fn op_nextrs_stdio_fsync_async(#[smi] fd: i32) -> Result<(), JsErrorBox> {
     static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     stdio(fd)?;
-    let _permit = ONE
+    let permit = ONE
         .acquire()
         .await
         .map_err(|_| JsErrorBox::generic("EIO (-5): i/o error"))?;
-    tokio::task::spawn_blocking(move || fsync(fd))
-        .await
-        .map_err(|_| JsErrorBox::generic("EIO (-5): i/o error"))?
+    // The permit goes with the fsync, not with this future: an isolate torn
+    // down while one is running must not let a second one start.
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        fsync(fd)
+    })
+    .await
+    .map_err(|_| JsErrorBox::generic("EIO (-5): i/o error"))?
 }

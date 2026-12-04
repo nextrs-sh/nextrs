@@ -1436,9 +1436,16 @@
     // brand without a serializer, which V8's serializer refuses. Unlike
     // Node's private mark, it is a (non-enumerable) own symbol property,
     // objects inheriting from a marked object are refused too, and an
-    // object that is not extensible cannot be marked.
+    // object that is not extensible cannot be marked. A prototype is not
+    // marked: the mark would reach every object that inherits from it (in
+    // Node it reaches none), up to Object.prototype for the whole isolate.
     markAsUncloneable(object) {
       if ((typeof object !== "object" && typeof object !== "function") || object === null) return;
+      const isPrototype =
+        object === Object.prototype ||
+        object === Function.prototype ||
+        (Object.hasOwn(object, "constructor") && object.constructor?.prototype === object);
+      if (isPrototype) return;
       if (Object.isExtensible(object) && !Object.hasOwn(object, core.hostObjectBrand)) {
         Object.defineProperty(object, core.hostObjectBrand, { value: undefined, enumerable: false, configurable: false, writable: false });
       }

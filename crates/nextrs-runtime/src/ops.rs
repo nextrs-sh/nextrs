@@ -111,6 +111,8 @@ struct OpenFetch {
     head: Option<oneshot::Receiver<Result<FetchHead, FetchError>>>,
     body: Option<mpsc::Receiver<BodyItem>>,
     upload: Option<mpsc::Sender<Bytes>>,
+    /// Set when JavaScript ends the streamed body (`crate::net::Upload`).
+    upload_finished: Option<Arc<std::sync::atomic::AtomicBool>>,
     abort: tokio::task::AbortHandle,
     /// The response ended (body read to the end, or failed).
     settled: bool,
@@ -1157,7 +1159,14 @@ fn op_nextrs_fetch_start(
         "bytes" => (OutBody::Bytes(Bytes::from(body)), None),
         "stream" => {
             let (tx, rx) = mpsc::channel(1);
-            (OutBody::Stream(rx), Some(tx))
+            let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            (
+                OutBody::Stream(crate::net::Upload {
+                    chunks: rx,
+                    finished: finished.clone(),
+                }),
+                Some((tx, finished)),
+            )
         }
         _ => return Err(invalid("body kind")),
     };
@@ -1186,7 +1195,8 @@ fn op_nextrs_fetch_start(
         OpenFetch {
             head: Some(task.head),
             body: Some(task.body),
-            upload,
+            upload_finished: upload.as_ref().map(|(_, finished)| finished.clone()),
+            upload: upload.map(|(tx, _)| tx),
             abort: task.abort,
             settled: false,
             counters,
@@ -1217,7 +1227,14 @@ fn start_internal(
         "bytes" => (OutBody::Bytes(Bytes::from(body)), None),
         "stream" => {
             let (tx, rx) = mpsc::channel(1);
-            (OutBody::Stream(rx), Some(tx))
+            let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            (
+                OutBody::Stream(crate::net::Upload {
+                    chunks: rx,
+                    finished: finished.clone(),
+                }),
+                Some((tx, finished)),
+            )
         }
         _ => {
             return Err(JsErrorBox::generic(
@@ -1239,7 +1256,8 @@ fn start_internal(
         OpenFetch {
             head: Some(task.head),
             body: Some(task.body),
-            upload,
+            upload_finished: upload.as_ref().map(|(_, finished)| finished.clone()),
+            upload: upload.map(|(tx, _)| tx),
             abort: task.abort,
             settled: false,
             counters,
@@ -1345,6 +1363,10 @@ async fn op_nextrs_fetch_write(
 #[op2(fast)]
 fn op_nextrs_fetch_write_end(state: &mut OpState, #[smi] id: u32) {
     if let Some(fetch) = state.borrow_mut::<Fetches>().open.get_mut(&id) {
+        // Before the sender goes: the body ends complete only with this.
+        if let Some(finished) = &fetch.upload_finished {
+            finished.store(true, std::sync::atomic::Ordering::Release);
+        }
         fetch.upload = None;
     }
 }

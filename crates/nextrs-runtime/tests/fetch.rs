@@ -1210,6 +1210,51 @@ async fn a_declared_content_length_frames_the_request_body() {
     assert_eq!(r["echo"]["length"], 0, "{r}");
 }
 
+/// A streamed body whose source fails after its first chunk (no declared
+/// length, so chunked): the fetch fails and the upstream never receives a
+/// terminated body, which it would take for a complete upload.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_body_whose_source_fails_is_never_completed() {
+    let (base, port, connections) = recording_upstream().await;
+    let executor = allowed(&[port]);
+    let target = format!("{base}/put");
+    const RUNS: usize = 10;
+    for _ in 0..RUNS {
+        let r = run(
+            &executor,
+            "framing",
+            &[
+                ("target", &target),
+                ("body", "stream"),
+                ("text", "hello |world"),
+                ("fail", "1"),
+            ],
+        )
+        .await;
+        assert_eq!(r["error"]["name"], "TypeError", "{r}");
+    }
+    assert!(
+        eventually(Duration::from_secs(5), async || {
+            let all = connections.lock().unwrap();
+            !all.is_empty() && all.iter().all(|c| c.closed)
+        })
+        .await,
+        "every connection must be closed"
+    );
+    for recorded in connections.lock().unwrap().iter() {
+        assert!(
+            !recorded.body().ends_with(b"0\r\n\r\n"),
+            "a truncated body was completed: {recorded:?}"
+        );
+        if !recorded.bytes.is_empty() {
+            assert!(
+                recorded.head().contains("transfer-encoding: chunked"),
+                "{recorded:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_content_length_that_does_not_match_the_body_fails() {
     let (base, port, connections) = recording_upstream().await;

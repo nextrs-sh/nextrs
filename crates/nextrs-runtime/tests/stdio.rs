@@ -12,8 +12,16 @@ async fn child_writes_to_stdout_and_stderr() {
     if !is_child("stdio") {
         return;
     }
-    let executor = executor(small_limits());
+    // fsyncSync blocks the isolate until the disk answers: with stdout on
+    // a file on a busy disk that takes seconds, which the small test limits
+    // (a 500 ms stall timeout) would cut off.
+    let executor = executor(nextrs_runtime::Limits {
+        stall_timeout: None,
+        request_timeout: None,
+        ..small_limits()
+    });
     let out = collect(&executor, request("stdio.js", &[])).await;
+    assert_eq!(out.status, 200, "the fixture failed: {}", out.text());
     println!("\nREPORT {}", out.text());
 }
 

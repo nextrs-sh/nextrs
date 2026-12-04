@@ -932,7 +932,42 @@ pub(crate) enum OutBody {
     None,
     Bytes(Bytes),
     /// Chunks written by JavaScript; consumed by the first request sent.
-    Stream(mpsc::Receiver<Bytes>),
+    Stream(Upload),
+}
+
+/// A request body JavaScript streams: its chunks, and whether JavaScript
+/// ended it (`op_nextrs_fetch_write_end` sets `finished` before it drops
+/// the sender). A channel that closes without `finished` was abandoned:
+/// the fetch was aborted, or the body's source failed. Such a body must not
+/// end as if complete, or a truncated upload would reach the upstream as a
+/// whole request (for a chunked body, hyper writes the terminating chunk
+/// when the body stream ends).
+pub(crate) struct Upload {
+    pub chunks: mpsc::Receiver<Bytes>,
+    pub finished: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A streamed request body abandoned before JavaScript ended it.
+#[derive(Debug)]
+struct Abandoned;
+
+impl fmt::Display for Abandoned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the request body was abandoned before it ended")
+    }
+}
+
+impl std::error::Error for Abandoned {}
+
+impl Upload {
+    /// The next chunk; `Ok(None)` when JavaScript ended the body.
+    async fn next(&mut self) -> Result<Option<Bytes>, Abandoned> {
+        match self.chunks.recv().await {
+            Some(chunk) => Ok(Some(chunk)),
+            None if self.finished.load(std::sync::atomic::Ordering::Acquire) => Ok(None),
+            None => Err(Abandoned),
+        }
+    }
 }
 
 pub(crate) struct FetchRequest {
@@ -972,43 +1007,56 @@ pub(crate) fn parse_content_length(value: &str) -> Result<u64, FetchError> {
 
 /// A streamed request body held to its declared length: the chunk that
 /// would exceed it, a chunk after it, or an end before it becomes an error
-/// instead (and nothing more is sent), so the request never carries more
-/// or fewer bytes than its `Content-Length` announced and no byte of the
-/// body is dropped silently. hyper checks none of this: it writes the
-/// excess of a chunk onto the connection, and stops reading the body once
-/// the declared length is written (the chunk that reaches it is therefore
-/// held until the stream ends). The error aborts the request and its
-/// connection is not reused. A declared length of zero is handled by the
-/// caller: hyper does not read such a body at all.
+/// instead, so the request never carries more bytes than its
+/// `Content-Length` announced and is never completed with another length.
+/// hyper checks none of this: it truncates a chunk that crosses the
+/// declared length and stops reading the body once that length is written
+/// (the chunk that reaches it is therefore held until the stream ends),
+/// which would complete a different message than the one JavaScript
+/// wrote. Without a declared length (chunked), an abandoned body
+/// ([`Upload`]) becomes an error too, so hyper drops the connection
+/// instead of writing the terminating chunk. The error aborts the request
+/// and its connection is not reused. A declared length of zero is handled
+/// by the caller: hyper does not read such a body at all.
 fn declared_length(
-    chunks: mpsc::Receiver<Bytes>,
+    upload: Upload,
     declared: Option<u64>,
 ) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static {
     let mismatch = || std::io::Error::other(LengthMismatch);
+    let abandoned = || std::io::Error::other(Abandoned);
     futures_util::stream::unfold(
-        (chunks, declared, false),
-        move |(mut chunks, remaining, failed)| async move {
+        (upload, declared, false),
+        move |(mut upload, remaining, failed)| async move {
             if failed {
                 return None;
             }
-            let Some(left) = remaining else {
-                let chunk = chunks.recv().await?;
-                return Some((Ok(chunk), (chunks, None, false)));
+            let next = match upload.next().await {
+                Ok(next) => next,
+                Err(Abandoned) => return Some((Err(abandoned()), (upload, remaining, true))),
             };
-            let Some(chunk) = chunks.recv().await else {
-                return (left > 0).then(|| (Err(mismatch()), (chunks, remaining, true)));
+            let Some(left) = remaining else {
+                let chunk = next?;
+                return Some((Ok(chunk), (upload, None, false)));
+            };
+            let Some(chunk) = next else {
+                return (left > 0).then(|| (Err(mismatch()), (upload, remaining, true)));
             };
             let Some(left) = left.checked_sub(chunk.len() as u64) else {
-                return Some((Err(mismatch()), (chunks, remaining, true)));
+                return Some((Err(mismatch()), (upload, remaining, true)));
             };
             if left == 0 && !chunk.is_empty() {
-                while let Some(next) = chunks.recv().await {
-                    if !next.is_empty() {
-                        return Some((Err(mismatch()), (chunks, remaining, true)));
+                loop {
+                    match upload.next().await {
+                        Ok(None) => break,
+                        Ok(Some(next)) if next.is_empty() => {}
+                        Ok(Some(_)) => return Some((Err(mismatch()), (upload, remaining, true))),
+                        Err(Abandoned) => {
+                            return Some((Err(abandoned()), (upload, remaining, true)));
+                        }
                     }
                 }
             }
-            Some((Ok(chunk), (chunks, Some(left), false)))
+            Some((Ok(chunk), (upload, Some(left), false)))
         },
     )
 }
@@ -1306,20 +1354,25 @@ impl Shared {
                     builder = builder.body(bytes.clone());
                     body = OutBody::Bytes(bytes);
                 }
-                OutBody::Stream(mut chunks) if content_length == Some(0) => {
+                OutBody::Stream(mut upload) if content_length == Some(0) => {
                     // hyper sends no body and never reads it: it must be
                     // empty, which only its end shows.
                     streamed = true;
-                    while let Some(chunk) = chunks.recv().await {
-                        if !chunk.is_empty() {
-                            return Err(FetchError::LengthMismatch);
+                    loop {
+                        match upload.next().await {
+                            Ok(None) => break,
+                            Ok(Some(chunk)) if chunk.is_empty() => {}
+                            Ok(Some(_)) => return Err(FetchError::LengthMismatch),
+                            Err(Abandoned) => {
+                                return Err(FetchError::Network(Abandoned.to_string()));
+                            }
                         }
                     }
                     builder = builder.body(Bytes::new());
                 }
-                OutBody::Stream(chunks) => {
+                OutBody::Stream(upload) => {
                     streamed = true;
-                    let stream = declared_length(chunks, content_length);
+                    let stream = declared_length(upload, content_length);
                     builder = builder.body(reqwest::Body::wrap_stream(stream));
                 }
             }
@@ -1675,29 +1728,105 @@ mod tests {
         );
     }
 
-    /// Feeds `chunks` through [`declared_length`]; returns what it yields:
-    /// the chunk lengths, then whether it ended with a mismatch.
+    /// Feeds `chunks` through [`declared_length`] as a body JavaScript
+    /// ended; returns what it yields: the chunk lengths, then whether it
+    /// ended with a mismatch.
     async fn guarded(chunks: &[usize], declared: Option<u64>) -> (Vec<usize>, bool) {
+        let (sizes, error) = guard(chunks, declared, true).await;
+        assert!(error.is_none_or(|e| e == "mismatch"), "{error:?}");
+        (sizes, error.is_some())
+    }
+
+    /// The same, for a body JavaScript `finished` or abandoned; the error
+    /// that ends the stream, if any: "mismatch" or "abandoned".
+    async fn guard(
+        chunks: &[usize],
+        declared: Option<u64>,
+        finished: bool,
+    ) -> (Vec<usize>, Option<&'static str>) {
         use futures_util::StreamExt;
         let (tx, rx) = mpsc::channel(chunks.len().max(1));
         for &len in chunks {
             tx.send(Bytes::from(vec![b'x'; len])).await.unwrap();
         }
+        let upload = Upload {
+            chunks: rx,
+            finished: Arc::new(std::sync::atomic::AtomicBool::new(finished)),
+        };
         drop(tx);
-        let items: Vec<_> = declared_length(rx, declared).collect().await;
+        let items: Vec<_> = declared_length(upload, declared).collect().await;
         let mut sizes = Vec::new();
-        let mut mismatch = false;
+        let mut error = None;
         for (i, item) in items.iter().enumerate() {
             match item {
                 Ok(chunk) => sizes.push(chunk.len()),
-                Err(error) => {
+                Err(e) => {
                     assert_eq!(i, items.len() - 1, "an error ends the stream");
-                    assert!(error.get_ref().is_some_and(|e| e.is::<LengthMismatch>()));
-                    mismatch = true;
+                    let inner = e.get_ref().expect("a typed error");
+                    error = Some(if inner.is::<LengthMismatch>() {
+                        "mismatch"
+                    } else if inner.is::<Abandoned>() {
+                        "abandoned"
+                    } else {
+                        panic!("unexpected error {e}")
+                    });
                 }
             }
         }
-        (sizes, mismatch)
+        (sizes, error)
+    }
+
+    /// The Rust backstop behind JavaScript's header handling: a `Host`,
+    /// `Content-Length` or framing header that reaches the network task
+    /// (JavaScript drops `host` and passes the length separately) is
+    /// refused in any casing, so the wire carries only the URL's authority
+    /// and the framing NextRS sets.
+    #[test]
+    fn host_length_and_framing_headers_never_reach_the_request() {
+        for name in [
+            "host",
+            "Host",
+            "HOST",
+            "content-length",
+            "Content-Length",
+            "transfer-encoding",
+            "connection",
+        ] {
+            let headers = vec![(name.to_owned(), "x".to_owned())];
+            assert!(
+                matches!(header_map(&headers), Err(FetchError::Invalid(_))),
+                "{name}"
+            );
+        }
+        // Pseudo-headers and names with spaces are not header names.
+        for name in [":authority", "x y"] {
+            let headers = vec![(name.to_owned(), "x".to_owned())];
+            assert!(header_map(&headers).is_err(), "{name}");
+        }
+        let ok = vec![("x-trace".to_owned(), "1".to_owned())];
+        assert_eq!(header_map(&ok).unwrap().len(), 1);
+    }
+
+    /// A body whose channel closed without JavaScript ending it (the fetch
+    /// was aborted, its source failed) must not end: for a chunked body
+    /// hyper would write the terminating chunk, and the upstream would see
+    /// a truncated upload as a complete request.
+    #[tokio::test]
+    async fn an_abandoned_body_fails_instead_of_ending() {
+        assert_eq!(guard(&[6], None, false).await, (vec![6], Some("abandoned")));
+        assert_eq!(guard(&[], None, false).await, (vec![], Some("abandoned")));
+        // With a declared length, also when every declared byte was
+        // written: the look-ahead sees the abandonment, not an end.
+        assert_eq!(
+            guard(&[6], Some(6), false).await,
+            (vec![], Some("abandoned"))
+        );
+        assert_eq!(
+            guard(&[6], Some(11), false).await,
+            (vec![6], Some("abandoned"))
+        );
+        // Ended by JavaScript: complete.
+        assert_eq!(guard(&[6, 5], None, true).await, (vec![6, 5], None));
     }
 
     #[tokio::test]

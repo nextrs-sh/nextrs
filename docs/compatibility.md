@@ -267,7 +267,10 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   does a body of another length (`UND_ERR_REQ_CONTENT_LENGTH_MISMATCH`),
   where Node waits forever for a body that is too short. A byte body of
   another length is refused before anything is sent; a streamed one ends
-  its connection without sending more or fewer bytes than declared. A fetch still open when its request ends is detached
+  its connection, never sending more than declared and never completing a
+  request of another length. A streamed body whose source fails or whose
+  fetch is aborted also ends its connection instead of completing the
+  request. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.

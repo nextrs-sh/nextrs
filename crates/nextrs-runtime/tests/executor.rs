@@ -478,6 +478,7 @@ async fn node_builtins_follow_node() {
             "spread": "cloned",
             "primitives": [null, null, null],
             "twice": "DataCloneError:true",
+            "prototypes": "cloned",
         }),
     );
 }

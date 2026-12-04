@@ -157,6 +157,14 @@ exports.handler = async (req, res) => {
       markAsUncloneable(marked);
       structuredClone(marked);
     }),
+    // Marking a prototype affects no object inheriting from it (Node).
+    prototypes: cloneError(() => {
+      class Thing {}
+      markAsUncloneable(Thing.prototype);
+      markAsUncloneable(Object.prototype);
+      structuredClone({ a: 1 });
+      structuredClone(new Thing());
+    }),
   };
   port1.close();
   port2.close();

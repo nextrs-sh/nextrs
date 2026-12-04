@@ -139,7 +139,9 @@ impl InternalRoute {
             body: match body {
                 OutBody::None => InternalBody::Empty,
                 OutBody::Bytes(bytes) => InternalBody::Bytes(bytes),
-                OutBody::Stream(rx) => InternalBody::Stream(rx),
+                // Served in-process by the HTTP layer: no wire on which an
+                // abandoned upload could complete a truncated request.
+                OutBody::Stream(upload) => InternalBody::Stream(upload.chunks),
             },
         };
         let (head_tx, head) = oneshot::channel();

@@ -213,10 +213,18 @@ const cases = {
     const kind = p.get("body") ?? "bytes";
     if (kind === "bytes") init.body = text;
     if (kind === "stream") {
+      // fail=1: the source fails after its chunks, instead of ending.
+      const fail = p.get("fail") === "1";
       init.body = new ReadableStream({
-        start(c) {
+        async pull(c) {
+          if (this.sent) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            if (fail) c.error(new Error("source failed"));
+            else c.close();
+            return;
+          }
+          this.sent = true;
           for (const part of text.split("|")) c.enqueue(new TextEncoder().encode(part));
-          c.close();
         },
       });
     }
