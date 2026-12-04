@@ -1,0 +1,548 @@
+{
+  "node": "v22.20.0",
+  "nextEnv": "16.4.6",
+  "cases": {
+    "basic": {
+      "env": {
+        "A": "1",
+        "B": "two",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "precedence": {
+      "env": {
+        "A": "plocal",
+        "B": "local",
+        "C": "prod",
+        "D": "env",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "explicit-wins": {
+      "env": {
+        "A": "explicit",
+        "B": "file",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "explicit-empty-wins": {
+      "env": {
+        "A": "",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "node-env-in-file": {
+      "env": {
+        "NODE_ENV": "production",
+        "X": "1",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "already-processed": {
+      "env": {
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "next-public": {
+      "env": {
+        "NEXT_PUBLIC_SITE": "https://example.test",
+        "NODE_ENV": "production",
+        "SECRET": "s",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "comments": {
+      "env": {
+        "A": "1",
+        "B": "x # not a comment",
+        "C": "y # no",
+        "E": "abc",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "export": {
+      "env": {
+        "A": "1",
+        "B": "2",
+        "F": "6",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true",
+        "export": "4",
+        "exportC": "3"
+      },
+      "failed": []
+    },
+    "colon": {
+      "env": {
+        "A": "1",
+        "D": "spaced",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "quotes": {
+      "env": {
+        "D": "double",
+        "E": "",
+        "F": "",
+        "G": "",
+        "M": "'mismatch\"",
+        "N": "nested 'x' \\\"y\\\"",
+        "NODE_ENV": "production",
+        "S": "single",
+        "T": "tick",
+        "U": "'unclosed",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "quote-then-text": {
+      "env": {
+        "A": "'abc'def",
+        "B": "a\"b",
+        "C": "\"quoted\" trailing",
+        "D": "x",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "multiline-double": {
+      "env": {
+        "A": "line1\nline2\nline3",
+        "B": "after",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "multiline-single-and-tick": {
+      "env": {
+        "A": "one\ntwo",
+        "B": "three\nfour",
+        "C": "end",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "escapes-double": {
+      "env": {
+        "A": "a\nb\rc",
+        "B": "tab\\tx",
+        "C": "back\\\nslash",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "escapes-single-and-bare": {
+      "env": {
+        "A": "a\\nb",
+        "B": "a\\nb",
+        "C": "\"unclosed\n",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "unclosed-double": {
+      "env": {
+        "A": "\"unclosed",
+        "B": "2",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "crlf": {
+      "env": {
+        "A": "1",
+        "B": "2",
+        "C": "x\ny",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "cr-only": {
+      "env": {
+        "A": "1",
+        "B": "2",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "bom": {
+      "env": {
+        "A": "1",
+        "B": "2",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "whitespace": {
+      "env": {
+        "A": "spaced value",
+        "B": "t",
+        "C": "x",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "empty-values": {
+      "env": {
+        "A": "",
+        "B": "",
+        "C": "",
+        "D": "",
+        "E": "",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "key-characters": {
+      "env": {
+        "9F": "4",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true",
+        "_e": "3",
+        "a.b": "1",
+        "c-d": "2",
+        "k": "v"
+      },
+      "failed": []
+    },
+    "numeric-keys-order": {
+      "env": {
+        "2": "y",
+        "10": "x",
+        "A": "y-x",
+        "B": "1",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "duplicates": {
+      "env": {
+        "A": "2",
+        "B": "2",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "malformed": {
+      "env": {
+        "B": "ok",
+        "C": "=x",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "equals-in-value": {
+      "env": {
+        "A": "a=b=c",
+        "B": "postgres://u:p@h:5432/db?x=1&y=2",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "unicode": {
+      "env": {
+        "A": "héllo wörld ✓",
+        "B": "日本",
+        "C": "emoji 🚀 here",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-basic": {
+      "env": {
+        "A": "hello",
+        "B": "hello world",
+        "C": "hello!",
+        "D": "prehellopost",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-default": {
+      "env": {
+        "B": "fallback",
+        "C": "",
+        "D": "",
+        "E": "a b c",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-default-with-explicit": {
+      "env": {
+        "B": "fromenv",
+        "C": "d",
+        "D": ".",
+        "EMPTY": "",
+        "NODE_ENV": "production",
+        "X": "fromenv",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-escape": {
+      "env": {
+        "A": "$NOT",
+        "B": "cost $5",
+        "C": "$single",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-forward": {
+      "env": {
+        "A": "later",
+        "B": "later",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-across-files-later": {
+      "env": {
+        "A": "",
+        "B": "base",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-across-files-earlier": {
+      "env": {
+        "A": "prod",
+        "B": "prod",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-self-loop": {
+      "env": {
+        "NODE_ENV": "production",
+        "OK": "1",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": [
+        ".env"
+      ]
+    },
+    "expand-mutual-loop": {
+      "env": {
+        "NODE_ENV": "production",
+        "P": "1",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": [
+        ".env"
+      ]
+    },
+    "expand-explicit-value": {
+      "env": {
+        "A": "xbee",
+        "B": "bee",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-replacement-loop": {
+      "env": {
+        "L": "1",
+        "NODE_ENV": "production",
+        "X": "$&",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": [
+        ".env"
+      ]
+    },
+    "expand-replacement-dollar": {
+      "env": {
+        "B": "pre",
+        "C": "$",
+        "NODE_ENV": "production",
+        "Y": "$$",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-replacement-prefix": {
+      "env": {
+        "C": "LaLbR",
+        "NODE_ENV": "production",
+        "Z": "a$`b",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-replacement-suffix": {
+      "env": {
+        "D": "LRqR",
+        "NODE_ENV": "production",
+        "W": "$'q",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-replacement-literal": {
+      "env": {
+        "E": "[$1$0$<x>$]",
+        "NODE_ENV": "production",
+        "V": "$1$0$<x>$",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-first-occurrence": {
+      "env": {
+        "A": "x",
+        "B": "x-x",
+        "C": "\\x x",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-braces": {
+      "env": {
+        "A": "x",
+        "B": "x",
+        "C": "x",
+        "D": "x}",
+        "E": "d",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-dollar-alone": {
+      "env": {
+        "A": "$",
+        "B": "a$",
+        "C": "$-x",
+        "D": "${}",
+        "E": "$",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-default-has-reference": {
+      "env": {
+        "A": "bee",
+        "B": "bee",
+        "C": "x\\y}",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-dotted-name": {
+      "env": {
+        "A": "x",
+        "C": ".b",
+        "D": "x.b",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true",
+        "a.b": "1"
+      },
+      "failed": []
+    },
+    "expand-in-multiline": {
+      "env": {
+        "A": "line x\nnext",
+        "B": "x",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-node-env": {
+      "env": {
+        "A": "production",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "expand-growth": {
+      "env": {
+        "A": "xy",
+        "B": "xyxyxyxy",
+        "C": "xyxyxyxyxyxyxyxyxyxyxyxyxyxyxyxy",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "prototype-keys": {
+      "env": {
+        "A": "1",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true",
+        "constructor": "x",
+        "toString": "y",
+        "valueOf": "v"
+      },
+      "failed": []
+    },
+    "only-comments": {
+      "env": {
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "empty-file": {
+      "env": {
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    },
+    "secret-like": {
+      "env": {
+        "API_KEY": "sk_live_abc",
+        "DATABASE_URL": "postgres://app:hunter2@db/app",
+        "NODE_ENV": "production",
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "failed": []
+    }
+  }
+}

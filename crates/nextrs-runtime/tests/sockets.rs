@@ -419,6 +419,19 @@ async fn denied_destinations_are_never_contacted() {
         )
     );
 
+    // Refused at once, the connect still fails in a later turn, as Node's
+    // do: a client that inspects the socket and adds its 'error' listener
+    // when a promise settles (ioredis) sees it connecting, then the error.
+    // (A connect failing in a microtask left ioredis with "Connection is
+    // closed." and no cause.)
+    let out = run(&executor, &servers, "connectStateAfterCreation").await;
+    for name in ["refused", "denied"] {
+        assert_eq!(out[name]["connecting"], true, "{name}: {out}");
+        assert_eq!(out[name]["destroyed"], false, "{name}: {out}");
+    }
+    assert_eq!(out["refused"]["error"], "ECONNREFUSED", "{out}");
+    assert_eq!(out["denied"]["error"], "ERR_NEXTRS_NET_DENIED", "{out}");
+
     let out = run(&executor, &servers, "deniedHttpRule").await;
     assert_eq!(out["error"]["code"], "ERR_NEXTRS_NET_DENIED", "{out}");
 
@@ -449,7 +462,9 @@ async fn denied_destinations_are_never_contacted() {
         metrics
             .failures
             .iter()
-            .any(|(r, n)| *r == "denied" && *n == 10),
+            // denied, connectStateAfterCreation, deniedHttpRule and the
+            // eight spellings of deniedLiteral.
+            .any(|(r, n)| *r == "denied" && *n == 11),
         "{metrics:?}"
     );
     assert_eq!(metrics.open, 0);

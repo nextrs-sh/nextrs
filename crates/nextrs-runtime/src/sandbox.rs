@@ -5,6 +5,7 @@
 //! of roots and nothing else. There is no write capability: none of the
 //! tested routes write, and adding one must be a deliberate decision.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +14,13 @@ use std::path::{Component, Path, PathBuf};
 pub struct FsPolicy {
     /// Canonical (symlink-resolved) roots.
     read_roots: Vec<PathBuf>,
+    /// Single files granted besides the roots (`--allow-traced-files`):
+    /// each file's path as granted and its canonical path. Exact matches
+    /// only; nothing below or beside them.
+    files: HashSet<PathBuf>,
+    /// The project directory (canonical), to explain a refused read of a
+    /// project file, and whether traced files were granted.
+    project: Option<(PathBuf, bool)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,7 +48,48 @@ impl FsPolicy {
             .into_iter()
             .filter_map(|root| std::fs::canonicalize(root).ok())
             .collect();
-        Self { read_roots }
+        Self {
+            read_roots,
+            files: HashSet::new(),
+            project: None,
+        }
+    }
+
+    /// Also grants exactly each of `paths` (absolute: a file's lexically
+    /// normalized path and its canonical path, as the caller vetted them,
+    /// `modules::traced_file_grants`), and nothing below or beside them.
+    pub fn with_files(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.files.extend(paths);
+        self
+    }
+
+    /// Names the project directory, so that a refused read of one of its
+    /// files can say how project files become readable.
+    pub fn with_project(mut self, project_dir: &Path, traced_files: bool) -> Self {
+        self.project = std::fs::canonicalize(project_dir)
+            .ok()
+            .map(|dir| (dir, traced_files));
+        self
+    }
+
+    /// Why a read of `path` that [`Self::resolve_read`] refused failed, when
+    /// the path is a project file: project files are readable only when the
+    /// build's traces list them and `--allow-traced-files` is on.
+    pub fn refusal_hint(&self, path: &str) -> Option<&'static str> {
+        let (project, traced) = self.project.as_ref()?;
+        let lexical = lexical_absolute(path)?;
+        // Inside a read root, a refusal means a link out of the roots: not
+        // what the hint is about.
+        if !lexical.starts_with(project) || self.read_roots.iter().any(|r| lexical.starts_with(r)) {
+            return None;
+        }
+        Some(if *traced {
+            "project files are readable only when the build's file traces list them \
+             (--allow-traced-files); env files, dotfiles, key files and code are never granted"
+        } else {
+            "project files are not readable; --allow-traced-files grants the files the \
+             build's file traces list"
+        })
     }
 
     pub fn read_roots(&self) -> &[PathBuf] {
@@ -74,7 +123,7 @@ impl FsPolicy {
     }
 
     fn inside(&self, path: &Path) -> bool {
-        self.read_roots.iter().any(|root| path.starts_with(root))
+        self.read_roots.iter().any(|root| path.starts_with(root)) || self.files.contains(path)
     }
 }
 
@@ -118,6 +167,50 @@ mod tests {
         std::fs::write(base.join("project/.env"), "SECRET=1").unwrap();
         std::fs::write(base.join("outside.txt"), "x").unwrap();
         base
+    }
+
+    #[test]
+    fn single_file_grants_are_exact() {
+        let base = temp_tree();
+        std::fs::create_dir_all(base.join("project/assets")).unwrap();
+        std::fs::write(base.join("project/assets/font.ttf"), "F").unwrap();
+        std::fs::write(base.join("project/assets/other.ttf"), "O").unwrap();
+        let policy = FsPolicy::new([base.join("project/.next")])
+            .with_files([
+                base.join("project/assets/font.ttf"),
+                std::fs::canonicalize(base.join("project/assets/font.ttf")).unwrap(),
+            ])
+            .with_project(&base.join("project"), true);
+        let path = |p: &str| base.join(p).to_str().unwrap().to_owned();
+        assert!(
+            policy
+                .resolve_read(&path("project/assets/font.ttf"))
+                .is_ok()
+        );
+        assert!(
+            policy
+                .resolve_read(&path("project/assets/../assets/font.ttf"))
+                .is_ok()
+        );
+        // A refusal inside a read root (a link out of it) gets no hint.
+        assert_eq!(policy.refusal_hint(&path("project/.next/x")), None);
+        for denied in [
+            "project/assets/other.ttf",
+            "project/assets",
+            "project/assets/font.ttf/x",
+            "project/.env",
+        ] {
+            assert_eq!(
+                policy.resolve_read(&path(denied)),
+                Err(FsDenied::OutsideRoots),
+                "{denied}"
+            );
+            assert!(policy.refusal_hint(&path(denied)).is_some(), "{denied}");
+        }
+        assert_eq!(policy.refusal_hint("/etc/passwd"), None);
+        // Without project information there is no hint.
+        let plain = FsPolicy::new([base.join("project/.next")]);
+        assert_eq!(plain.refusal_hint(&path("project/.env")), None);
     }
 
     #[test]

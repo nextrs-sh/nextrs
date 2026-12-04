@@ -492,9 +492,10 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
             .support(Support::Experimental)
             .inspect_code(d.code)
             .suggest(
-                "Read the fonts and images an ImageResponse needs from node_modules, or fetch them \
-                 (with a --net-allow rule for their host); files elsewhere in the project, such as \
-                 assets/ read through process.cwd(), are not readable under NextRS.",
+                "Read the fonts and images an ImageResponse needs from node_modules, fetch them \
+                 (with a --net-allow rule for their host), or start with --allow-traced-files: \
+                 project files such as assets/ read through process.cwd() are readable only with \
+                 it, and only when the build's file traces list them.",
             )
             .docs(DOCS_COMPAT_GAPS),
         );

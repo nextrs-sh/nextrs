@@ -67,7 +67,10 @@ pub use crate::metrics::{
     AdmissionSnapshot, CacheSnapshot, ExecutorSnapshot, FetchSnapshot, HeapLimitEpisode,
     MallocSnapshot, MemorySnapshot, MetricsSnapshot, UpstreamSnapshot, set_malloc_mmap_threshold,
 };
-pub use crate::modules::{CacheHandlerFile, cache_handler_files};
+pub use crate::modules::{
+    CacheHandlerFile, MAX_TRACED_GRANTS, TracedFile, TracedGrants, cache_handler_files,
+    traced_file_grants,
+};
 pub use crate::net::{
     AddrRange, AllowRule, Denied, NetworkConfig, NetworkLimits, NetworkPolicy, Scheme,
     SocketLimits, Upstream, UpstreamBody, UpstreamBodyStream, UpstreamError, UpstreamRequest,
@@ -127,6 +130,10 @@ pub struct ExecutorConfig {
     /// (absolute paths). Next's cache may seed from them; every other file
     /// there (a server's runtime writes) stays hidden from it.
     pub build_route_cache: Vec<PathBuf>,
+    /// `--allow-traced-files`: the single project files the build's output
+    /// file traces list, vetted by [`Self::traced_file_grants`], which the
+    /// read policy also grants. `None` (the default): none.
+    pub traced_files: Option<TracedGrants>,
 }
 
 impl ExecutorConfig {
@@ -146,6 +153,7 @@ impl ExecutorConfig {
             network: None,
             cache: Some(CacheConfig::default()),
             build_route_cache: Vec::new(),
+            traced_files: None,
         }
     }
 
@@ -155,7 +163,8 @@ impl ExecutorConfig {
     /// modules they require that the build's traces list, inside the
     /// project or workspace root (`modules::handler_read_files`). The rest of
     /// the project and workspace roots (`.env*`, sources, `next.config.*`)
-    /// is excluded.
+    /// is excluded, except, with [`Self::traced_files`], the single data
+    /// files the build's traces list.
     pub fn fs_policy(&self) -> FsPolicy {
         let workspace_packages = self
             .workspace_dir
@@ -165,18 +174,35 @@ impl ExecutorConfig {
         // the dist directory and node_modules); none without them.
         let handlers = crate::modules::handler_read_files(
             &self.dist_dir,
-            &[Some(self.project_dir.clone()), self.workspace_dir.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>(),
+            &self.grant_roots(),
             &crate::modules::cache_handler_files(&self.dist_dir),
         );
+        let traced = self
+            .traced_files
+            .iter()
+            .flat_map(|grants| grants.files.iter())
+            .flat_map(|file| [file.path.clone(), file.real.clone()]);
         FsPolicy::new(
             [self.dist_dir.clone(), self.project_dir.join("node_modules")]
                 .into_iter()
                 .chain(workspace_packages)
                 .chain(handlers),
         )
+        .with_files(traced)
+        .with_project(&self.project_dir, self.traced_files.is_some())
+    }
+
+    /// The roots single-file grants may lie in: the project and a plausible
+    /// workspace root (`modules::grant_roots`).
+    fn grant_roots(&self) -> Vec<PathBuf> {
+        crate::modules::grant_roots(&self.project_dir, self.workspace_dir.as_deref())
+    }
+
+    /// What `--allow-traced-files` grants and refuses for this build; files
+    /// under `excluded` (the cache directories) are refused. Computed once
+    /// at startup and stored in [`Self::traced_files`].
+    pub fn traced_file_grants(&self, excluded: &[PathBuf]) -> TracedGrants {
+        traced_file_grants(&self.dist_dir, &self.grant_roots(), excluded)
     }
 }
 

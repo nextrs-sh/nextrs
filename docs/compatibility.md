@@ -51,6 +51,7 @@ use code paths none of them reach.
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
 | [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, an interception route whose page and intercepting modal share a cached entry |
 | [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0`; the handlers across an isolate replacement |
+| [`next-ecosystem-redis`](../fixtures/next-ecosystem-redis/) | node-redis and ioredis against real Redis servers (`requirepass`, ACL users, verified TLS); Redis-backed custom cache handlers: an ES module `"use cache"` handler, CommonJS ones, a legacy `cacheHandler` as CommonJS and as an ES module class; what an ES module handler may import and read |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
 | [`next-jwks-proxy`](../fixtures/next-jwks-proxy/) | `jose` verifying tokens against an OpenID provider's JWKS |
@@ -59,6 +60,7 @@ use code paths none of them reach.
 | [`next-platform-proxy`](../fixtures/next-platform-proxy/) | A proxy that fetches, external rewrites, `waitUntil`, `instrumentation.ts`, Draft Mode, `dynamicParams = false` |
 | [`next-otel`](../fixtures/next-otel/) | OpenTelemetry through `@vercel/otel` |
 | [`next-image`](../fixtures/next-image/) | `next/image` and `/_next/image` with local and remote sources |
+| [`next-og`](../fixtures/next-og/) | `next/og` `ImageResponse`: route handler images, dynamic `icon`, `apple-icon`, `opengraph-image` and `twitter-image` (also `generateImageMetadata`), a prerendered image, rendering failures |
 | [`next-pages`](../fixtures/next-pages/) | The Pages Router: every data function, ISR, Preview Mode, API routes, `/_next/data`, a proxy (also built with the deployment adapter) |
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
@@ -276,16 +278,28 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   image size, and the same PNG bytes as `next start` without `sharp`.
   `sharp` is a native addon and is not loaded; where `next start` uses it,
   its PNG bytes differ. Fonts and images the route reads must be in
-  `node_modules` or the build output: Next's documented pattern of reading
-  a font from the project (`readFile(join(process.cwd(), "assets/…"))`)
-  fails when the route runs (fetch the font instead, with a `--net-allow`
-  rule for its host). `nextrs doctor` lists these routes
+  `node_modules` or the build output, unless `--allow-traced-files` is on:
+  Next's documented pattern of reading a font from the project
+  (`readFile(join(process.cwd(), "assets/…"))`) fails when the route runs
+  without it (fetch the font instead, with a `--net-allow` rule for its
+  host). With it, files the build's output file traces list are readable
+  (see [configuration.md](configuration.md)). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
-  `.local` variants at runtime; NextRS does not. `nextrs start` logs which
-  files define variables that are not passed with `--js-env` (names only)
-  and `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable
-  server code needs with `--js-env NAME`.
+  `.local` variants at runtime; NextRS does so only with `--load-env`. With
+  it, precedence and `$NAME` expansion are those of Next.js 16.4's
+  `@next/env` (checked against it on a corpus of files), with these
+  differences: the host environment counts only for variables passed with
+  `--js-env` (a variable also set on the host gets the file's value, and a
+  `$NAME` reference to a host-only variable expands without it; startup
+  names both); env files must be regular files inside the project; and two
+  corner cases of the parser (U+2028/U+2029 as line ends, and `$NAME`
+  references to `Object.prototype` member names such as `$constructor`)
+  are not reproduced. As in Next.js, an explicit value that contains `$` is
+  itself expanded when a file defines the same name. Without `--load-env`, `nextrs start` logs which files
+  define variables that are not passed with `--js-env` (names only) and
+  `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable server
+  code needs with `--js-env NAME`, or use `--load-env`.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer.
   `assert` and `assert/strict` implement the assertions (with Node's
   `AssertionError` fields); `assert(value)` reports the value rather than
