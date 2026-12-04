@@ -11,7 +11,7 @@
 //   node tests/compat/cache-handlers.mjs --baseline URL --candidate URL --upstream URL \
 //        [--variant default|no-memory|legacy-only] [--json FILE] [--only a,b]
 import { writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, arg, i, all) => {
@@ -45,6 +45,36 @@ const generations = (values) => {
 
 const scenarios = {};
 const add = (name, fn, expect) => (scenarios[name] = { fn, expect });
+
+// An interception route (app/gallery/@modal/(.)pic/[id]) in a build with
+// custom cache handlers: a document request gets the page, a soft
+// navigation from /gallery (an RSC request with Next-URL) the prerendered
+// intercepting route; both are cached under their own keys, before and
+// after revalidatePath of the page (every variant).
+// Next's `_rsc` cache-busting value for an RSC request carrying only
+// Next-URL (computeCacheBustingSearchParam).
+const rscHash = (nextUrl) => createHash("sha256").update(`0,0,0,${nextUrl}`).digest().subarray(0, 12).toString("base64url");
+async function view(base, soft) {
+  const r = soft
+    ? await fetch(`${base}/gallery/pic/1?_rsc=${rscHash("/gallery")}`, { headers: { rsc: "1", "next-url": "/gallery" }, redirect: "manual" })
+    : await fetch(`${base}/gallery/pic/1`, { redirect: "manual" });
+  const body = await r.text();
+  const shown = ["pic-page", "pic-modal"].filter((id) => body.includes(`id="${id}"`) || body.includes(`"id":"${id}"`));
+  return { status: r.status, cache: r.headers.get("x-nextjs-cache"), shown: shown.join() };
+}
+add(
+  "interception-route",
+  async (base) => {
+    await log(base, "-");
+    const before = [await view(base, false), await view(base, true), await view(base, false), await view(base, true)];
+    const status = await revalidate(base, { path: "/gallery/pic/1" });
+    const after = [await view(base, false), await view(base, true), await view(base, false), await view(base, true)];
+    return { before, status, after, calls: await log(base, "-") };
+  },
+  (o) =>
+    o.status === 200 &&
+    [...o.before, ...o.after].every((v, i) => v.status === 200 && v.shown === (i % 2 ? "pic-modal" : "pic-page")),
+);
 
 if (variant === "default") {
   add(
