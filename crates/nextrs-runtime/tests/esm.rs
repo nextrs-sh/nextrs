@@ -467,7 +467,7 @@ export const readOwn = readFileSync(new URL("./package.json", import.meta.url), 
     ),
     (
         "node_modules/meta-resolve/index.mjs",
-        "export function check() {\n  const out = {};\n  for (const s of ['https://example.com/x.js', 'data:text/javascript,1', 'ext:deno_web/locks.js', 'cjs-pkg']) {\n    try { out[s] = import.meta.resolve(s).replace(/^.*\\/node_modules\\//, ''); } catch (e) { out[s] = e.name; }\n  }\n  return out;\n}\n",
+        "export function check() {\n  const out = {};\n  for (const s of ['https://example.com/x.js', 'data:text/javascript,1', 'ext:deno_web/locks.js', 'cjs-pkg', './missing.mjs', 'no-such-pkg']) {\n    try { out[s] = import.meta.resolve(s).replace(/^.*\\/node_modules\\//, ''); } catch (e) { out[s] = e.name; }\n  }\n  return out;\n}\n",
     ),
     (
         "node_modules/hash-pkg/package.json",
@@ -692,6 +692,9 @@ async fn require_loads_es_modules() {
             "data:text/javascript,1": "TypeError",
             "ext:deno_web/locks.js": "TypeError",
             "cjs-pkg": "cjs-pkg/index.js",
+            // Node: a missing file is still a URL; a missing package fails.
+            "./missing.mjs": "meta-resolve/missing.mjs",
+            "no-such-pkg": "TypeError",
         }),
         "{out}"
     );

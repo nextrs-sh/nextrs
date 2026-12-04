@@ -275,6 +275,35 @@ impl Resolver {
         }
     }
 
+    /// `import.meta.resolve`: as [`Self::resolve`], except that a file
+    /// inside the read roots that does not exist, or is a directory,
+    /// resolves to its URL, as Node's `import.meta.resolve` returns
+    /// `error.url` for `ERR_MODULE_NOT_FOUND` and
+    /// `ERR_UNSUPPORTED_DIR_IMPORT` (a missing package still fails).
+    pub(crate) fn resolve_for_meta(
+        &self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<ModuleSpecifier, ModuleError> {
+        bump(&self.counters.resolutions);
+        let base = self.base(referrer);
+        let resolved = self.module_resolve(specifier, &base, Mode::Import)?;
+        if resolved.scheme() != "file" {
+            return Ok(resolved);
+        }
+        match self.finalize(&resolved, &base) {
+            Err(e)
+                if matches!(
+                    e.code,
+                    "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
+                ) =>
+            {
+                Ok(resolved)
+            }
+            other => other,
+        }
+    }
+
     /// The referrer as a file URL; code that is not a file resolves from
     /// the project directory.
     fn base(&self, referrer: &str) -> ModuleSpecifier {

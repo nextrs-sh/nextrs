@@ -93,18 +93,16 @@ impl NodeModuleLoader {
         // registered, so a later import detects again (the module map would
         // otherwise keep a CommonJS facade for an ES module).
         if format == Format::Ambiguous && !self.resolver.is_detected(&path) {
-            let Some(module) =
-                call_hook(scope, "detect", &path, |_, result| Some(result.is_true()))
-            else {
-                return Err(error(
-                    "ERR_NEXTRS_MODULE_FORMAT",
-                    format!(
-                        "Cannot determine whether {} is an ES module or CommonJS (its syntax \
-                         could not be checked); try again",
-                        path.display()
-                    ),
-                ));
-            };
+            let module = call_hook(scope, "detect", &path, |_, result| Some(result.is_true()))
+                .map_err(|reason| {
+                    error(
+                        "ERR_NEXTRS_MODULE_FORMAT",
+                        format!(
+                            "Cannot determine whether {} is an ES module or CommonJS: {reason}",
+                            path.display()
+                        ),
+                    )
+                })?;
             self.resolver.set_detected(path.clone(), module);
             format = if module {
                 Format::Module
@@ -116,7 +114,7 @@ impl NodeModuleLoader {
         if matches!(format, Format::CommonJs | Format::Ambiguous)
             && !self.handlers.contains_key(&path)
             && self.resolver.cjs_names(&path).is_none()
-            && let Some(names) = call_hook(scope, "names", &path, strings)
+            && let Ok(names) = call_hook(scope, "names", &path, strings)
         {
             self.resolver.set_cjs_names(path, names);
         }
@@ -304,7 +302,7 @@ impl ModuleLoader for NodeModuleLoader {
         referrer: &str,
     ) -> Result<ModuleSpecifier, ModuleLoaderError> {
         self.resolver
-            .resolve(specifier, referrer, Mode::Import)
+            .resolve_for_meta(specifier, referrer)
             .map_err(loader_error)
     }
 
@@ -400,32 +398,40 @@ fn handler_facade(configured: &Path) -> String {
 }
 
 /// Calls `hook[method](path)` with the hook object the bootstrap
-/// installed, converting the result inside the call's scope. `None` if
-/// there is no hook (before bootstrap) or the call threw (the caller falls
-/// back: no names, CommonJS). A termination is not caught: it continues
-/// once this returns.
+/// installed, converting the result inside the call's scope. An error (no
+/// hook in this context, the call threw, an unexpected result) carries
+/// the reason; the caller decides what a failure means. A termination is
+/// not caught: it continues once this returns.
 fn call_hook<T>(
     scope: &mut v8::PinScope,
     method: &str,
     path: &Path,
     convert: impl FnOnce(&mut v8::PinScope, v8::Local<v8::Value>) -> Option<T>,
-) -> Option<T> {
+) -> Result<T, String> {
+    let missing = || "the module loader's hook is not installed".to_owned();
     let context = scope.get_current_context();
     let global = context.global(scope);
-    let description = v8::String::new(scope, ESM_HOOK)?;
+    let description = v8::String::new(scope, ESM_HOOK).ok_or_else(missing)?;
     let symbol = v8::Symbol::for_key(scope, description);
-    let hook = global.get(scope, symbol.into())?;
-    let hook = v8::Local::<v8::Object>::try_from(hook).ok()?;
-    let key = v8::String::new(scope, method)?;
-    let function = hook.get(scope, key.into())?;
-    let function = v8::Local::<v8::Function>::try_from(function).ok()?;
-    let argument = v8::String::new(scope, &path.to_string_lossy())?;
+    let hook = global.get(scope, symbol.into()).ok_or_else(missing)?;
+    let hook = v8::Local::<v8::Object>::try_from(hook).map_err(|_| missing())?;
+    let key = v8::String::new(scope, method).ok_or_else(missing)?;
+    let function = hook.get(scope, key.into()).ok_or_else(missing)?;
+    let function = v8::Local::<v8::Function>::try_from(function).map_err(|_| missing())?;
+    let argument = v8::String::new(scope, &path.to_string_lossy())
+        .ok_or_else(|| "path too long".to_owned())?;
     v8::tc_scope!(let tc, scope);
     let result = function.call(tc, hook.into(), &[argument.into()]);
     if tc.has_caught() {
-        return None;
+        let reason = tc
+            .exception()
+            .map(|e| e.to_rust_string_lossy(tc))
+            .unwrap_or_else(|| "the hook threw".to_owned());
+        return Err(reason);
     }
-    convert(tc, result?)
+    result
+        .and_then(|value| convert(tc, value))
+        .ok_or_else(|| "the hook returned an unexpected value".to_owned())
 }
 
 /// The most export names a CommonJS facade gets (Node has no limit; real
