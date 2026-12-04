@@ -1,0 +1,21 @@
+// Prisma 7 with the `prisma-client` generator: no query engine binary; the
+// client runs a WASM query compiler and talks to the database through a
+// driver adapter (@prisma/adapter-pg, or lib/http-pg-adapter.ts over fetch).
+// The table is created by tests/compat/ecosystem-db.mjs, not by migrations.
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Item {
+  id  Int    @id @default(autoincrement())
+  key String
+  n   Int
+
+  @@unique([key, n])
+  @@map("ecodb_prisma_items")
+}

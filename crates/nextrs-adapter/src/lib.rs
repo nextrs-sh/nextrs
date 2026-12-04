@@ -994,8 +994,10 @@ fn detect_features(
             format!(
                 "{} route(s) generate images with next/og (ImageResponse) at request time, with \
                  @vercel/og's WebAssembly renderer (sharp, a native addon, is not loaded); \
-                 fonts and images they read must be in node_modules or the build output (a font \
-                 read from the project's own files fails when the route runs): {}{}",
+                 fonts and images they read must be in node_modules or the build output, or be \
+                 project files the build's traces list, made readable with \
+                 --allow-traced-files (otherwise a font read from the project's own files fails \
+                 when the route runs): {}{}",
                 og.len(),
                 og[..shown].join(", "),
                 if og.len() > shown { ", ..." } else { "" }

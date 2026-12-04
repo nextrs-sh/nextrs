@@ -5,7 +5,7 @@
 #   scripts/compat-suite.sh [--next VERSION] [--isolates N] [--out DIR] [--browser]
 #                           [--cache-components] [--intercept] [--proxy] [--proxy-combinations]
 #                           [--images] [--only-images] [--pages] [--only-pages]
-#                           [--only-i18n] [--adapter] [--deployment-id ID]
+#                           [--only-i18n] [--og] [--only-og] [--adapter] [--deployment-id ID]
 #
 # Without --next the fixture's pinned lockfile is used (npm ci, in place).
 # With --next the fixture is copied to a temporary directory and that
@@ -70,6 +70,12 @@
 # next-hybrid are also built with the NextRS deployment adapter
 # (NEXT_ADAPTER_PATH=packages/next-adapter/index.mjs, into .next-adapter)
 # and compared again (next start serving the same adapter build).
+# --og builds fixtures/next-og (next/og ImageResponse routes, dynamic
+# metadata images and icons) and runs tests/compat/og.mjs: NextRS against
+# next start with sharp made unresolvable (tests/compat/og-no-sharp.mjs, the
+# WebAssembly renderer NextRS uses; same status, headers, image size and PNG
+# bytes), next start with sharp alongside (same status, headers and image
+# size), and an isolate replacement (--only-og runs this part alone).
 # --deployment-id ID builds every fixture with NEXT_DEPLOYMENT_ID=ID (Next's
 # deploymentId) and starts next start with it too, as a deployment would;
 # NextRS takes it from the build. The base fixture then also runs
@@ -92,6 +98,8 @@ only_images=0
 pages=0
 only_pages=0
 only_i18n=0
+og=0
+only_og=0
 adapter=0
 deployment_id=""
 while [[ $# -gt 0 ]]; do
@@ -109,6 +117,8 @@ while [[ $# -gt 0 ]]; do
     --pages) pages=1; shift ;;
     --only-pages) pages=1; only_pages=1; shift ;;
     --only-i18n) pages=1; only_pages=1; only_i18n=1; shift ;;
+    --og) og=1; shift ;;
+    --only-og) og=1; only_og=1; shift ;;
     --adapter) adapter=1; shift ;;
     --deployment-id) deployment_id="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -155,14 +165,19 @@ out="$(cd "$out" && pwd)"
 # A base whose ports are all free (and none of them a system listener such
 # as systemd-resolved's LLMNR on 5355, which accepts but never answers).
 port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# NEXTRS_COMPAT_PORT_BASE fixes the first of the ten ports instead (to keep
+# several runs on one host apart); they must be free.
 for _ in $(seq 1 50); do
-  base_port=$((5100 + RANDOM % 600))
+  base_port=${NEXTRS_COMPAT_PORT_BASE:-$((5100 + RANDOM % 600))}
   free=1
   for offset in $(seq 0 9); do
     if port_in_use $((base_port + offset)); then free=0; break; fi
   done
-  [[ $free == 1 ]] && break
+  [[ $free == 1 || -n "${NEXTRS_COMPAT_PORT_BASE:-}" ]] && break
 done
+if [[ -n "${NEXTRS_COMPAT_PORT_BASE:-}" && $free != 1 ]]; then
+  echo "NEXTRS_COMPAT_PORT_BASE: ports $base_port-$((base_port + 9)) are not all free" >&2; exit 2
+fi
 next_port=$base_port
 nextrs_port=$((base_port + 1))
 # The data-fetching fixtures' upstream API (tests/compat/upstream.mjs), and
@@ -172,11 +187,11 @@ upstream_port=$((base_port + 2))
 closed_port=$((base_port + 3))
 export NEXTRS_UPSTREAM="http://127.0.0.1:$upstream_port"
 
-# The base fixture and its suites are skipped by --only-images and
-# --only-pages; the Pages Router fixtures need the upstream too.
+# The base fixture and its suites are skipped by --only-images,
+# --only-pages and --only-og; the Pages Router fixtures need the upstream too.
 skip_base=0
-[[ $only_images == 1 || $only_pages == 1 ]] && skip_base=1
-if [[ $only_images != 1 ]]; then
+[[ $only_images == 1 || $only_pages == 1 || $only_og == 1 ]] && skip_base=1
+if [[ $only_images != 1 && $only_og != 1 ]]; then
 node "$root/tests/compat/upstream.mjs" --port "$upstream_port" > "$out/upstream.log" 2>&1 &
 pids+=($!)
 fi
@@ -806,6 +821,67 @@ if [[ $images == 1 ]]; then
     fi
     stop_servers
   done
+fi
+
+if [[ $og == 1 ]]; then
+  stop_servers
+  if [[ -z "$next_version" ]]; then
+    project="$root/fixtures/next-og"
+    (cd "$project" && npm ci --no-audit --no-fund --loglevel=error)
+  else
+    project="$work/next-og"
+    mkdir -p "$project"
+    (cd "$root/fixtures/next-og" && cp -r app next.config.ts tsconfig.json package.json package-lock.json "$project/")
+    (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
+  fi
+  [[ $only_og == 1 ]] && installed="$(node -p "require('$project/node_modules/next/package.json').version")"
+  # /api/og-project-font reads a font from the project's own files, as
+  # Next's documentation does; the font is next's own copy of Geist.
+  mkdir -p "$project/assets"
+  cp "$project/node_modules/next/dist/compiled/@vercel/og/Geist-Regular.ttf" "$project/assets/"
+  (cd "$project" && rm -rf .next && NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-og.log" 2>&1) || {
+    tail -40 "$out/build-og.log"; exit 1;
+  }
+  [[ $only_og == 1 ]] && echo "Next.js $installed built ($(cat "$project/.next/BUILD_ID"))"
+  og_metrics_port=$((base_port + 4))
+  og_sharp_port=$((base_port + 5))
+  for port in "$next_port" "$nextrs_port" "$og_metrics_port" "$og_sharp_port"; do
+    if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then echo "port $port is still in use" >&2; exit 1; fi
+  done
+  # The reference: next start with sharp made unresolvable, so @vercel/og
+  # renders with its WebAssembly renderer, as under NextRS (the same
+  # installation and build; only the resolution of `sharp` differs).
+  (cd "$project" && NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import \"$root/tests/compat/og-no-sharp.mjs\"" \
+    exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-og.log" 2>&1 &
+  next_pid=$!
+  pids+=($next_pid)
+  (cd "$project" && NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$og_sharp_port") >> "$out/next-start-og-sharp.log" 2>&1 &
+  og_sharp_pid=$!
+  pids+=($og_sharp_pid)
+  # The metrics listener serves the isolate replacement (a request spinning
+  # past the stall timeout). The default stall timeout: the renders of
+  # concurrent requests in one isolate run one after another without
+  # yielding, and the burst of 16 counts as one turn.
+  "$nextrs" start "$project" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    --js-stall-timeout 10 --request-timeout 60 --metrics-addr "127.0.0.1:$og_metrics_port" >> "$out/nextrs-og.log" 2>&1 &
+  nextrs_pid=$!
+  pids+=($nextrs_pid)
+  # Up to two minutes each: three servers start at once, each loading the
+  # build.
+  for port in "$next_port" "$nextrs_port" "$og_sharp_port"; do
+    for _ in $(seq 1 480); do
+      curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" && break
+      sleep 0.25
+    done
+    curl -sf --max-time 2 -o /dev/null "http://127.0.0.1:$port/api/health" || { echo "server on $port did not start" >&2; tail -n 20 "$out"/*og*.log; exit 1; }
+  done
+  run og tests/compat/og.mjs --baseline "$baseline" --candidate "$candidate" --sharp "http://127.0.0.1:$og_sharp_port" \
+    --metrics "http://127.0.0.1:$og_metrics_port/metrics.json" --spin-ms 15000 --project "$project" --json "$out/og.json"
+  kill -TERM -- "-$og_sharp_pid" 2>/dev/null || kill -TERM "$og_sharp_pid" 2>/dev/null || true
+  for _ in $(seq 1 80); do curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$og_sharp_port/" || break; sleep 0.25; done
+  if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$og_sharp_port/"; then kill -KILL -- "-$og_sharp_pid" 2>/dev/null || true; fi
+  wait "$og_sharp_pid" 2>/dev/null || true
+  stop_servers
 fi
 
 summary="$(node -e "const r=require('$out/compare.json');const c={};for(const x of r.results??r)c[x.verdict]=(c[x.verdict]??0)+1;console.log(JSON.stringify(c))" 2>/dev/null || echo '{}')"

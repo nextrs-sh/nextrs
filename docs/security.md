@@ -34,7 +34,20 @@ warning for any other address.
   `node_modules`; with custom cache handlers (next.config `cacheHandlers`
   or `cacheHandler`), also the handler files and the local modules they
   require through a literal relative path that Next's output file tracing
-  (`*.nft.json`) also lists, and nothing else of the project. Only files
+  (`*.nft.json`) also lists, and nothing else of the project. With
+  `--allow-traced-files` (off by default), also the single data files those
+  traces list (fonts, images, documents, data, certificates; never
+  directories, dotfiles, env files, private keys, code or configuration
+  formats; see [configuration.md](configuration.md)). The build's traces,
+  not the application, decide what becomes readable, so a file the traces
+  list should be one the deployment may expose to server code. Like any
+  readable file, a granted file's contents are available to server code,
+  which could also evaluate them; the type rules keep source code and
+  secrets out of the grant, they do not make a file unexecutable. A
+  workspace root taken from the build is used for these grants (and for
+  custom cache handlers) only when it is not `/` and holds a `package.json`
+  or a lockfile, and nothing under `/proc`, `/sys`, `/dev` or `/run` is
+  granted. Only files
   whose real path lies inside the project (or, in a monorepo, the
   workspace root) are made readable: a handler or module outside it, or
   reached through a symbolic link that leads out of it, is not, and fails
@@ -42,7 +55,10 @@ warning for any other address.
   `NODE_ENV=production`, the variables passed with `--js-env NAME`,
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
   reads it), and, as `next start` sets them, `NEXT_DEPLOYMENT_ID`, `PORT`
-  and `__NEXT_PRIVATE_ORIGIN` (the listening port and address).
+  and `__NEXT_PRIVATE_ORIGIN` (the listening port and address); with
+  `--load-env` (which also sets `__NEXT_PROCESSED_ENV`, as Next.js does),
+  also the variables the project's `.env` files define (read by NextRS at
+  startup, not by JavaScript: the files themselves stay unreadable to it).
 - **`--v8-flags` is for experiments.** Some V8 flags weaken the sandbox.
 
 ## Outbound network policy
