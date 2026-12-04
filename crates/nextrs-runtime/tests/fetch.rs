@@ -1248,9 +1248,11 @@ async fn a_content_length_that_does_not_match_the_body_fails() {
 
     // A streamed body that passes its length: the chunk that would cross
     // it is never sent, and the connection is closed (never reused for
-    // another request). One that falls short: what it had is sent, then
-    // the connection is closed instead of the body ending (Node waits
-    // forever on this one).
+    // another request). One that falls short: the connection is closed
+    // instead of the body ending (Node waits forever on this one). The
+    // third value is the most that may reach the wire: hyper drops what
+    // it has buffered but not written when the body fails, so a prefix of
+    // it arrives, never a byte more.
     let cases: [(&str, &str, &[u8]); 5] = [
         ("hello |world", "5", b""),
         ("hello |world", "8", b"hello "),
@@ -1260,7 +1262,7 @@ async fn a_content_length_that_does_not_match_the_body_fails() {
         // no body and never read this one.
         ("hello |world", "0", b"-"),
     ];
-    for (i, (text, declared, sent)) in cases.into_iter().enumerate() {
+    for (i, (text, declared, most)) in cases.into_iter().enumerate() {
         fails(
             &[
                 ("body", "stream"),
@@ -1270,7 +1272,7 @@ async fn a_content_length_that_does_not_match_the_body_fails() {
             "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH",
         )
         .await;
-        if sent == b"-" {
+        if most == b"-" {
             continue;
         }
         assert!(
@@ -1281,7 +1283,12 @@ async fn a_content_length_that_does_not_match_the_body_fails() {
             "{declared}: the connection must be closed"
         );
         let recorded = connections.lock().unwrap()[i].clone();
-        assert_eq!(recorded.body(), sent, "{declared}");
+        assert!(
+            most.starts_with(recorded.body()),
+            "{declared}: {:?} is not a prefix of {:?}",
+            String::from_utf8_lossy(recorded.body()),
+            String::from_utf8_lossy(most)
+        );
         // hyper writes the head with the first body bytes: when the first
         // chunk already fails, nothing at all is sent.
         if !recorded.bytes.is_empty() {
