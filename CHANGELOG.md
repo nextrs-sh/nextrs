@@ -6,6 +6,16 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
+## Unreleased
+
+### Fixed
+
+- **Segment prefetch misses:** a segment prefetch for a segment the
+  prerender does not hold answers `next start`'s empty `404` with
+  `x-nextjs-postponed: 2` instead of `501`; the segment header is read
+  only with `next-router-prefetch: 1`, as in `next start` (otherwise the
+  full payload is served).
+
 ## 0.1.0-rc.4
 
 Notes: [`release/v0.1.0-rc.4-release-notes.md`](release/v0.1.0-rc.4-release-notes.md).

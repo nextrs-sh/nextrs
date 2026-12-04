@@ -2408,8 +2408,18 @@ async fn serve_rsc(
         return redirect(StatusCode::TEMPORARY_REDIRECT, &target, false, false);
     }
     let content_type = state.rsc.content_type.as_str();
-    let stored = match router.segment_prefetch {
-        Some(segment) => page.segments.get(segment),
+    // base-server reads the segment header only for a prefetch
+    // (`next-router-prefetch: 1`); otherwise the full payload is served.
+    // A page Next stored no segment data for is served as a prefetch
+    // without one.
+    let segment = router
+        .segment_prefetch
+        .filter(|_| router.prefetch == Some("1") && !page.segments.is_empty());
+    let stored = match segment {
+        Some(segment) => match page.segments.get(segment) {
+            Some(cached) => Some(cached),
+            None => return segment_miss(page, vary),
+        },
         None => page.rsc.as_ref(),
     };
     match stored {
@@ -2432,6 +2442,33 @@ async fn serve_rsc(
             "this RSC payload was not prerendered; rendering it requires JavaScript",
         ),
     }
+}
+
+/// A segment prefetch for a segment the prerender does not hold. next
+/// start's app-page handler answers it from its cache entry without
+/// rendering: `404`, an empty body, and the entry's segment headers
+/// (`x-nextjs-postponed: 2` tells the client the route has segment data).
+/// The client treats it as a cache miss.
+fn segment_miss(page: &Page, vary: Option<&HeaderValue>) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    let headers = response.headers_mut();
+    if let Some(vary) = vary {
+        headers.insert(header::VARY, vary.clone());
+    }
+    headers.insert("x-nextjs-cache", HeaderValue::from_static("HIT"));
+    // Every segment of a page is stored with the same headers.
+    if let Some(stored) = page.segments.values().next() {
+        for (name, value) in &stored.headers {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_FOREVER),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(0u64));
+    response
 }
 
 #[allow(clippy::too_many_arguments)]
