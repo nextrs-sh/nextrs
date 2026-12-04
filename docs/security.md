@@ -38,7 +38,8 @@ warning for any other address.
   whose real path lies inside the project (or, in a monorepo, the
   workspace root) are made readable: a handler or module outside it, or
   reached through a symbolic link that leads out of it, is not, and fails
-  to load at startup. It cannot write files or spawn processes. It sees only
+  to load at startup. It cannot write files or spawn processes (it can write
+  to the server's own standard output and error, as `console` does). It sees only
   `NODE_ENV=production`, the variables passed with `--js-env NAME`, and
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
   reads it).

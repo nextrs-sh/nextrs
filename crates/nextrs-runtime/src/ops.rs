@@ -167,6 +167,8 @@ deno_core::extension!(
         crate::os_info::op_nextrs_os_release,
         crate::os_info::op_nextrs_os_homedir,
         crate::os_info::op_nextrs_os_cpus,
+        crate::stdio::op_nextrs_stdio_write,
+        crate::stdio::op_nextrs_stdio_fsync,
         op_nextrs_vm_run_in_new_context,
         op_nextrs_fetch_start,
         op_nextrs_fetch_head,

@@ -291,7 +291,13 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `AssertionError` fields); `assert(value)` reports the value rather than
   the source expression, deep-equality failures print both values rather
   than a diff, and `CallTracker`, `partialDeepStrictEqual` and `Assert`
-  are unavailable. Node's `http` and `https` modules (use `fetch`), `zlib`
+  are unavailable. `fs` reads project files only; the one write it
+  offers is to standard output and error: `fs.write`, `fs.writeSync`,
+  `fs.fsync` and `fs.fsyncSync` on file descriptors 1 and 2, as pino's
+  default destination uses them (bytes as given; any other descriptor is
+  `EBADF`; positional writes are unsupported; `fs.write` writes at once
+  and calls back on the next tick). pino transports need `worker_threads`
+  and do not work. Node's `http` and `https` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
   codecs work), `child_process`, `worker_threads` and native addons are
   unavailable. `net` offers outbound client sockets only, to destinations

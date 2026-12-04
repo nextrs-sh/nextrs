@@ -593,6 +593,109 @@
   fs.watch = () => unsupported("node:fs", "watch");
   fs.watchFile = () => unsupported("node:fs", "watchFile");
 
+  // --- fs: writes to standard output and error --------------------------
+  // fs.write/writeSync and fs.fsync/fsyncSync on file descriptors 1 and 2,
+  // the process's standard output and error (where console and
+  // process.stdout write too), as Node does them: pino's default
+  // destination (sonic-boom) logs this way. They are the only descriptors
+  // JavaScript can use: nothing can be opened for writing, so any other
+  // number is EBADF, as Node reports for a descriptor that is not open.
+  // The write itself is synchronous, as process.stdout's is here; fs.write
+  // calls back on the next tick. Positional writes are not supported.
+  function argTypeError(name, expected, value) {
+    const received = value === null ? "null" : typeof value === "object" ? `an instance of ${value.constructor?.name ?? "Object"}` : `type ${typeof value} (${String(value)})`;
+    return Object.assign(new TypeError(`The "${name}" argument must be ${expected}. Received ${received}`), { code: "ERR_INVALID_ARG_TYPE" });
+  }
+  function rangeError(name, range, value) {
+    return Object.assign(new RangeError(`The value of "${name}" is out of range. It must be ${range}. Received ${value}`), { code: "ERR_OUT_OF_RANGE" });
+  }
+  function validatedFd(fd) {
+    if (typeof fd !== "number") throw argTypeError("fd", "of type number", fd);
+    if (!Number.isInteger(fd)) throw rangeError("fd", "an integer", fd);
+    if (fd < 0 || fd > 2147483647) throw rangeError("fd", ">= 0 && <= 2147483647", fd);
+    return fd;
+  }
+  const BUFFER_TYPES = "of type string or an instance of Buffer, TypedArray, or DataView";
+  // Node's argument forms: (fd, buffer, offset, length, position),
+  // (fd, buffer, { offset, length, position }), (fd, string, position,
+  // encoding). Returns the bytes to write.
+  function stdioBytes(buffer, offsetOrOptions, length, position) {
+    if (ArrayBuffer.isView(buffer)) {
+      let offset = offsetOrOptions;
+      if (offset !== null && typeof offset === "object") {
+        ({ offset = 0, length = buffer.byteLength - offset, position = null } = offset);
+      }
+      if (offset == null || typeof offset === "function") offset = 0;
+      else if (typeof offset !== "number") throw argTypeError("offset", "of type number", offset);
+      else if (!Number.isInteger(offset)) throw rangeError("offset", "an integer", offset);
+      if (typeof length !== "number") length = buffer.byteLength - offset;
+      if (offset < 0 || offset > buffer.byteLength) throw rangeError("offset", `>= 0 && <= ${buffer.byteLength}`, offset);
+      if (!Number.isInteger(length) || length < 0 || length > buffer.byteLength - offset) {
+        throw rangeError("length", `>= 0 && <= ${buffer.byteLength - offset}`, length);
+      }
+      if (typeof position === "number") unsupported("node:fs", "write", "positional writes to standard output and error");
+      return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+    }
+    if (typeof buffer !== "string") throw argTypeError("buffer", BUFFER_TYPES, buffer);
+    // For a string the third argument is the position, the fourth the
+    // encoding.
+    if (typeof offsetOrOptions === "number") unsupported("node:fs", "write", "positional writes to standard output and error");
+    return Buffer.from(buffer, typeof length === "string" ? length : "utf8");
+  }
+  // Op errors arrive as "CODE (errno): reason"; Node's message is
+  // "CODE: reason, syscall".
+  function stdioError(error, syscall) {
+    const match = /^([A-Z0-9]+) \((-?\d+)\): (.*)$/.exec(String(error?.message ?? error));
+    if (!match) return error;
+    const [, code, errno, reason] = match;
+    return nodeError(`${code}: ${reason}, ${syscall}`, { errno: Number(errno), code, syscall });
+  }
+  fs.writeSync = function writeSync(fd, buffer, offsetOrOptions, length, position) {
+    fd = validatedFd(fd);
+    const bytes = stdioBytes(buffer, offsetOrOptions, length, position);
+    try {
+      return ops.op_nextrs_stdio_write(fd, bytes);
+    } catch (error) {
+      throw stdioError(error, "write");
+    }
+  };
+  fs.write = function write(fd, buffer, offsetOrOptions, length, position, callback) {
+    fd = validatedFd(fd);
+    // The callback is the last function argument (Node's maybeCallback).
+    callback = [offsetOrOptions, length, position, callback].findLast((arg) => typeof arg === "function");
+    if (typeof callback !== "function") throw argTypeError("cb", "of type function", callback);
+    if (typeof position === "function") position = undefined;
+    if (typeof length === "function") length = undefined;
+    const bytes = stdioBytes(buffer, offsetOrOptions, length, position);
+    let written = 0;
+    let failure = null;
+    try {
+      written = ops.op_nextrs_stdio_write(fd, bytes);
+    } catch (error) {
+      failure = stdioError(error, "write");
+    }
+    process.nextTick(callback, failure, written, buffer);
+  };
+  fs.fsyncSync = function fsyncSync(fd) {
+    fd = validatedFd(fd);
+    try {
+      ops.op_nextrs_stdio_fsync(fd);
+    } catch (error) {
+      throw stdioError(error, "fsync");
+    }
+  };
+  fs.fsync = function fsync(fd, callback) {
+    fd = validatedFd(fd);
+    if (typeof callback !== "function") throw argTypeError("cb", "of type function", callback);
+    let failure = null;
+    try {
+      ops.op_nextrs_stdio_fsync(fd);
+    } catch (error) {
+      failure = stdioError(error, "fsync");
+    }
+    process.nextTick(callback, failure);
+  };
+
   // Callback forms of the read operations.
   for (const name of ["readFile", "stat", "lstat", "readdir", "realpath", "access"]) {
     const sync = fsSync[`${name}Sync`];
