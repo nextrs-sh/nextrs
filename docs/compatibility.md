@@ -299,8 +299,14 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   and calls back on the next tick). pino transports need `worker_threads`
   and do not work. Node's `http` and `https` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
-  codecs work), `child_process`, `worker_threads` and native addons are
-  unavailable. `net` offers outbound client sockets only, to destinations
+  codecs work), `child_process`, worker threads (`worker_threads.Worker`)
+  and native addons are unavailable. `worker_threads` describes the main
+  thread and offers `markAsUncloneable`, as undici uses it: cloning a
+  marked object (`structuredClone`, `postMessage`) throws a
+  `DataCloneError`, as in Node; the mark is a non-enumerable own symbol
+  property rather than Node's hidden one, objects that inherit from a
+  marked object are refused too, and a non-extensible object cannot be
+  marked. `net` offers outbound client sockets only, to destinations
   `--net-allow tcp://host:port` names: no servers, IPC sockets,
   `localAddress` binding or custom `lookup`; socket event callbacks run
   outside the request's `AsyncLocalStorage` store (code awaiting the socket

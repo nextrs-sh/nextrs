@@ -1429,6 +1429,20 @@
       }
     },
     receiveMessageOnPort: () => unsupported("node:worker_threads", "receiveMessageOnPort"),
+    // Cloning the object (structuredClone, postMessage), alone or inside
+    // another value, then throws a DataCloneError, as in Node; undici marks
+    // its Headers, Request and Response so. Without worker threads,
+    // cloning is where the mark shows. The mark is deno_core's host-object
+    // brand without a serializer, which V8's serializer refuses. Unlike
+    // Node's private mark, it is a (non-enumerable) own symbol property,
+    // objects inheriting from a marked object are refused too, and an
+    // object that is not extensible cannot be marked.
+    markAsUncloneable(object) {
+      if ((typeof object !== "object" && typeof object !== "function") || object === null) return;
+      if (Object.isExtensible(object) && !Object.hasOwn(object, core.hostObjectBrand)) {
+        Object.defineProperty(object, core.hostObjectBrand, { value: undefined, enumerable: false, configurable: false, writable: false });
+      }
+    },
   };
   const inspector = {
     // No inspector is active in this runtime.
