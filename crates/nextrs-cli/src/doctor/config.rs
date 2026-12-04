@@ -436,7 +436,83 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
 
     // Environment variables (names only).
     let (files, names) = super::environment::env_file_names(project_dir);
-    if executor && info.is_none_or(needs_javascript) && !names.is_empty() {
+    // With --load-env, a name the env files define is set at startup.
+    let from_files = |name: &str| runtime.load_env && names.iter().any(|n| n == name);
+    if executor && runtime.load_env {
+        // nextrs start --load-env refuses these files at startup; the
+        // check reads them as start does but reports no content.
+        out.push(match crate::env_files::read_files(project_dir) {
+            Err(error) => Finding::new(
+                "NEXTRS-DOC-407",
+                Level::Error,
+                r,
+                "An .env file cannot be loaded with --load-env",
+                format!(
+                    "{} {}; nextrs start --load-env refuses to start.",
+                    error
+                        .file
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    error.reason
+                ),
+            )
+            .component("--load-env")
+            .suggest(
+                "Keep the env files as regular files inside the project, or pass the \
+                 variables with --js-env NAME instead of --load-env.",
+            )
+            .docs(DOCS_CONFIG),
+            Ok(read) if read.is_empty() => Finding::new(
+                "NEXTRS-DOC-407",
+                Level::Pass,
+                r,
+                "--load-env: no .env files",
+                "The project has no .env files for --load-env to load.",
+            )
+            .component("--load-env"),
+            Ok(read) => {
+                // As nextrs start processes them, without the host's values:
+                // only which files would be skipped is reported.
+                let processed =
+                    crate::env_files::process(&read, &std::collections::BTreeMap::new(), &|_| None);
+                let files = read.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(", ");
+                if processed.failed.is_empty() {
+                    Finding::new(
+                        "NEXTRS-DOC-407",
+                        Level::Pass,
+                        r,
+                        ".env files loaded with --load-env",
+                        format!(
+                            "{files} are loaded at startup as next start loads them; --js-env \
+                             values take precedence. (Doctor reports no values.)"
+                        ),
+                    )
+                    .component("--load-env")
+                } else {
+                    let failed: Vec<String> = processed
+                        .failed
+                        .iter()
+                        .map(|(file, reason)| format!("{file} ({reason})"))
+                        .collect();
+                    Finding::new(
+                        "NEXTRS-DOC-407",
+                        Level::Warning,
+                        r,
+                        "An .env file is skipped with --load-env",
+                        format!(
+                            "{} cannot be expanded and are skipped at startup, as next start \
+                             skips them; their variables are not set.",
+                            failed.join(", ")
+                        ),
+                    )
+                    .component("--load-env")
+                    .suggest("Fix the $NAME references in those files.")
+                    .docs(DOCS_CONFIG)
+                }
+            }
+        });
+    } else if executor && info.is_none_or(needs_javascript) && !names.is_empty() {
         let missing: Vec<String> = names
             .iter()
             .filter(|n| !runtime.js_env.contains(n))
@@ -470,7 +546,8 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
             .component(files.join(", "))
             .suggest(format!(
                 "Set them in the service environment and pass each with --js-env NAME (for \
-                 example --js-env {}).",
+                 example --js-env {}), or start with --load-env to load the files as next \
+                 start does.",
                 missing[0]
             ))
             .docs(DOCS_CONFIG)
@@ -504,8 +581,9 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
 
     if let Some(info) = info.filter(|_| executor) {
         // Deployment ID: the check nextrs start runs before its isolates.
-        let passed =
-            runtime.js_env.iter().any(|n| n == DEPLOYMENT_ID_ENV) && env_is_set(DEPLOYMENT_ID_ENV);
+        let passed = (runtime.js_env.iter().any(|n| n == DEPLOYMENT_ID_ENV)
+            && env_is_set(DEPLOYMENT_ID_ENV))
+            || from_files(DEPLOYMENT_ID_ENV);
         // Presence only: a placeholder stands in for the value.
         if info
             .config
@@ -545,11 +623,13 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
                     "Server Actions key: {ACTION_KEY} {}",
                     if env_is_set(ACTION_KEY) {
                         "set"
+                    } else if from_files(ACTION_KEY) {
+                        "set in an env file (--load-env)"
                     } else {
                         "not set"
                     }
                 ),
-                if env_is_set(ACTION_KEY) {
+                if env_is_set(ACTION_KEY) || from_files(ACTION_KEY) {
                     format!("nextrs start passes {ACTION_KEY} to Next.js, as next start reads it.")
                 } else {
                     "The build's own key is used; instances serving the same build share it."

@@ -262,29 +262,33 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   is released when its request's handler finishes.
 - **`next/og` (`ImageResponse`):** request-time images (a dynamic
   `opengraph-image` or `icon`, a route handler returning `ImageResponse`)
-  render with `@vercel/og`'s WebAssembly renderer. The `next-og` fixture
-  is compared with `next start` in CI ([`og.mjs`](../tests/compat/og.mjs)):
-  the same status, headers and image size, and the same PNG bytes as
-  `next start` without `sharp`. `sharp` is a native addon and is not
-  loaded; where `next start` uses it, its PNG bytes differ. A render that
-  fails before the first byte of the body (an element satori refuses,
-  returned without awaiting the image) makes `next start` close the
-  connection without a response; NextRS answers `502` with
-  `x-nextrs-error: render-failed`. A render is CPU work that does not
-  yield, and the renders of concurrent requests in one isolate run one
-  after another: `--js-stall-timeout` must cover the renders an isolate
-  receives at once, or the isolate is replaced and its requests fail.
-  Fonts and images the route reads must be in
-  `node_modules` or the build output: Next's documented pattern of reading
-  a font from the project (`readFile(join(process.cwd(), "assets/…"))`)
-  fails when the route runs (fetch the font instead, with a `--net-allow`
-  rule for its host). `nextrs doctor` lists these routes
+  render with `@vercel/og`'s WebAssembly renderer. Compared with
+  `next start` on Next.js 16.4.6 (2026-12-04): the same status, headers and
+  image size, and the same PNG bytes as `next start` without `sharp`.
+  `sharp` is a native addon and is not loaded; where `next start` uses it,
+  its PNG bytes differ. Fonts and images the route reads must be in
+  `node_modules` or the build output, unless `--allow-traced-files` is on:
+  Next's documented pattern of reading a font from the project
+  (`readFile(join(process.cwd(), "assets/…"))`) fails when the route runs
+  without it (fetch the font instead, with a `--net-allow` rule for its
+  host). With it, files the build's output file traces list are readable
+  (see [configuration.md](configuration.md)). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
-  `.local` variants at runtime; NextRS does not. `nextrs start` logs which
-  files define variables that are not passed with `--js-env` (names only)
-  and `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable
-  server code needs with `--js-env NAME`.
+  `.local` variants at runtime; NextRS does so only with `--load-env`. With
+  it, precedence and `$NAME` expansion are those of Next.js 16.4's
+  `@next/env` (checked against it on a corpus of files), with these
+  differences: the host environment counts only for variables passed with
+  `--js-env` (a variable also set on the host gets the file's value, and a
+  `$NAME` reference to a host-only variable expands without it; startup
+  names both); env files must be regular files inside the project; and two
+  corner cases of the parser (U+2028/U+2029 as line ends, and `$NAME`
+  references to `Object.prototype` member names such as `$constructor`)
+  are not reproduced. As in Next.js, an explicit value that contains `$` is
+  itself expanded when a file defines the same name. Without `--load-env`, `nextrs start` logs which files
+  define variables that are not passed with `--js-env` (names only) and
+  `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable server
+  code needs with `--js-env NAME`, or use `--load-env`.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer.
   `assert` and `assert/strict` implement the assertions (with Node's
   `AssertionError` fields); `assert(value)` reports the value rather than
