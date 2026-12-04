@@ -61,7 +61,7 @@ use code paths none of them reach.
 | [`next-image`](../fixtures/next-image/) | `next/image` and `/_next/image` with local and remote sources |
 | [`next-pages`](../fixtures/next-pages/) | The Pages Router: every data function, ISR, Preview Mode, API routes, `/_next/data`, a proxy (also built with the deployment adapter) |
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
-| [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
+| [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a path `assetPrefix`, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
 | [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales (also built with `basePath` + `trailingSlash`) |
 | [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, a proxy rewriting onto them (also built with `basePath`) |
@@ -202,8 +202,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   supported. Each `getStaticProps` cache hit runs Next's handler (only
   pages without data functions are answered without JavaScript). Next's
   `i18n` config localizes Pages Router routes only (App Router routes beside
-  it are served as `next start` serves them, see the matrix), not with an
-  `assetPrefix`; pages whose names need percent-encoding are untested under
+  it are served as `next start` serves them, see the matrix); with a path
+  `assetPrefix` (tested with `/cdn`), requests under the prefix are kept
+  out of locale routing as `next start` keeps them, so `/cdn/_next/...`
+  serves the asset, and a page path under the prefix renders the page
+  without it under the default locale (`/cdn/about` is `/about`), as in
+  `next start`; pages whose names need percent-encoding are untested under
   a locale. With `--cache-dir`, `getStaticProps` redirects and not-found
   results survive a restart (next start runs `getStaticProps` again for
   them; status and body are the same). Behaviours of next start that

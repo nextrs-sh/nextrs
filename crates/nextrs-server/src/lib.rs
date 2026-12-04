@@ -1824,6 +1824,11 @@ async fn not_found(
     .await
 }
 
+/// `pathHasPrefix`: `prefix` is the whole path or a whole leading segment.
+fn has_path_prefix(path: &str, prefix: &str) -> bool {
+    resolve::strip_base_path(path, prefix).is_some()
+}
+
 /// `unmatched`: routing found nothing (router-server then sets its no-store
 /// Cache-Control before rendering the not-found route).
 #[allow(clippy::too_many_arguments)]
@@ -1844,6 +1849,19 @@ async fn not_found_render(
         routed
     } else {
         resolve::strip_base_path(routed, &state.config.base_path).unwrap_or(routed)
+    };
+    // router-server also removes a path assetPrefix and, with i18n, the
+    // request's locale (the one the URL named after both prefixes, else
+    // the default, which the path then does not start with) before this
+    // check: `/fr/_next/static/x.js`, `/<assetPrefix>/fr/_next/static/x.js`.
+    let real = i18n::remove_path_prefix(real, &state.config.asset_prefix);
+    // (`removePathPrefix` compares with case: the locale as configured.)
+    let real = match (&state.i18n, resolved.locale.is_some()) {
+        (Some(i18n), true) => match i18n.split(real) {
+            (rest, Some(locale)) if has_path_prefix(real, &format!("/{locale}")) => rest,
+            _ => real,
+        },
+        _ => real,
     };
     if real.starts_with("/_next/static/") {
         return not_found_plain();

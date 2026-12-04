@@ -57,9 +57,10 @@
 # then fixtures/next-pages-app-gip (a custom App with getInitialProps) with
 # tests/compat/pages-app-gip.mjs and, with --browser,
 # tests/browser/pages-app-gip.mjs;
-# then fixtures/next-pages-i18n (Next's native i18n config) four times
+# then fixtures/next-pages-i18n (Next's native i18n config) five times
 # (default; no-detect: localeDetection false and no proxy; base-path:
-# basePath with trailingSlash; domains: domain locales) with
+# basePath with trailingSlash; domains: domain locales; asset-prefix: a
+# path assetPrefix) with
 # tests/compat/pages-i18n.mjs on each and, with --browser,
 # tests/browser/pages-i18n.mjs on the default build; then
 # fixtures/next-i18n-app (the same i18n config beside App Router routes)
@@ -655,7 +656,7 @@ if [[ $pages == 1 ]]; then
     (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
   fi
   [[ $only_i18n == 1 ]] && installed="$(node -p "require('$project/node_modules/next/package.json').version")"
-  i18n_variants="default no-detect base-path domains"
+  i18n_variants="default no-detect base-path domains asset-prefix"
   [[ $adapter == 1 ]] && i18n_variants="$i18n_variants adapter"
   for variant in $i18n_variants; do
     dist=".next"; [[ $variant != default ]] && dist=".next-$variant"

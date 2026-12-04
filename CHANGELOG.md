@@ -15,6 +15,10 @@ of rc.2 and later are also in [`release/`](release/README.md).
   `x-nextjs-postponed: 2` instead of `501`; the segment header is read
   only with `next-router-prefetch: 1`, as in `next start` (otherwise the
   full payload is served).
+- **`i18n` with a path `assetPrefix`:** assets requested under the prefix
+  (`/cdn/_next/static/...`) were given the default locale and answered
+  `404`; the prefix is now stripped before locale routing, as
+  `next start` strips it.
 - **`generateEtags: false`** now also removes the ETag of `/_next/static`
   and `public/` files, as `next start` does.
 

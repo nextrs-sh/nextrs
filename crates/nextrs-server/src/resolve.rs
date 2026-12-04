@@ -998,8 +998,14 @@ fn prefix_locale(
     let base = state.config.base_path.as_str();
     let had_trailing_slash = parsed.pathname.ends_with('/');
     let had_base = has_prefix(&parsed.pathname, base);
+    // A path assetPrefix is stripped like basePath (only when basePath does
+    // not match), so `/<prefix>/_next/...` is not given a locale and the
+    // build's `/<prefix>/_next/:path+` rewrite serves the asset.
+    let asset_prefix = state.config.asset_prefix.as_str();
     let normalized = if !base.is_empty() && had_base {
         crate::i18n::remove_path_prefix(&parsed.pathname, base).to_owned()
+    } else if !asset_prefix.is_empty() && has_prefix(&parsed.pathname, asset_prefix) {
+        crate::i18n::remove_path_prefix(&parsed.pathname, asset_prefix).to_owned()
     } else {
         parsed.pathname.clone()
     };

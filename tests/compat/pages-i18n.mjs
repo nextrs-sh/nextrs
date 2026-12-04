@@ -6,7 +6,7 @@
 //
 //   node tests/compat/pages-i18n.mjs --baseline URL --candidate URL --upstream URL
 //        --dist fixtures/next-pages-i18n/.next
-//        [--variant default|no-detect|base-path|domains] [--json out.json] [--only a,b]
+//        [--variant default|no-detect|base-path|domains|asset-prefix] [--json out.json] [--only a,b]
 //
 // Requests go out through node:http (fetch cannot set Host, which the
 // domain variant needs). Normalized away: per-request stamps, the ISR
@@ -456,6 +456,47 @@ scenarios["cache-no-locale-leak"] = {
   },
   expect: (o) => is(Object.entries(o).every(([k, v]) => k.startsWith(v)), `entries served for the wrong locale: ${JSON.stringify(o)}`),
 };
+
+// A missing build asset under a locale: router-server removes basePath,
+// assetPrefix and the request's locale before deciding that a /_next/static
+// path gets a plain-text 404 instead of the 404 page.
+const plainNotFound = (o) => all(status(o, 404), is(o.body === "Not Found", `body ${JSON.stringify(o.body).slice(0, 80)}`));
+add("static-missing-under-locale", `${prefix}/fr/_next/static/chunks/missing.js`, plainNotFound);
+add("static-missing-under-default-locale", `${prefix}/en/_next/static/chunks/missing.js`, plainNotFound);
+// The locale prefix is removed with case: /FR is not the configured fr.
+add("static-missing-under-locale-case", `${prefix}/FR/_next/static/chunks/missing.js`, (o) => status(o, 404));
+
+// --- a path assetPrefix ("/cdn") ---------------------------------------
+// router-server strips it before locale normalisation (as it strips
+// basePath), so /cdn/_next/... is not given the default locale and the
+// build's /cdn/_next/:path+ rewrite serves it. A page path under the prefix
+// loses the prefix and gets the default locale (/cdn/about renders /about),
+// as in next start.
+if (variant === "asset-prefix") {
+  const manifest = JSON.parse(readFileSync(path.join(args.dist, "build-manifest.json"), "utf8"));
+  const chunk = manifest.pages["/_app"][0];
+  const script = (o) => all(status(o, 200), is(/javascript/.test(o.headers["content-type"] ?? ""), `content-type ${o.headers["content-type"]}`));
+  add("asset-prefix-chunk", `/cdn/_next/${chunk}`, script);
+  add("asset-prefix-chunk-unprefixed", `/_next/${chunk}`, script);
+  add("asset-prefix-chunk-missing", "/cdn/_next/static/chunks/missing.js", (o) => status(o, 404));
+  add("asset-prefix-chunk-locale", `/cdn/fr/_next/${chunk}`, plainNotFound);
+  add("asset-prefix-data", `/cdn/_next/data/${buildId}/fr/ssr.json`, (o) => all(status(o, 200), localeIs(o, "fr")));
+  add("asset-prefix-image", "/cdn/_next/image?url=%2Fmissing.png&w=64&q=75", (o) => status(o, 404));
+  add("asset-prefix-page-path", "/cdn/about", (o) => all(status(o, 200), pageIs(o, "/about"), localeIs(o, "en")));
+  add("asset-prefix-page-locale", "/cdn/fr/about", (o) => status(o, 404));
+  // Every script a page references loads through the prefix.
+  scenarios["asset-prefix-page-scripts"] = {
+    kind: "compare",
+    run: async (base) => {
+      const html = (await request(base, { path: "/fr/about" })).text;
+      const sources = [...new Set([...html.matchAll(/src="(\/cdn\/_next\/[^"]+)"/g)].map((m) => m[1]))];
+      const statuses = new Set();
+      for (const source of sources) statuses.add((await request(base, { path: source })).status);
+      return { scripts: sources.length > 0, statuses: [...statuses].sort() };
+    },
+    expect: (o) => is(o.scripts && o.statuses.join() === "200", `scripts under /cdn answered ${o.statuses.join()}`),
+  };
+}
 
 const failures = await runScenarios(`pages-i18n-${variant}`, scenarios, { baseline, candidate, json: args.json, only });
 process.exit(failures ? 1 : 0);

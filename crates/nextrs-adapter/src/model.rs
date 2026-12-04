@@ -289,6 +289,12 @@ pub struct Routers {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct RoutingConfig {
     pub base_path: String,
+    /// `assetPrefix` when it is a path (`/cdn`), without a trailing slash,
+    /// as next start's base server keeps it; empty otherwise (an absolute
+    /// URL never prefixes a request path). With `i18n`, router-server
+    /// strips it before locale normalisation, as it strips `basePath`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asset_prefix: String,
     pub trailing_slash: bool,
     /// Next's `i18n` config, as `next build` recorded it.
     pub i18n: Option<I18nConfig>,
