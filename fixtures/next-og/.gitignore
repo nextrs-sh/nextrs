@@ -1,0 +1,7 @@
+node_modules/
+.next/
+.next-*/
+next-env.d.ts
+*.tsbuildinfo
+# Copied from next's own @vercel/og before each build (scripts/compat-suite.sh).
+/assets/

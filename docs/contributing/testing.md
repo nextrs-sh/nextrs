@@ -49,17 +49,21 @@ temporary copy) and runs the suites against both servers:
 
 ```bash
 scripts/compat-suite.sh --isolates 1 --out compat-out \
-  --browser --cache-components --intercept --proxy --proxy-combinations --images --pages
+  --browser --cache-components --intercept --proxy --proxy-combinations --images --pages --og
 scripts/realworld-suite.sh --isolates 1 --out realworld-out --browser
 ```
 
 `--next 16.4.5` runs the same suites against another Next.js release;
-`--only-images` and `--only-pages` run the image or the Pages Router suites
-alone, `--only-i18n` the native i18n suites. `--adapter` also builds the
+`--only-images`, `--only-pages` and `--only-og` run the image, the Pages
+Router or the `next/og` suites alone, `--only-i18n` the native i18n
+suites. `--adapter` also builds the
 Pages Router, hybrid and i18n fixtures with the deployment adapter and runs
 the same suites on those builds (next start serving the same build).
 `--deployment-id ID` builds every fixture with `NEXT_DEPLOYMENT_ID=ID`
 (starting `next start` with it too) and adds the deployment ID suites.
+The suite listens on ten consecutive ports from a random free base;
+`NEXTRS_COMPAT_PORT_BASE=PORT` fixes the base instead, to keep several runs
+on one host apart (the ten ports must be free).
 
 | Suite | What it checks |
 |---|---|
@@ -91,6 +95,7 @@ the same suites on those builds (next start serving the same build).
 | [`otel.mjs`](../../tests/compat/otel.mjs) | OpenTelemetry through `@vercel/otel` to a local collector: trace propagation, span nesting across awaits, concurrent traces, export failures |
 | [`image.mjs`](../../tests/compat/image.mjs) | `/_next/image`: parameter validation, traversal attempts, formats, sizes, orientation, colour profiles, alpha, animated and corrupt sources, decompression bombs, conditional requests, cache behaviour, remote sources through a local upstream ([`image-upstream.mjs`](../../tests/compat/image-upstream.mjs)). Images are compared decoded: format, size and alpha exactly, pixels by fidelity to an unencoded reference |
 | [`image-https.mjs`](../../tests/compat/image-https.mjs) | HTTPS image sources, with a test CA made for each run ([`image-certs.sh`](../../tests/compat/image-certs.sh)): trusted, untrusted and mismatched certificates, redirects, body limits, timeouts, slow bodies, clients that leave, concurrent downloads |
+| [`og.mjs`](../../tests/compat/og.mjs) | `next/og` `ImageResponse` ([`next-og`](../../fixtures/next-og/), `--og`): route handler images (custom headers, the status option, a font from `node_modules`), dynamic `icon` and `apple-icon`, dynamic `opengraph-image` and `twitter-image` at the URLs the page's metadata gives (also `generateImageMetadata`), a prerendered image, rendering failures, 16 concurrent renders, renders after an isolate replacement, and the default read policy refusing a font from the project's files. Each image is checked as a PNG (every chunk's CRC, the decompressed rows) of the size the route or metadata declares. The reference is `next start` with `sharp` made unresolvable ([`og-no-sharp.mjs`](../../tests/compat/og-no-sharp.mjs)), which renders with the same WebAssembly renderer as NextRS: status, headers and PNG bytes must be equal. `next start` with `sharp` runs alongside: same status, headers and image size |
 | [`image-asset-prefix.mjs`](../../tests/compat/image-asset-prefix.mjs) | `next/image` on `assetPrefix` builds (a path, and an absolute origin served by a local CDN stand-in): rendered image URLs, every optimized URL, prefixed static media |
 | [`pages.mjs`](../../tests/compat/pages.mjs) | The Pages Router ([`next-pages`](../../fixtures/next-pages/), default, `basePath` and `trailingSlash` builds): static pages, the custom App and Document, 404/500 and blocked pages, `getServerSideProps` (params, query, headers, cookies, fetch, redirects, `notFound`, errors), `getStaticProps` with every `fallback` mode, ISR (stale, regenerated, failed regeneration, on-demand `res.revalidate`), `/_next/data` routes, API routes (JSON, forms, raw bodies, limits, streams, cookies, errors, a mutation ledger), Preview Mode (including a cookie minted by the other server), the proxy in front of pages and their data routes, RSC and conditional requests |
 | [`pages-isolation.mjs`](../../tests/compat/pages-isolation.mjs) | Overlapping `getServerSideProps`, data-route and API requests, each with its own identity, plus clients that leave and mutations that must run once |

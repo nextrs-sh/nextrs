@@ -59,6 +59,7 @@ use code paths none of them reach.
 | [`next-platform-proxy`](../fixtures/next-platform-proxy/) | A proxy that fetches, external rewrites, `waitUntil`, `instrumentation.ts`, Draft Mode, `dynamicParams = false` |
 | [`next-otel`](../fixtures/next-otel/) | OpenTelemetry through `@vercel/otel` |
 | [`next-image`](../fixtures/next-image/) | `next/image` and `/_next/image` with local and remote sources |
+| [`next-og`](../fixtures/next-og/) | `next/og` `ImageResponse`: route handler images, dynamic `icon`, `apple-icon`, `opengraph-image` and `twitter-image` (also `generateImageMetadata`), a prerendered image, rendering failures |
 | [`next-pages`](../fixtures/next-pages/) | The Pages Router: every data function, ISR, Preview Mode, API routes, `/_next/data`, a proxy (also built with the deployment adapter) |
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
