@@ -622,7 +622,8 @@ fn op_nextrs_esm_builtins(state: &mut OpState, #[serde] names: Vec<String>) {
 /// built-in check): the real path, or "" when nothing matches (the caller
 /// throws MODULE_NOT_FOUND). `parent` is the requiring module's
 /// file ("" for none); `paths` and `extensions` are what the JavaScript
-/// side's `Module._resolveLookupPaths` and `Module._extensions` give.
+/// side's `Module._resolveLookupPaths` and `Module._extensions` give;
+/// `find_only` is `Module._findPath` alone.
 #[op2]
 #[string]
 fn op_nextrs_resolve_require(
@@ -631,12 +632,13 @@ fn op_nextrs_resolve_require(
     #[string] parent: String,
     #[serde] paths: Vec<String>,
     #[serde] extensions: Vec<String>,
+    find_only: bool,
 ) -> Result<String, JsErrorBox> {
     let resolver = state.borrow::<Rc<crate::esm::resolve::Resolver>>().clone();
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
     let parent = (!parent.is_empty()).then(|| std::path::PathBuf::from(parent));
     resolver
-        .resolve_require(&request, parent.as_deref(), &paths, &extensions)
+        .resolve_require(&request, parent.as_deref(), &paths, &extensions, find_only)
         .map(|found| found.map_or_else(String::new, |path| path.to_string_lossy().into_owned()))
         .map_err(JsErrorBox::from_err)
 }

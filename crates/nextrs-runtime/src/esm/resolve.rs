@@ -189,6 +189,9 @@ struct PackageJson {
     exports: Option<Value>,
     /// `imports`, when an object.
     imports: Option<serde_json::Map<String, Value>>,
+    /// `imports` is present and not `null`, whatever its type (require()
+    /// then resolves `#…` through it, and fails if it is not an object).
+    has_imports: bool,
 }
 
 /// `PACKAGE_TARGET_RESOLVE`'s three outcomes: no match (`undefined`, the
@@ -1025,19 +1028,25 @@ impl Resolver {
     /// (the caller throws Node's `MODULE_NOT_FOUND` with the require
     /// stack). Coded errors (`ERR_PACKAGE_PATH_NOT_EXPORTED`, …) are
     /// Node's.
+    /// With `find_only`, only `Module._findPath` (no imports, no
+    /// self-reference), for `Module._findPath` itself.
     pub(crate) fn resolve_require(
         &self,
         request: &str,
         parent: Option<&Path>,
         paths: &[PathBuf],
         extensions: &[String],
+        find_only: bool,
     ) -> Result<Option<PathBuf>, ModuleError> {
         bump(&self.counters.resolutions);
+        if find_only {
+            return self.find_path(request, paths, extensions);
+        }
         let parent_url = parent.and_then(|p| ModuleSpecifier::from_file_path(p).ok());
         if request.starts_with('#')
             && let Some(base) = &parent_url
             && let Some(scope) = self.package_scope(base)?
-            && scope.imports.is_some()
+            && scope.has_imports
         {
             let resolved = self
                 .imports_resolve(request, base, Mode::Require)
@@ -1159,14 +1168,11 @@ impl Resolver {
     ) -> Result<PathBuf, ModuleError> {
         let lower = resolved.path().to_ascii_lowercase();
         if lower.contains("%2f") || lower.contains("%5c") {
-            let mut e = invalid_specifier(
+            return Err(invalid_specifier(
                 resolved.as_str(),
                 "must not include encoded \"/\" or \"\\\" characters",
                 base,
-            );
-            // Node sets MODULE_NOT_FOUND on this one.
-            e.code = "MODULE_NOT_FOUND";
-            return Err(e);
+            ));
         }
         if resolved.scheme() != "file" {
             return Err(error(
@@ -1522,6 +1528,7 @@ fn parse_package(url: ModuleSpecifier, value: &Value) -> PackageJson {
         },
         exports: value.get("exports").filter(|v| !v.is_null()).cloned(),
         imports: value.get("imports").and_then(Value::as_object).cloned(),
+        has_imports: value.get("imports").is_some_and(|v| !v.is_null()),
         url,
     }
 }
@@ -1796,7 +1803,7 @@ mod tests {
                 } else {
                     node_module_paths(dir)
                 };
-                match resolver.resolve_require(request, Some(&from), &paths, &extensions) {
+                match resolver.resolve_require(request, Some(&from), &paths, &extensions, false) {
                     Ok(Some(path)) => json!({ "resolved": path.strip_prefix(root).unwrap().display().to_string() }),
                     Ok(None) => json!({ "code": "MODULE_NOT_FOUND" }),
                     Err(e) => json!({ "code": e.code }),
@@ -1955,18 +1962,24 @@ mod tests {
             } else {
                 modules.clone()
             };
-            let got = resolver.resolve_require(request, Some(&parent), &paths, &extensions);
+            let got = resolver.resolve_require(request, Some(&parent), &paths, &extensions, false);
             assert!(
                 matches!(got, Ok(None))
                     || got.as_ref().is_err_and(|e| e.code == "MODULE_NOT_FOUND"),
                 "{request}: {got:?}"
             );
         }
-        let got = resolver.resolve_require("exp/s.js", Some(&parent), &modules, &extensions);
+        let got = resolver.resolve_require("exp/s.js", Some(&parent), &modules, &extensions, false);
         assert!(got.is_err(), "{got:?}");
         // A file inside resolves.
         assert!(matches!(
-            resolver.resolve_require("./b.mjs", Some(&parent), &[root.join("app")], &extensions),
+            resolver.resolve_require(
+                "./b.mjs",
+                Some(&parent),
+                &[root.join("app")],
+                &extensions,
+                false
+            ),
             Ok(Some(_))
         ));
     }

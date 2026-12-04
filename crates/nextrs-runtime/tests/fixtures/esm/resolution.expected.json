@@ -1476,6 +1476,66 @@
    "specifier": "dep/../esm-only",
    "mode": "require",
    "resolved": "node_modules/esm-only/index.js"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/a%2fb.cjs",
+   "mode": "import",
+   "code": "ERR_INVALID_MODULE_SPECIFIER"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/a%2fb.cjs",
+   "mode": "require",
+   "code": "ERR_INVALID_MODULE_SPECIFIER"
+  },
+  {
+   "from": "node_modules/strimports/index.js",
+   "specifier": "#x",
+   "mode": "import",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+  },
+  {
+   "from": "node_modules/strimports/index.js",
+   "specifier": "#x",
+   "mode": "require",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+  },
+  {
+   "from": "node_modules/arrimports/index.js",
+   "specifier": "#x",
+   "mode": "import",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+  },
+  {
+   "from": "node_modules/arrimports/index.js",
+   "specifier": "#x",
+   "mode": "require",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..foo",
+   "mode": "import",
+   "code": "ERR_INVALID_MODULE_SPECIFIER"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..foo",
+   "mode": "require",
+   "code": "MODULE_NOT_FOUND"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./",
+   "mode": "import",
+   "code": "ERR_UNSUPPORTED_DIR_IMPORT"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./",
+   "mode": "require",
+   "code": "MODULE_NOT_FOUND"
   }
  ]
 }

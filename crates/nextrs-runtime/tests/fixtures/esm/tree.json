@@ -97,7 +97,13 @@
   "node_modules/nm-in-nm/node_modules/node_modules/odd/package.json": "{\"name\": \"odd\"}",
   "node_modules/nm-in-nm/node_modules/node_modules/odd/index.js": "",
   "node_modules/nm-in-nm/package.json": "{\"name\": \"nm-in-nm\"}",
-  "node_modules/nm-in-nm/index.js": ""
+  "node_modules/nm-in-nm/index.js": "",
+  "node_modules/strimports/package.json": "{\"name\": \"strimports\", \"imports\": \"./x.js\"}",
+  "node_modules/strimports/index.js": "",
+  "node_modules/strimports/x.js": "",
+  "node_modules/arrimports/package.json": "{\"name\": \"arrimports\", \"imports\": [\"./x.js\"]}",
+  "node_modules/arrimports/index.js": "",
+  "node_modules/pat/cjs/a%2fb.cjs": ""
  },
  "links": {
   "node_modules/linked": ".store/linked@1/node_modules/linked",
@@ -1332,6 +1338,56 @@
   {
    "from": "app/a.mjs",
    "specifier": "dep/../esm-only",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/a%2fb.cjs",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "pat/x/a%2fb.cjs",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/strimports/index.js",
+   "specifier": "#x",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/strimports/index.js",
+   "specifier": "#x",
+   "mode": "require"
+  },
+  {
+   "from": "node_modules/arrimports/index.js",
+   "specifier": "#x",
+   "mode": "import"
+  },
+  {
+   "from": "node_modules/arrimports/index.js",
+   "specifier": "#x",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..foo",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "..foo",
+   "mode": "require"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./",
+   "mode": "import"
+  },
+  {
+   "from": "app/a.mjs",
+   "specifier": "./",
    "mode": "require"
   }
  ]

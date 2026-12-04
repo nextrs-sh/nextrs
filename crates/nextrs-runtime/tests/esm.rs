@@ -204,6 +204,26 @@ const CASES = {
   async hashDirectory() {
     return { value: await require("hash-pkg/dir#1/index.js").load() };
   },
+  async requireApis() {
+    const Module = require("node:module");
+    const base = require("node:path").resolve(__dirname, "../node_modules/rq");
+    const rel = (p) => (typeof p === "string" ? require("node:path").relative(base, p) : p);
+    const seen = [];
+    const jsLoader = Module._extensions[".js"];
+    Module._extensions[".js"] = function (module, filename) { seen.push(require("node:path").basename(filename)); return jsLoader(module, filename); };
+    let mjs;
+    try { mjs = require(base + "/m.mjs").kind; } finally { Module._extensions[".js"] = jsLoader; }
+    return {
+      dotdotWithPaths: rel(require.resolve("..", { paths: [base + "/sub/deep"] })),
+      createRequireUrl: rel(Module.createRequire(new URL("file://" + base + "/sub/x.js")).resolve("./index.js")),
+      createRequireDir: rel(Module.createRequire(base + "/sub/").resolve("./index.js")),
+      createRequireRelative: (() => { try { Module.createRequire("relative.js"); return "accepted"; } catch (e) { return e.code; } })(),
+      resolvePaths: require.resolve.paths("./x").map((p) => require("node:path").basename(p)),
+      findPath: rel(Module._findPath("index", [base + "/sub"])),
+      findPathMissing: Module._findPath("nope", [base]),
+      mjsThroughJsLoader: { kind: mjs, seen },
+    };
+  },
   async relativeFromBuild() {
     return { value: (await import("./m/local.mjs")).value, viaUrl: (await import(require("node:url").pathToFileURL(__dirname + "/m/local.mjs").href)).value };
   },
@@ -481,6 +501,10 @@ export const readOwn = readFileSync(new URL("./package.json", import.meta.url), 
         "node_modules/hash-pkg/dir#1/x.mjs",
         "export const value = 'hash';\n",
     ),
+    ("node_modules/rq/package.json", r#"{"name":"rq"}"#),
+    ("node_modules/rq/sub/index.js", "module.exports = 'sub';\n"),
+    ("node_modules/rq/sub/deep/.keep", ""),
+    ("node_modules/rq/m.mjs", "export const kind = 'mjs';\n"),
     ("outside/secret.mjs", "export default 'secret';\n"),
     ("outside/package.json", r#"{"name":"outside"}"#),
     (".env", "SECRET=1\n"),
@@ -702,6 +726,22 @@ async fn require_loads_es_modules() {
     // when the directory's name has a `#`.
     let out = run(&executor, &p.0, "hashDirectory").await;
     assert_eq!(out, json!({ "value": "hash" }), "{out}");
+    // require()'s Node APIs (each answer is Node 22.20's for the same tree).
+    let out = run(&executor, &p.0, "requireApis").await;
+    assert_eq!(
+        out,
+        json!({
+            "dotdotWithPaths": "sub/index.js",
+            "createRequireUrl": "sub/index.js",
+            "createRequireDir": "sub/index.js",
+            "createRequireRelative": "ERR_INVALID_ARG_VALUE",
+            "resolvePaths": ["dist"],
+            "findPath": "sub/index.js",
+            "findPathMissing": false,
+            "mjsThroughJsLoader": { "kind": "mjs", "seen": ["m.mjs"] },
+        }),
+        "{out}"
+    );
     let out = run(&executor, &p.0, "dualPackage").await;
     assert_eq!(out, json!({ "esm": "esm", "cjs": "cjs" }));
     executor.shutdown();

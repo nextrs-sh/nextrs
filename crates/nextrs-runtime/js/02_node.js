@@ -1357,6 +1357,26 @@
   const isRelativeRequest = (request) =>
     request === "." || request === ".." || request.startsWith("./") || request.startsWith("../");
 
+  // Resolutions by request, requiring directory, lookup paths and
+  // registered extensions (the inputs of the answer; the build does not
+  // change), as Node keeps Module._pathCache: a require() of a module
+  // already loaded costs one map lookup, not a call into the resolver.
+  const resolveCache = new Map();
+  const RESOLVE_CACHE_LIMIT = 10_000;
+  function resolveRequire(request, parentFile, paths, findOnly) {
+    const extensions = Object.keys(Module._extensions);
+    const key = `${findOnly ? 1 : 0}\0${request}\0${parentFile ? path.dirname(parentFile) : ""}\0${paths.join("\0")}\0${extensions.join("\0")}`;
+    let resolved = resolveCache.get(key);
+    if (resolved === undefined) {
+      resolved = ops.op_nextrs_resolve_require(request, parentFile, paths, extensions, findOnly);
+      if (resolveCache.size >= RESOLVE_CACHE_LIMIT) resolveCache.clear();
+      // Misses are not cached: a module may be required before a file
+      // the policy grants exists (never in a build; cheap either way).
+      if (resolved !== "") resolveCache.set(key, resolved);
+    }
+    return resolved;
+  }
+
   function nodeModulePaths(from) {
     const out = [];
     for (let dir = path.resolve(from); ; dir = path.dirname(dir)) {
@@ -1406,10 +1426,9 @@
     load(filename) {
       this.filename = filename;
       this.paths = Module._nodeModulePaths(path.dirname(filename));
-      // Node: .mjs is always an ES module; otherwise the longest registered
-      // extension's loader, else .js's (which loads .cjs as CommonJS).
-      if (filename.endsWith(".mjs")) requireModule(this, filename);
-      else Module._extensions[findLongestRegisteredExtension(filename)](this, filename);
+      // Node: the longest registered extension's loader, else .js's (which
+      // loads .mjs as an ES module and .cjs as CommonJS, by format).
+      Module._extensions[findLongestRegisteredExtension(filename)](this, filename);
       this.loaded = true;
     }
 
@@ -1435,7 +1454,7 @@
         if (!Array.isArray(options.paths)) {
           throw nodeError(`The property 'options.paths' is invalid. Received ${String(options.paths)}`, { code: "ERR_INVALID_ARG_VALUE" });
         }
-        if (request.startsWith("./") || request.startsWith("../")) {
+        if (isRelativeRequest(request)) {
           paths = options.paths.map((base) => path.resolve(boot.projectDir, base));
         } else {
           const fakeParent = new Module("", null);
@@ -1450,12 +1469,19 @@
       } else {
         paths = Module._resolveLookupPaths(request, parent) ?? [];
       }
-      const resolved = ops.op_nextrs_resolve_require(request, parent?.filename ?? "", paths, Object.keys(Module._extensions));
+      const resolved = resolveRequire(request, parent?.filename ?? "", paths, false);
       if (resolved !== "") return resolved;
       throw nodeError(`Cannot find module '${request}'\nRequire stack:\n- ${parent?.filename ?? boot.projectDir}`, {
         code: "MODULE_NOT_FOUND",
         requireStack: parent?.filename ? [parent.filename] : [],
       });
+    }
+
+    // Node's: the file `request` names on `paths` (exports of each
+    // node_modules candidate, extensions, package main, index), or false.
+    static _findPath(request, paths, _isMain) {
+      if (!Array.isArray(paths)) return false;
+      return resolveRequire(request, "", paths.map(String), true) || false;
     }
 
     // Node's: a relative request resolves from its parent's directory,
@@ -1495,8 +1521,20 @@
       return module.exports;
     }
 
+    // Node's createRequire: an absolute path or a file URL (string or URL);
+    // a directory path (trailing slash) resolves from inside it.
     static createRequire(filename) {
-      const file = typeof filename === "string" && filename.startsWith("file:") ? nodeUrl.fileURLToPath(filename) : String(filename);
+      let file;
+      if (filename instanceof URL || (typeof filename === "string" && filename.startsWith("file:"))) {
+        file = nodeUrl.fileURLToPath(filename);
+      } else if (typeof filename === "string" && path.isAbsolute(filename)) {
+        file = filename;
+      } else {
+        throw nodeError(`The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received ${String(filename)}`, {
+          code: "ERR_INVALID_ARG_VALUE",
+        });
+      }
+      if (file.endsWith("/")) file = path.join(file, "noop.js");
       const module = new Module(file, null);
       module.filename = file;
       module.paths = Module._nodeModulePaths(path.dirname(file));
@@ -1761,7 +1799,7 @@
   function makeRequire(module) {
     const require = (id) => module.require(id);
     require.resolve = (request, options) => Module._resolveFilename(request, module, false, options);
-    require.resolve.paths = (request) => (isBuiltin(request) ? null : module.paths);
+    require.resolve.paths = (request) => Module._resolveLookupPaths(request, module);
     require.cache = Module._cache;
     require.extensions = Module._extensions;
     require.main = undefined;
