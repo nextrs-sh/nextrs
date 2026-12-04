@@ -10,7 +10,9 @@
 "use strict";
 
 ((globalThis) => {
-  const internal = globalThis.__nextrsInternal;
+  // Compiled on first use (02_node.js lazyBuiltin) as a function of the
+  // runtime internals, which are no longer reachable from globalThis then.
+  const internal = nextrsInternal;
   const { ops, unsupported, registerBuiltin, nodeError, partialModule } = internal;
   const { Socket, socketError, isIP, normalizeArgs, validatePort, inRootContext } = internal.net;
   const { Buffer } = internal;

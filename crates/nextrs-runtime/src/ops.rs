@@ -156,6 +156,7 @@ deno_core::extension!(
         op_nextrs_esm_builtins,
         op_nextrs_resolve_require,
         op_nextrs_esm_lexer_source,
+        op_nextrs_lazy_script_source,
         op_nextrs_esm_format,
         op_nextrs_esm_mark_module,
         op_nextrs_esm_can_import_sync,
@@ -658,6 +659,19 @@ fn op_nextrs_resolve_require(
 #[string]
 fn op_nextrs_esm_lexer_source() -> &'static str {
     crate::esm::CJS_LEXER
+}
+
+/// The source of an optional built-in's bootstrap script
+/// (`worker::LAZY_SCRIPTS`), for 02_node.js to compile on the first load of
+/// one of its modules.
+#[op2]
+#[string]
+fn op_nextrs_lazy_script_source(#[string] file: &str) -> Result<&'static str, JsErrorBox> {
+    crate::worker::LAZY_SCRIPTS
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, source)| *source)
+        .ok_or_else(|| JsErrorBox::generic(format!("no lazy bootstrap script '{file}'")))
 }
 
 /// How the module loader loads a file (its real path): "module",
