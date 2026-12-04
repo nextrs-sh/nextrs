@@ -383,7 +383,8 @@ fn reclaim(runtime: &mut JsRuntime, worker: &WorkerShared, request: ReclaimReque
     }
 }
 
-/// V8 GC epilogue for full collections: records the heap still in use.
+/// V8 GC epilogue for full collections: records the heap still in use, and
+/// the heap statistics as they are after the collection.
 unsafe extern "C" fn after_full_gc(
     isolate: v8::UnsafeRawIsolatePtr,
     _type: v8::GCType,
@@ -400,7 +401,12 @@ unsafe extern "C" fn after_full_gc(
             v8::Isolate::from_raw_isolate_ptr(isolate),
         )
     };
-    worker.record_full_gc(isolate.get_heap_statistics().used_heap_size());
+    let stats = isolate.get_heap_statistics();
+    worker.record_full_gc(stats.used_heap_size());
+    // Also the committed and external figures: an idle isolate runs no
+    // event-loop turns to sample them, but V8 still collects it (memory
+    // reducer, low-memory notifications) and gives committed pages back.
+    worker.record_heap(&stats);
 }
 
 /// `run_event_loop`, sampling V8 heap statistics at most once per
