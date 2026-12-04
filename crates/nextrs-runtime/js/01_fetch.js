@@ -625,30 +625,44 @@
     ["user-agent", "node"],
   ];
   // Framing and connection headers belong to the client.
-  const FORBIDDEN_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "host"]);
+  const FORBIDDEN_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer"]);
 
+  // The headers to send, and the caller's Content-Length (null without
+  // one), which the host checks against the body (src/net.rs): it must be
+  // a valid length, equal to a byte body's length, and a streamed body is
+  // sent with it instead of chunked, as Node's fetch does.
+  //
+  // A caller's Host is accepted and not sent, as by Node's fetch: Host
+  // always names the URL's host, the destination the network policy
+  // checked (signing clients such as the AWS SDK set it to that value).
+  //
   // `internal`: Next.js requesting its own server (see 03_server.js and
   // src/internal.rs). It forwards the browser request's headers, Host
   // included (its origin check needs it); framing headers are dropped.
   function outgoingHeaders(headers, internal = false) {
     const list = [];
+    let contentLength = null;
     for (const [name, value] of headers[kList]) {
-      if (internal && (FORBIDDEN_HEADERS.has(name) || name.startsWith("proxy-"))) {
-        if (name === "host") list.push([name, value]);
+      if (name === "host") {
+        if (internal) list.push([name, value]);
         continue;
       }
       if (FORBIDDEN_HEADERS.has(name) || name.startsWith("proxy-")) {
+        if (internal) continue;
         throw new TypeError(`fetch: the '${name}' request header cannot be set`);
       }
-      // Computed from the body.
-      if (name === "content-length") continue;
+      if (name === "content-length") {
+        // Repeated values are one list, as Headers.get() combines them.
+        if (!internal) contentLength = contentLength === null ? value : `${contentLength}, ${value}`;
+        continue;
+      }
       if (/[^\x00-\xff]/.test(value)) throw new TypeError(`fetch: the '${name}' header value is not a byte string`);
       list.push([name, value]);
     }
     for (const [name, value] of DEFAULT_HEADERS) {
       if (!headers.has(name)) list.push([name, value]);
     }
-    return list;
+    return { list, contentLength };
   }
 
   function toBytes(value) {
@@ -732,7 +746,7 @@
     // http://localhost or the request's own origin in-process; any other URL
     // is an ordinary fetch.
     const internal = Boolean(init?.next?.internal) && isInternalUrl(request.url);
-    const headers = outgoingHeaders(request.headers, internal);
+    const { list: headers, contentLength } = outgoingHeaders(request.headers, internal);
     let bodyKind = "none";
     let bytes = EMPTY;
     let stream = null;
@@ -754,7 +768,7 @@
     let id;
     try {
       id = ops.op_nextrs_fetch_start(
-        { method: request.method, url: request.url, headers, bodyKind, redirect: request.redirect, internal },
+        { method: request.method, url: request.url, headers, contentLength, bodyKind, redirect: request.redirect, internal },
         bytes,
       );
     } catch (error) {

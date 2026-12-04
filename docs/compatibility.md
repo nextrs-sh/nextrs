@@ -266,7 +266,20 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   destinations `--net-allow tcp://host:port` allows, and fail on the first
   cache call of a request otherwise.
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
-  HTTP/2. Private certificate authorities are added with `--net-ca-file`. A fetch still open when its request ends is detached
+  HTTP/2. Private certificate authorities are added with `--net-ca-file`.
+  A `Host` request header is accepted and not sent, as by Node's `fetch`:
+  `Host` always names the URL's host. An explicit `Content-Length` is
+  honoured as Node honours it (a streamed body is sent with it instead of
+  chunked, which signing clients such as the AWS SDK's `FetchHttpHandler`
+  need); a value that is not a decimal length fails the fetch
+  (`UND_ERR_INVALID_ARG`), also one Node reads leniently (`11abc`), and so
+  does a body of another length (`UND_ERR_REQ_CONTENT_LENGTH_MISMATCH`),
+  where Node waits forever for a body that is too short. A byte body of
+  another length is refused before anything is sent; a streamed one ends
+  its connection, never sending more than declared and never completing a
+  request of another length. A streamed body whose source fails or whose
+  fetch is aborted also ends its connection instead of completing the
+  request. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
@@ -320,10 +333,22 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `AssertionError` fields); `assert(value)` reports the value rather than
   the source expression, deep-equality failures print both values rather
   than a diff, and `CallTracker`, `partialDeepStrictEqual` and `Assert`
-  are unavailable. Node's `http` and `https` modules (use `fetch`), `zlib`
+  are unavailable. `fs` reads project files only; the one write it
+  offers is to standard output and error: `fs.write`, `fs.writeSync`,
+  `fs.fsync` and `fs.fsyncSync` on file descriptors 1 and 2, as pino's
+  default destination uses them (bytes as given; any other descriptor is
+  `EBADF`; positional writes are unsupported; `fs.write` writes at once
+  and calls back on the next tick). pino transports need `worker_threads`
+  and do not work. Node's `http` and `https` modules (use `fetch`), `zlib`
   streams and Brotli (the one-shot deflate, inflate, gzip, gunzip and unzip
-  codecs work), `child_process`, `worker_threads` and native addons are
-  unavailable. `net` offers outbound client sockets only, to destinations
+  codecs work), `child_process`, worker threads (`worker_threads.Worker`)
+  and native addons are unavailable. `worker_threads` describes the main
+  thread and offers `markAsUncloneable`, as undici uses it: cloning a
+  marked object (`structuredClone`, `postMessage`) throws a
+  `DataCloneError`, as in Node; the mark is a non-enumerable own symbol
+  property rather than Node's hidden one, objects that inherit from a
+  marked object are refused too, and a non-extensible object cannot be
+  marked. `net` offers outbound client sockets only, to destinations
   `--net-allow tcp://host:port` names: no servers, IPC sockets,
   `localAddress` binding or custom `lookup`; socket event callbacks run
   outside the request's `AsyncLocalStorage` store (code awaiting the socket

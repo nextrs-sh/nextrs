@@ -202,6 +202,36 @@ const cases = {
     await fetch(p.get("target"), { headers: { [p.get("name")]: "x" } });
     return { sent: true };
   },
+  // A caller's Content-Length and Host with a byte body (`text`), a
+  // streamed one (`text` split at "|" into chunks) or none; `request=1`
+  // passes a Request to fetch, as the AWS SDK's FetchHttpHandler does.
+  async framing(p) {
+    const headers = {};
+    for (const name of ["content-length", "host"]) if (p.has(name)) headers[name] = p.get(name);
+    const init = { method: p.get("method") ?? "PUT", headers };
+    const text = p.get("text") ?? "hello world";
+    const kind = p.get("body") ?? "bytes";
+    if (kind === "bytes") init.body = text;
+    if (kind === "stream") {
+      // fail=1: the source fails after its chunks, instead of ending.
+      const fail = p.get("fail") === "1";
+      init.body = new ReadableStream({
+        async pull(c) {
+          if (this.sent) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            if (fail) c.error(new Error("source failed"));
+            else c.close();
+            return;
+          }
+          this.sent = true;
+          for (const part of text.split("|")) c.enqueue(new TextEncoder().encode(part));
+        },
+      });
+    }
+    if (kind !== "none") init.duplex = "half";
+    const r = p.get("request") === "1" ? await fetch(new Request(p.get("target"), init)) : await fetch(p.get("target"), init);
+    return { status: r.status, echo: await r.json() };
+  },
   async "no-await"(p) {
     // Starts many fetches at once and reads them all.
     const n = Number(p.get("n") ?? 20);

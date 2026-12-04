@@ -51,7 +51,8 @@ warning for any other address.
   whose real path lies inside the project (or, in a monorepo, the
   workspace root) are made readable: a handler or module outside it, or
   reached through a symbolic link that leads out of it, is not, and fails
-  to load at startup. It cannot write files or spawn processes. It sees only
+  to load at startup. It cannot write files or spawn processes (it can write
+  to the server's own standard output and error, as `console` does). It sees only
   `NODE_ENV=production`, the variables passed with `--js-env NAME`,
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
   reads it), and, as `next start` sets them, `NEXT_DEPLOYMENT_ID`, `PORT`
@@ -85,6 +86,17 @@ connecting to a returned address still needs a rule for that address. A
 wildcard rule (`*.example.net`) lets the application choose the leftmost
 labels, for lookups, sockets and fetch alike: the names it picks reach
 that zone's resolvers, so list exact names where that matters.
+
+A `Host` header the application sets on a `fetch` is not sent (as with
+Node's `fetch`): every request's `Host` names the host of its URL, the
+destination the policy checked, so an application cannot pick another
+virtual host behind an allowed address. An explicit `Content-Length` must
+match the body, or the fetch fails, never sending more than it declared
+and never completing a request of another length; a streamed body that
+is abandoned (its source fails, its fetch is aborted) never completes its
+request either. Writes to standard output and error (`console`,
+`fs.writeSync(1, …)`) block the isolate while the stream does, as in
+Node.
 
 Allow only what the application needs: an allowed destination receives
 whatever the application sends it.

@@ -465,6 +465,22 @@ async fn node_builtins_follow_node() {
     );
     expect("sys", json!(true));
     expect("console", json!(true));
+    expect(
+        "uncloneable",
+        json!({
+            "clone": "DataCloneError:true",
+            "nested": "DataCloneError:true",
+            "post": "DataCloneError:true",
+            "transfer": "DataCloneError:true",
+            "unmarked": "cloned",
+            "keys": ["a"],
+            "json": "{\"a\":1}",
+            "spread": "cloned",
+            "primitives": [null, null, null],
+            "twice": "DataCloneError:true",
+            "prototypes": "cloned",
+        }),
+    );
 }
 
 /// node:assert: the assertions libraries use at run time, with Node's

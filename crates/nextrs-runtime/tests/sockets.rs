@@ -662,6 +662,15 @@ async fn socket_options_and_argument_validation_follow_node() {
     assert_eq!(out["noPort"], "TypeError:ERR_MISSING_ARGS");
     assert_eq!(out["badFamily"], "TypeError:ERR_INVALID_ARG_VALUE");
     assert_eq!(out["path"], "NextRSUnsupportedError:ERR_NEXTRS_UNSUPPORTED");
+    assert_eq!(
+        out["localAddress"],
+        "NextRSUnsupportedError:ERR_NEXTRS_UNSUPPORTED"
+    );
+    assert_eq!(
+        out["localPort"],
+        "NextRSUnsupportedError:ERR_NEXTRS_UNSUPPORTED"
+    );
+    assert_eq!(out["localUnset"], "no error");
     assert_eq!(out["fd"], "NextRSUnsupportedError:ERR_NEXTRS_UNSUPPORTED");
     assert_eq!(
         out["server"],

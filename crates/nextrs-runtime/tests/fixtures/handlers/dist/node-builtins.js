@@ -129,6 +129,46 @@ exports.handler = async (req, res) => {
   out.sys = require("node:sys") === require("node:util");
   out.console = require("node:console").log === console.log;
 
+  // worker_threads.markAsUncloneable: cloning a marked object, alone or
+  // nested, or posting it, throws DataCloneError, as in Node 22.
+  const { markAsUncloneable } = require("node:worker_threads");
+  const marked = { a: 1 };
+  markAsUncloneable(marked);
+  const cloneError = (fn) => {
+    try {
+      fn();
+      return "cloned";
+    } catch (error) {
+      return `${error.name}:${error instanceof DOMException}`;
+    }
+  };
+  const { port1, port2 } = new MessageChannel();
+  out.uncloneable = {
+    clone: cloneError(() => structuredClone(marked)),
+    nested: cloneError(() => structuredClone({ inner: [marked] })),
+    post: cloneError(() => port1.postMessage(marked)),
+    transfer: cloneError(() => port1.postMessage(1, [marked])),
+    unmarked: cloneError(() => structuredClone({ a: 1 })),
+    keys: Object.keys(marked),
+    json: JSON.stringify(marked),
+    spread: cloneError(() => structuredClone({ ...marked })),
+    primitives: [markAsUncloneable(1), markAsUncloneable(null), markAsUncloneable("x")],
+    twice: cloneError(() => {
+      markAsUncloneable(marked);
+      structuredClone(marked);
+    }),
+    // Marking a prototype affects no object inheriting from it (Node).
+    prototypes: cloneError(() => {
+      class Thing {}
+      markAsUncloneable(Thing.prototype);
+      markAsUncloneable(Object.prototype);
+      structuredClone({ a: 1 });
+      structuredClone(new Thing());
+    }),
+  };
+  port1.close();
+  port2.close();
+
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(out));
 };
