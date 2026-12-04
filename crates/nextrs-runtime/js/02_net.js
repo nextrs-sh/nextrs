@@ -258,7 +258,8 @@
       if (options.path !== undefined) {
         unsupported("node:net", "connect", `IPC sockets (path '${options.path}') are not supported; only tcp://host:port destinations`);
       }
-      if (options.localAddress !== undefined || options.localPort !== undefined) {
+      // As Node, only a value binds: undici passes `localAddress: null`.
+      if (options.localAddress || options.localPort) {
         unsupported("node:net", "connect", "binding a local address or port (localAddress, localPort)");
       }
       if (options.port === undefined) {

@@ -451,6 +451,10 @@ const cases = {
       // Node connects to the IPC path (and fails asynchronously); NextRS
       // refuses IPC synchronously.
       path: code(() => net.connect({ path: "/tmp/x.sock" }).on("error", () => {})),
+      localAddress: code(() => net.connect({ host: "127.0.0.1", port: 1, localAddress: "127.0.0.1" }).on("error", () => {})),
+      localPort: code(() => net.connect({ host: "127.0.0.1", port: 1, localPort: 4000 }).on("error", () => {})),
+      // Empty values bind nothing, as in Node (undici passes these).
+      localUnset: code(() => net.connect({ host: "127.0.0.1", port: 1, localAddress: null, localPort: 0 }).on("error", () => {}).destroy()),
       fd: code(() => new net.Socket({ fd: 3 })),
       server: code(() => net.createServer()),
       isIP: ["127.0.0.1", "::1", "fe80::1%eth0", "::ffff:127.0.0.1", "1.2.3", "256.0.0.1", "example.com", "", "2001:db8::1::2", "::", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:9", "[::1]"].map((v) => net.isIP(v)),
