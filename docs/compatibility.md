@@ -64,7 +64,7 @@ use code paths none of them reach.
 | [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a path `assetPrefix`, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
 | [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales (also built with `basePath` + `trailingSlash`) |
-| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, a proxy rewriting onto them (also built with `basePath`) |
+| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, route groups around and inside intercepting segments, a Server Action revalidating an intercepted page, a proxy rewriting onto them (also built with `basePath`) |
 
 The suites that compare these fixtures are described in
 [testing.md](contributing/testing.md).
@@ -230,10 +230,13 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   been verified, and these combinations with other features: a proxy
   rewriting onto interception routes, interception routes in a Cache
   Components build (a page and its intercepting route sharing a `"use
-  cache"` entry, `"use cache: private"` values per user), and `basePath`.
-  Not tested together with interception routes: Next's `i18n` config,
-  custom cache handlers, Server Actions that revalidate an intercepted
-  page, and route groups nested inside intercepting segments.
+  cache"` entry, `"use cache: private"` values per user), `basePath`,
+  route groups (a group whose routes have a parallel slot with
+  intercepting routes, and a group nested inside an intercepting
+  segment), and a Server Action posted from an intercepting route that
+  expires a tag the prerendered page and its prerendered intercepting
+  route both read (both render again). Not tested together with
+  interception routes: Next's `i18n` config and custom cache handlers.
 - **Execution limits are per isolate, not per request:** many requests share
   an isolate. A request that keeps the CPU busy past `--js-stall-timeout`
   is stopped by terminating its **whole isolate**, which fails the other
