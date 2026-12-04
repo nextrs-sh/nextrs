@@ -28,7 +28,9 @@
 //! happens in [`ModuleLoader::resolve_with_scope`], which deno_core calls
 //! for the root of every `import()` and for every static import of a newly
 //! compiled module; the result is cached by real path. No application
-//! module is evaluated during resolution.
+//! module is evaluated during resolution (application code can still run
+//! there through functions it patched, such as `Module._resolveFilename`,
+//! which re-export lexing calls as Node does).
 //!
 //! Everything is per isolate: the loader, its caches and deno_core's module
 //! map are dropped with the isolate, and a replacement starts empty.
@@ -76,31 +78,39 @@ impl NodeModuleLoader {
 
     /// Detects an ambiguous file's syntax and finds a CommonJS file's
     /// named exports, once per real path.
-    fn prepare(&self, scope: &mut v8::PinScope, url: &ModuleSpecifier) {
+    fn prepare(&self, scope: &mut v8::PinScope, url: &ModuleSpecifier) -> Result<(), ModuleError> {
         if url.scheme() != "file" {
-            return;
+            return Ok(());
         }
         let Some(path) = file_path(url) else {
-            return;
+            return Ok(());
         };
         let Ok(mut format) = self.resolver.format(&path) else {
-            return;
+            return Ok(());
         };
-        // A hook that fails (it threw, or there is no hook in this context)
-        // is not an answer: nothing is cached, and the file loads as
-        // CommonJS without names this time.
+        // A detection that fails (the hook threw, for example near the stack
+        // limit) is not an answer: the import fails and nothing is
+        // registered, so a later import detects again (the module map would
+        // otherwise keep a CommonJS facade for an ES module).
         if format == Format::Ambiguous && !self.resolver.is_detected(&path) {
-            match call_hook(scope, "detect", &path, |_, result| Some(result.is_true())) {
-                Some(module) => {
-                    self.resolver.set_detected(path.clone(), module);
-                    format = if module {
-                        Format::Module
-                    } else {
-                        Format::CommonJs
-                    };
-                }
-                None => return,
-            }
+            let Some(module) =
+                call_hook(scope, "detect", &path, |_, result| Some(result.is_true()))
+            else {
+                return Err(error(
+                    "ERR_NEXTRS_MODULE_FORMAT",
+                    format!(
+                        "Cannot determine whether {} is an ES module or CommonJS (its syntax \
+                         could not be checked); try again",
+                        path.display()
+                    ),
+                ));
+            };
+            self.resolver.set_detected(path.clone(), module);
+            format = if module {
+                Format::Module
+            } else {
+                Format::CommonJs
+            };
         }
         // A CommonJS cache handler's module is the hook's facade (no names).
         if matches!(format, Format::CommonJs | Format::Ambiguous)
@@ -110,6 +120,7 @@ impl NodeModuleLoader {
         {
             self.resolver.set_cjs_names(path, names);
         }
+        Ok(())
     }
 
     fn load_module(
@@ -280,8 +291,21 @@ impl ModuleLoader for NodeModuleLoader {
         _attributes: &HashMap<String, String>,
     ) -> ModuleResolveResponse {
         let url = self.resolve(specifier, referrer, kind)?;
-        self.prepare(scope, &url);
+        self.prepare(scope, &url).map_err(loader_error)?;
         Ok(url)
+    }
+
+    /// `import.meta.resolve()`: the resolver's answer, or its error (never
+    /// the internal `nextrs-refused:` URL that `resolve` uses to keep
+    /// deno_core's extension-module fallback out of reach).
+    fn import_meta_resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+        self.resolver
+            .resolve(specifier, referrer, Mode::Import)
+            .map_err(loader_error)
     }
 
     fn load(

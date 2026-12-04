@@ -177,6 +177,33 @@ const CASES = {
       Module._resolveFilename = original;
     }
   },
+  // A user Error.prepareStackTrace runs while deno_core formats a link
+  // error inside op_import_sync's blocking executor; its require(esm) is
+  // refused (nesting the executor would abort the process).
+  async prepareStackTrace() {
+    let inner;
+    const original = Error.prepareStackTrace;
+    Error.prepareStackTrace = (error, callsites) => {
+      if (inner === undefined) {
+        inner = "called";
+        try { require("stack-target"); inner = "loaded"; } catch (e) { inner = e.code; }
+      }
+      return `${error.name}: ${error.message}`;
+    };
+    try {
+      let outer;
+      try { require("link-error"); outer = "loaded"; } catch (e) { outer = e.name; }
+      return { outer, inner, afterwards: require("stack-target").t };
+    } finally {
+      Error.prepareStackTrace = original;
+    }
+  },
+  async metaResolve() {
+    return (await import("meta-resolve")).check();
+  },
+  async hashDirectory() {
+    return { value: await require("hash-pkg/dir#1/index.js").load() };
+  },
   async relativeFromBuild() {
     return { value: (await import("./m/local.mjs")).value, viaUrl: (await import(require("node:url").pathToFileURL(__dirname + "/m/local.mjs").href)).value };
   },
@@ -414,6 +441,46 @@ export const readOwn = readFileSync(new URL("./package.json", import.meta.url), 
         "node_modules/ext-core-import/index.mjs",
         "import { core } from 'ext:core/mod.js';\nexport default typeof core;\n",
     ),
+    (
+        "node_modules/link-error/package.json",
+        r#"{"name":"link-error","type":"module","exports":"./index.js"}"#,
+    ),
+    (
+        "node_modules/link-error/index.js",
+        "import { nope } from './empty.js';\nexport const x = nope;\n",
+    ),
+    (
+        "node_modules/link-error/empty.js",
+        "export const other = 1;\n",
+    ),
+    (
+        "node_modules/stack-target/package.json",
+        r#"{"name":"stack-target","type":"module","exports":"./index.js"}"#,
+    ),
+    (
+        "node_modules/stack-target/index.js",
+        "export const t = 2;\n",
+    ),
+    (
+        "node_modules/meta-resolve/package.json",
+        r#"{"name":"meta-resolve","exports":"./index.mjs"}"#,
+    ),
+    (
+        "node_modules/meta-resolve/index.mjs",
+        "export function check() {\n  const out = {};\n  for (const s of ['https://example.com/x.js', 'data:text/javascript,1', 'ext:deno_web/locks.js', 'cjs-pkg']) {\n    try { out[s] = import.meta.resolve(s).replace(/^.*\\/node_modules\\//, ''); } catch (e) { out[s] = e.name; }\n  }\n  return out;\n}\n",
+    ),
+    (
+        "node_modules/hash-pkg/package.json",
+        r#"{"name":"hash-pkg"}"#,
+    ),
+    (
+        "node_modules/hash-pkg/dir#1/index.js",
+        "exports.load = async () => (await import('./x.mjs')).value;\n",
+    ),
+    (
+        "node_modules/hash-pkg/dir#1/x.mjs",
+        "export const value = 'hash';\n",
+    ),
     ("outside/secret.mjs", "export default 'secret';\n"),
     ("outside/package.json", r#"{"name":"outside"}"#),
     (".env", "SECRET=1\n"),
@@ -609,6 +676,29 @@ async fn require_loads_es_modules() {
         json!({ "value": "b", "inner": "ERR_NEXTRS_UNSUPPORTED", "afterwards": 1 }),
         "{out}"
     );
+    let out = run(&executor, &p.0, "prepareStackTrace").await;
+    assert_eq!(
+        out,
+        json!({ "outer": "SyntaxError", "inner": "ERR_NEXTRS_UNSUPPORTED", "afterwards": 2 }),
+        "{out}"
+    );
+    // import.meta.resolve refuses what import() refuses (never an
+    // internal URL).
+    let out = run(&executor, &p.0, "metaResolve").await;
+    assert_eq!(
+        out,
+        json!({
+            "https://example.com/x.js": "TypeError",
+            "data:text/javascript,1": "TypeError",
+            "ext:deno_web/locks.js": "TypeError",
+            "cjs-pkg": "cjs-pkg/index.js",
+        }),
+        "{out}"
+    );
+    // A CommonJS module's import() resolves from its own directory, even
+    // when the directory's name has a `#`.
+    let out = run(&executor, &p.0, "hashDirectory").await;
+    assert_eq!(out, json!({ "value": "hash" }), "{out}");
     let out = run(&executor, &p.0, "dualPackage").await;
     assert_eq!(out, json!({ "esm": "esm", "cjs": "cjs" }));
     executor.shutdown();

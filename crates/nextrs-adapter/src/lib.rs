@@ -970,12 +970,13 @@ fn detect_features(
     if !og.is_empty() {
         let shown = og.len().min(5);
         push(
-            Severity::Info,
+            Severity::Warning,
             "next-og-image-response",
             format!(
                 "{} route(s) generate images with next/og (ImageResponse) at request time, with \
                  @vercel/og's WebAssembly renderer (sharp, a native addon, is not loaded); \
-                 fonts and images they read must be in node_modules or the build output: {}{}",
+                 fonts and images they read must be in node_modules or the build output (a font \
+                 read from the project's own files fails when the route runs): {}{}",
                 og.len(),
                 og[..shown].join(", "),
                 if og.len() > shown { ", ..." } else { "" }

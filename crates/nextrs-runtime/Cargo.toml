@@ -29,6 +29,10 @@ deno_webidl = "=0.260.0"
 # node:zlib's synchronous codecs (Next.js inflates the PPR resume data cache).
 flate2 = "1.1"
 futures-util.workspace = true
+# `enter()`: whether this thread is inside a futures executor (require(esm)
+# must not nest deno_core's blocking op_import_sync). Already locked through
+# deno_core.
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 hyper.workspace = true
 reqwest.workspace = true

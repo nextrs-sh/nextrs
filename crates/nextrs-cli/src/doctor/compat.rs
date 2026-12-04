@@ -484,16 +484,17 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         out.push(
             Finding::new(
                 "NEXTRS-DOC-225",
-                Level::Info,
+                Level::Warning,
                 c,
-                "next/og ImageResponse routes render without sharp",
+                "next/og ImageResponse routes: no sharp, fonts from node_modules only",
                 format!("{}.", d.message),
             )
             .support(Support::Experimental)
             .inspect_code(d.code)
             .suggest(
-                "Read the fonts and images an ImageResponse needs from node_modules (or fetch them); \
-                 files elsewhere in the project are not readable under NextRS.",
+                "Read the fonts and images an ImageResponse needs from node_modules, or fetch them \
+                 (with a --net-allow rule for their host); files elsewhere in the project, such as \
+                 assets/ read through process.cwd(), are not readable under NextRS.",
             )
             .docs(DOCS_COMPAT_GAPS),
         );

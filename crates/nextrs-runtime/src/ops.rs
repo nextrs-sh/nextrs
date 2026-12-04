@@ -155,6 +155,7 @@ deno_core::extension!(
         op_nextrs_esm_lexer_source,
         op_nextrs_esm_format,
         op_nextrs_esm_mark_module,
+        op_nextrs_esm_can_import_sync,
         op_nextrs_hash,
         op_nextrs_zlib,
         op_nextrs_utf8_length,
@@ -643,6 +644,16 @@ fn op_nextrs_esm_format(state: &mut OpState, #[string] path: &str) -> &'static s
         Ok(Format::Json) => "json",
         _ => "other",
     }
+}
+
+/// Whether `require()` may load an ES module now: deno_core's
+/// `op_import_sync` loads the graph inside `futures::executor::block_on`,
+/// and JavaScript that runs there (the module loader's hook, a user
+/// `Error.prepareStackTrace` formatting a load error) must not start a
+/// second one, which panics inside a V8 callback and aborts the process.
+#[op2(fast)]
+fn op_nextrs_esm_can_import_sync() -> bool {
+    futures_executor::enter().is_ok()
 }
 
 /// `require` found module syntax in an ambiguous file: the module loader

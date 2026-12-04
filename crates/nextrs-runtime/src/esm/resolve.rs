@@ -928,7 +928,23 @@ impl Resolver {
                 ),
             ));
         }
-        std::fs::read(real).map_err(io)
+        // The cap holds even if the file grew since its metadata was read.
+        let mut bytes = Vec::with_capacity(length as usize);
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(std::fs::File::open(real).map_err(io)?, limit + 1),
+            &mut bytes,
+        )
+        .map_err(io)?;
+        if bytes.len() as u64 > limit {
+            return Err(error(
+                "ERR_NEXTRS_MODULE_TOO_LARGE",
+                format!(
+                    "'{}' is more than the {limit} bytes NextRS reads for it",
+                    real.display()
+                ),
+            ));
+        }
+        Ok(bytes)
     }
 
     fn kind_of_url(&self, url: &ModuleSpecifier) -> Kind {

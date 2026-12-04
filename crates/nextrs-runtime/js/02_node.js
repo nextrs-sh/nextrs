@@ -1343,7 +1343,10 @@
 
   // --- module (CommonJS loader) -------------------------------------------
   const decoder = new TextDecoder();
-  const fileUrl = (file) => `file://${encodeURI(file)}`;
+  // The URL CommonJS functions are compiled under: the referrer of their
+  // import() (encoded as Node's pathToFileURL encodes, so `#`, `?` and `%`
+  // in a path stay part of it).
+  const fileUrl = (file) => nodeUrl.pathToFileURL(file).href;
   const stripBOM = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   const readText = (file) => stripBOM(decoder.decode(readBytes(file)));
 
@@ -1674,14 +1677,15 @@
   // evaluated synchronously; a graph with top-level await, or a cycle back
   // into a module being required, is refused with Node's codes.
   const kRequiringModule = Symbol("nextrs.requiringModule");
-  // The module loader's hook (names, detect) runs while deno_core loads a
-  // module graph, possibly inside op_import_sync's blocking executor;
-  // require(esm) from there (an application's patched
-  // Module._resolveFilename) would nest that executor, which aborts the
-  // process. It is refused instead.
+  // JavaScript can run while deno_core loads a module graph inside
+  // op_import_sync's blocking executor: the module loader's hook (names,
+  // detect; an application's patched Module._resolveFilename runs there)
+  // and a user Error.prepareStackTrace formatting a load error. require(esm)
+  // from there would nest that executor, which aborts the process; it is
+  // refused instead (the hook's counter, and the executor itself).
   let resolving = 0;
   function requireModule(module, filename) {
-    if (resolving > 0) {
+    if (resolving > 0 || !ops.op_nextrs_esm_can_import_sync()) {
       throw nodeError(`require() of the ES module ${filename} while the module loader resolves an import is not supported by NextRS`, {
         code: "ERR_NEXTRS_UNSUPPORTED",
       });

@@ -726,7 +726,7 @@ fn next_og_routes_are_reported_with_their_limits() {
     let report = run(&dir, &[]);
     assert_eq!(
         level(&report, "NEXTRS-DOC-225"),
-        Some(Level::Info),
+        Some(Level::Warning),
         "{:#?}",
         report
             .findings

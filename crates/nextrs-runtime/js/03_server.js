@@ -1251,9 +1251,6 @@
       writable: false,
     });
   }
-  // Loaded once at startup: a handler that cannot load (an ES module, a
-  // missing package, a Node.js API NextRS does not provide) fails the
-  // isolate's start with its own error, instead of every request.
   // Loaded once at startup, as Next loads them (import() of the file URL;
   // CommonJS or ES module): a handler that cannot load (a missing package,
   // a Node.js API NextRS does not provide) fails the isolate's start with
