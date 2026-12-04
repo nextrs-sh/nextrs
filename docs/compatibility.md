@@ -86,6 +86,7 @@ The suites that compare these fixtures are described in
 | Outbound TCP client sockets (`node:net`) | 🧪 Experimental | `net.Socket`, `net.connect`/`createConnection`, `isIP`; Node's events, error codes and backpressure (compared against Node 22 on the same scripts). Denied unless `--net-allow tcp://host:port` names the destination, with the same address checks as `fetch`; capped per isolate (`--net-max-sockets`). No listening servers, IPC sockets, `fd`, `localAddress` binding or `lookup` option (see the `node:dns` row for lookups). See [Known gaps](#known-gaps) |
 | Name lookups (`node:dns`) | 🧪 Experimental | `dns.lookup` and `dns.promises.lookup` (`family`, `all`, `order`/`verbatim`, `setDefaultResultOrder`; `hints` accepted and ignored), through the same bounded resolver as the sockets, for names a `--net-allow` rule lists (any scheme or port) only, capped per isolate like sockets; every address in the answer is checked as for a connect before the `family` filter (one disallowed AAAA record refuses a `family: 4` lookup too). Names are parsed as URL hosts (case, trailing dot, IDNA, percent-encoding normalised) and names that are not hosts fail with `ENOTFOUND`; `getServers()` is empty; `lookup` returns `{}` rather than Node's request object. The `resolve*` family, `reverse`, `lookupService`, `Resolver` and `setServers` need a DNS protocol client NextRS does not ship: Node's shape, `ERR_NEXTRS_UNSUPPORTED` when used (so no `mongodb+srv://`, no ioredis `useSRVRecords`). Connecting to an address a lookup returned still needs a rule for that address: the lookup result is not an allowance |
 | TLS client connections (`node:tls`) | 🧪 Experimental | `tls.connect` (direct, and STARTTLS over a connected `net.Socket`), `TLSSocket` (`getPeerCertificate`, `getProtocol`, `getCipher`, `alpnProtocol`, `authorized`), `createSecureContext` (`ca`, `cert`/`key`, `ALPNProtocols`, `minVersion`/`maxVersion`), `checkServerIdentity`. Certificates are always verified against the built-in roots, `--net-ca-file` or the connection's `ca`; `rejectUnauthorized: false` needs the operator's `--net-tls-insecure` (see [security.md](security.md#tls)). TLS 1.2 and 1.3 only; no session resumption, renegotiation, `pfx`, `ciphers`/`ecdhCurve` control, OCSP or X509Certificate objects; `tls.rootCertificates` is empty (the roots are compiled in as trust anchors, not PEM); a server certificate that is itself a CA certificate (a self-signed certificate made with `CA:TRUE`, trusted by passing it as `ca`) is refused where Node accepts it: issue the server a certificate from a CA, as production certificates are |
+| ES modules from `node_modules` (`import()`, static imports, `node:` built-ins, `require()` of ES modules) | 🧪 Experimental | Resolved as Node.js 22 resolves them (`exports`, `imports`, conditions, self-reference, real paths), checked against Node 22.20 on a test corpus. CommonJS modules import with the named exports Node finds (its `cjs-module-lexer`); `node:` built-ins import with Node's export names; JSON modules need `with { type: "json" }`; `require()` loads ES modules without top-level `await`, as Node 22.12+ does. Only files the read policy allows load (the build output and `node_modules`). Not supported: `data:` and `http(s):` imports, `.wasm` imports, native addons, loader hooks (`module.register`), `import()` inside `node:vm` code. Differences: an `import()` failure always has the code `ERR_MODULE_NOT_FOUND` (its message is Node's), and an error thrown by an ES module while `require()` loads it reaches the caller as a copy without its own properties |
 | Next.js data cache (`fetch` cache, `unstable_cache`, `revalidateTag`) | 🧪 Experimental | One cache for all isolates; persisted across restarts with `--cache-dir` |
 | `generateStaticParams` | 🧪 Experimental | Listed params are served prerendered; with the executor, other params are rendered on their first request and cached, or answer `404` with `dynamicParams = false` |
 | Draft Mode (`draftMode()`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Requests with the draft cookie go to Next's handler (on-demand rendering; invalid cookies cleared) instead of the prerender |
@@ -94,7 +95,7 @@ The suites that compare these fixtures are described in
 | `proxy.ts` / `middleware.ts` (Node.js runtime) | 🧪 Experimental | Requires `--js-runtime embedded-v8` (otherwise a startup refusal). Next's compiled proxy runs in the isolate pool before every matched request, prerendered and cached pages included: redirects, rewrites, request and response headers, cookies, direct responses. A proxy error, timeout or isolate failure never falls through to the route |
 | ISR (`revalidate`, on-demand `revalidatePath`/`revalidateTag`/`updateTag`) | 🧪 Experimental | Requires `--js-runtime embedded-v8`. Next's handler regenerates; pages are stored in the shared cache (persisted with `--cache-dir`) and seen by every isolate |
 | Cache Components (`"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`) | 🧪 Experimental | `"use cache"` and `"use cache: remote"` functions share one cache across isolates; `"use cache: private"` results stay in their request (also for soft navigations and runtime prefetches), as with `next start`, and never reach the shared cache; Partial Prerendering shells are completed by Next's handler. `cacheMaxMemorySize: 0` turns `"use cache"` caching off, as in Next |
-| Custom cache handlers (`cacheHandlers`, `cacheHandler`) | 🧪 Experimental | Loaded as CommonJS modules (as Next's documentation writes them) in every isolate; Next calls them as in `next start`. A legacy `cacheHandler` replaces the shared cache for ISR and `fetch` entries, and prerendered pages are then served through it, as `next start` does; its revalidations also reach `"use cache"` entries in the shared cache. Not supported: ES module handlers (startup refusal), handlers that require local modules by a computed path or a directory path (startup refusal), and handlers whose clients need TCP sockets (they fail when they connect) |
+| Custom cache handlers (`cacheHandlers`, `cacheHandler`) | 🧪 Experimental | Loaded in every isolate as CommonJS or ES modules, as `next start` loads them; Next calls them as in `next start`. A legacy `cacheHandler` replaces the shared cache for ISR and `fetch` entries, and prerendered pages are then served through it, as `next start` does; its revalidations also reach `"use cache"` entries in the shared cache. A legacy `cacheHandler` written as an ES module has its class's `revalidateTag` extended in place (an instance's own `revalidateTag` is not). Not supported: handlers that require or import local modules by a computed path or a directory path (startup refusal) |
 | `next.config` headers, redirects, rewrites (beforeFiles, afterFiles, fallback; `has`/`missing`) | 🧪 Experimental | Applied in Rust in `next start`'s order from `routes-manifest.json`; no executor needed |
 | Rewrites to another origin (config or proxy) | 🧪 Experimental | Forwarded as `next start` forwards them, only to destinations `--net-allow` permits (the same policy as `fetch`, checked for every connection); otherwise `502` (`external-rewrite-denied`) and nothing is sent. WebSocket upgrades answer `501` |
 | Response compression (`compress`) | 🧪 Experimental | gzip, decided as `next start`'s compression middleware decides it; on unless `compress: false`. Streaming is preserved. `/_next/static` files and prerendered pages are compressed once and the copy reused (bounded by `--compression-cache`). Differences from `next start` under [Known gaps](#known-gaps); details in [configuration.md](configuration.md#response-compression) |
@@ -244,12 +245,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   per isolate, custom cache handlers' included: with `--isolates N` an
   in-memory handler is N handlers (as with N `next start` processes), and
   a handler sees only its isolate's calls; share their state through a
-  service, or keep one isolate. Cache handlers written as ES modules are
-  refused at startup (`next start` loads them), and so are handlers whose
-  local modules are required by a computed path or by a directory path
-  (`require("./lib")` for `lib/index.js`; require the file) (NextRS makes only the
-  handler files and their literally required local modules readable, when
-  Next's build traces list them and they lie inside the project).
+  service, or keep one isolate. Handlers whose local modules are required
+  or imported by a computed path or by a directory path
+  (`require("./lib")` for `lib/index.js`; name the file) are refused at
+  startup: NextRS makes only the handler files and the local modules they
+  require or import by a literal path readable, when Next's build traces
+  list them and they lie inside the project.
   Clients that need TCP sockets (Redis's, database drivers) connect only to
   destinations `--net-allow tcp://host:port` allows, and fail on the first
   cache call of a request otherwise.
@@ -258,13 +259,15 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
-- **`next/og` (`ImageResponse`):** a route handler that generates an
-  image at request time (a dynamic `opengraph-image`, `icon` or an API
-  route returning `ImageResponse`) fails when requested: it loads
-  `@vercel/og`, an ES module with WebAssembly, which NextRS cannot load yet.
-  `nextrs start` logs a warning naming these routes and `nextrs doctor`
-  reports them (`NEXTRS-DOC-225`). Images prerendered by `next build` (a
-  static `opengraph-image`) are served normally.
+- **`next/og` (`ImageResponse`):** request-time images (a dynamic
+  `opengraph-image` or `icon`, a route handler returning `ImageResponse`)
+  render with `@vercel/og`'s WebAssembly renderer, giving the same PNG as
+  `next start` when `sharp` is not installed. `sharp` is a native addon and
+  is not loaded: where `next start` uses it, its PNG bytes differ (the image
+  does not). Fonts and images the route reads must be in `node_modules` or
+  the build output; other project files (for example `assets/` read through
+  `process.cwd()`) are not readable. `nextrs doctor` lists these routes
+  (`NEXTRS-DOC-225`, info).
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
   `.local` variants at runtime; NextRS does not. `nextrs start` logs which
   files define variables that are not passed with `--js-env` (names only)

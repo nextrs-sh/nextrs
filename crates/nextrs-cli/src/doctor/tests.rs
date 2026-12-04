@@ -706,7 +706,7 @@ fn intercepting_paths_outside_the_proxy_matcher_are_warned_about() {
 }
 
 #[test]
-fn next_og_routes_are_reported_as_failing() {
+fn next_og_routes_are_reported_with_their_limits() {
     let dir = scratch(Some("next-16.4.3-default"));
     installed(&dir, "16.4.3");
     assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-225"), None);
@@ -726,7 +726,7 @@ fn next_og_routes_are_reported_as_failing() {
     let report = run(&dir, &[]);
     assert_eq!(
         level(&report, "NEXTRS-DOC-225"),
-        Some(Level::Error),
+        Some(Level::Info),
         "{:#?}",
         report
             .findings
@@ -745,9 +745,10 @@ fn next_og_routes_are_reported_as_failing() {
         finding.message
     );
     assert!(!finding.message.contains("/dynamic"), "{}", finding.message);
-    assert_eq!(
-        level(&report, "NEXTRS-DOC-200"),
-        None,
-        "not 'no known unsupported'"
+    assert!(finding.message.contains("sharp"), "{}", finding.message);
+    // These routes run (experimental): they are not an unsupported feature.
+    assert!(
+        level(&report, "NEXTRS-DOC-200").is_some(),
+        "'no known unsupported' expected"
     );
 }
