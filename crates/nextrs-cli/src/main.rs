@@ -1339,6 +1339,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         tracing::info!(deployment_id = %id, "deployment ID");
                     }
                     config.env.insert(DEPLOYMENT_ID_ENV.to_owned(), id);
+                    // next start sets these from the address it listens
+                    // on before any route runs (start-server.js): Next's
+                    // default metadataBase reads PORT, and Server Action
+                    // redirects fetch their target from the origin (served
+                    // in-process here). They replace --js-env values.
+                    for (name, value) in listen_env(host, port) {
+                        if let Some(passed) = config.env.get(name).filter(|p| **p != value) {
+                            tracing::warn!(
+                                passed = %passed,
+                                value = %value,
+                                "--js-env {name} replaced by the listening address, as next start \
+                                 replaces it"
+                            );
+                        }
+                        config.env.insert(name.to_owned(), value);
+                    }
                     if let Some(flags) = &limits.v8_flags {
                         let flags: Vec<String> =
                             flags.split_whitespace().map(str::to_owned).collect();
@@ -1704,9 +1720,60 @@ fn unloaded_env_files(project_dir: &Path, js_env: &[String]) -> Option<String> {
     ))
 }
 
+/// `process.env.PORT` and `process.env.__NEXT_PRIVATE_ORIGIN` as next
+/// start's start-server sets them once it listens: the port, and
+/// `http://<host>:<port>` with `localhost` for an unspecified IPv4 address
+/// (`0.0.0.0`), `[::1]` for `::`, and IPv6 addresses in brackets. Nothing
+/// for port 0 (the port is chosen when the socket binds, after the
+/// isolates start).
+fn listen_env(host: IpAddr, port: u16) -> Vec<(&'static str, String)> {
+    if port == 0 {
+        return Vec::new();
+    }
+    let hostname = match host {
+        IpAddr::V4(v4) if v4.is_unspecified() => "localhost".to_owned(),
+        IpAddr::V6(v6) if v6.is_unspecified() => "[::1]".to_owned(),
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    vec![
+        ("PORT", port.to_string()),
+        ("__NEXT_PRIVATE_ORIGIN", format!("http://{hostname}:{port}")),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// next start 16.4.6 (`start-server.js`): `-H 127.0.0.1 -p 5801` gives
+    /// `PORT=5801` and `__NEXT_PRIVATE_ORIGIN=http://127.0.0.1:5801`.
+    #[test]
+    fn listen_env_matches_next_start() {
+        let env = |host: &str, port| {
+            listen_env(host.parse().unwrap(), port)
+                .into_iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            env("127.0.0.1", 5801),
+            ["PORT=5801", "__NEXT_PRIVATE_ORIGIN=http://127.0.0.1:5801"]
+        );
+        assert_eq!(
+            env("0.0.0.0", 3000),
+            ["PORT=3000", "__NEXT_PRIVATE_ORIGIN=http://localhost:3000"]
+        );
+        assert_eq!(
+            env("::", 3000),
+            ["PORT=3000", "__NEXT_PRIVATE_ORIGIN=http://[::1]:3000"]
+        );
+        assert_eq!(
+            env("::1", 8080),
+            ["PORT=8080", "__NEXT_PRIVATE_ORIGIN=http://[::1]:8080"]
+        );
+        assert!(env("127.0.0.1", 0).is_empty());
+    }
 
     #[test]
     fn env_files_not_passed_with_js_env_are_named_at_start() {

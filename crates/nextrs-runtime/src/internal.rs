@@ -9,9 +9,11 @@
 //! next start answers these over loopback. NextRS hands them to the HTTP
 //! layer in-process (`InternalDispatch`, installed by the server), so the
 //! application gets no network access for it. A request goes the normal
-//! way (routing, admission, limits, deadlines). Only
-//! `http://localhost` URLs (the origin Next builds `initURL` from when it
-//! runs behind an adapter) with Next's internal marker take this path,
+//! way (routing, admission, limits, deadlines). Only URLs with Next's
+//! internal marker take this path, and only for `http://localhost` (the
+//! origin Next builds `initURL` from when it runs behind an adapter), the
+//! server's own origin (`__NEXT_PRIVATE_ORIGIN`, set from the listening
+//! address as next start sets it) or the request's `initURL` origin,
 //! and a process-wide semaphore bounds how many run at once, so a
 //! route that fetches itself recursively fails instead of growing.
 
@@ -77,11 +79,22 @@ struct Installed {
 }
 
 /// Shared by the pool and every isolate; empty until the server installs
-/// a dispatcher.
+/// a dispatcher. The second field is the server's own origin as
+/// JavaScript sees it (`process.env.__NEXT_PRIVATE_ORIGIN`), if set.
 #[derive(Clone, Default)]
-pub(crate) struct InternalRoute(Arc<RwLock<Option<Arc<Installed>>>>);
+pub(crate) struct InternalRoute(Arc<RwLock<Option<Arc<Installed>>>>, Option<url::Origin>);
 
 impl InternalRoute {
+    /// A route that also serves `private_origin` (the value of
+    /// `__NEXT_PRIVATE_ORIGIN`; ignored unless it is an HTTP(S) origin).
+    pub fn new(private_origin: Option<&str>) -> Self {
+        let origin = private_origin
+            .and_then(|value| url::Url::parse(value).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin());
+        Self(Arc::default(), origin)
+    }
+
     /// Installs the dispatcher (replacing an earlier one); its futures run
     /// on the calling runtime.
     pub fn install(&self, dispatch: Arc<dyn InternalDispatch>) {
@@ -100,9 +113,17 @@ impl InternalRoute {
     }
 
     /// Whether `url` is one Next.js addresses its own server with:
-    /// `http://localhost`, or the server's own origin.
+    /// `http://localhost`, `__NEXT_PRIVATE_ORIGIN`, or the server's own
+    /// origin.
     pub fn handles(&self, url: &url::Url) -> bool {
         if url.scheme() == "http" && url.host_str() == Some("localhost") && url.port().is_none() {
+            return true;
+        }
+        if self
+            .1
+            .as_ref()
+            .is_some_and(|origin| *origin == url.origin())
+        {
             return true;
         }
         let installed = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();

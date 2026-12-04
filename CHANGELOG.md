@@ -21,6 +21,10 @@ of rc.2 and later are also in [`release/`](release/README.md).
   `next start` strips it.
 - **`generateEtags: false`** now also removes the ETag of `/_next/static`
   and `public/` files, as `next start` does.
+- **`process.env.PORT` and `process.env.__NEXT_PRIVATE_ORIGIN`** are set
+  from `--port` and `--host`, as `next start` sets them, so Next's default
+  `metadataBase` names the server's port instead of `3000`. Server Action
+  redirects to that origin are served in-process.
 
 ### Changed
 

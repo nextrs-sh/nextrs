@@ -39,9 +39,10 @@ warning for any other address.
   workspace root) are made readable: a handler or module outside it, or
   reached through a symbolic link that leads out of it, is not, and fails
   to load at startup. It cannot write files or spawn processes. It sees only
-  `NODE_ENV=production`, the variables passed with `--js-env NAME`, and
+  `NODE_ENV=production`, the variables passed with `--js-env NAME`,
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
-  reads it).
+  reads it), and, as `next start` sets them, `NEXT_DEPLOYMENT_ID`, `PORT`
+  and `__NEXT_PRIVATE_ORIGIN` (the listening port and address).
 - **`--v8-flags` is for experiments.** Some V8 flags weaken the sandbox.
 
 ## Outbound network policy

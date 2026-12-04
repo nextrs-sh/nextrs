@@ -483,3 +483,40 @@ async fn a_replaced_isolate_gives_its_childrens_permits_back() {
     assert!(idle(&executor).await);
     executor.shutdown();
 }
+
+/// `process.env.__NEXT_PRIVATE_ORIGIN` (set from the listening address, as
+/// next start sets it) is the server itself: Next fetches a redirecting
+/// Server Action's target from it with its internal marker, and that fetch
+/// is served in-process. Another origin is an ordinary (here denied)
+/// fetch.
+#[tokio::test]
+async fn private_origin_is_served_in_process() {
+    let mut config = config(Limits {
+        request_timeout: None,
+        ..limits(1, 4)
+    });
+    config.env.insert(
+        "__NEXT_PRIVATE_ORIGIN".to_owned(),
+        "http://127.0.0.1:5999".to_owned(),
+    );
+    let executor = Executor::start(config).expect("executor starts");
+    let dispatch = Arc::new(Dispatch::default());
+    let _ = dispatch.0.set(Arc::downgrade(&executor));
+    executor.set_internal_dispatch(dispatch);
+
+    let own = collect(
+        &executor,
+        get("/own-origin?origin=http://127.0.0.1:5999", &[]),
+    )
+    .await;
+    assert_eq!(own.status, 200, "{}", own.text());
+    assert_eq!(own.text(), "200:child");
+
+    let other = collect(
+        &executor,
+        get("/own-origin?origin=http://127.0.0.1:6000", &[]),
+    )
+    .await;
+    assert_eq!(other.status, 502, "{}", other.text());
+    assert!(other.text().starts_with("failed:"), "{}", other.text());
+}

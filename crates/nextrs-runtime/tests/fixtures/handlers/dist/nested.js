@@ -34,6 +34,19 @@ exports.handler = async (req, res) => {
     }
     return;
   }
+  // /own-origin?origin=URL fetches URL + "/child" with Next's internal
+  // marker, as a redirecting Server Action fetches
+  // process.env.__NEXT_PRIVATE_ORIGIN.
+  if (url.pathname === "/own-origin") {
+    try {
+      const reply = await fetch(`${url.searchParams.get("origin")}/child`, { next: { internal: 1 } });
+      res.end(`${reply.status}:${await reply.text()}`);
+    } catch (error) {
+      res.statusCode = 502;
+      res.end(`failed:${error.cause?.code ?? error.code ?? error.message}`);
+    }
+    return;
+  }
   if (url.pathname === "/recurse") {
     const depth = Number(url.searchParams.get("depth"));
     if (depth <= 0) {
