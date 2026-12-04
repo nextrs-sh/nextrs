@@ -1088,6 +1088,10 @@ struct FetchArgs {
     method: String,
     url: String,
     headers: Vec<(String, String)>,
+    /// The caller's `Content-Length` header, unparsed (null without one;
+    /// never set for `internal`).
+    #[serde(default)]
+    content_length: Option<String>,
     /// "none", "bytes" (the buffer argument) or "stream" (written with
     /// `op_nextrs_fetch_write`).
     body_kind: String,
@@ -1134,6 +1138,12 @@ fn op_nextrs_fetch_start(
     let method =
         reqwest::Method::from_bytes(args.method.as_bytes()).map_err(|_| invalid("method"))?;
     let url = url::Url::parse(&args.url).map_err(|_| invalid("URL"))?;
+    let content_length = args
+        .content_length
+        .as_deref()
+        .map(crate::net::parse_content_length)
+        .transpose()
+        .map_err(|error| JsErrorBox::generic(error.to_js()))?;
     let (body, upload) = match args.body_kind.as_str() {
         "none" => (OutBody::None, None),
         "bytes" => (OutBody::Bytes(Bytes::from(body)), None),
@@ -1155,6 +1165,7 @@ fn op_nextrs_fetch_start(
             headers: args.headers,
             body,
             redirect,
+            content_length,
         })
         .map_err(|error| JsErrorBox::generic(error.to_js()))?;
     let counters = state.borrow::<Arc<Counters>>().clone();

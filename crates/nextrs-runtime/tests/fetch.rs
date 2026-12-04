@@ -1037,7 +1037,6 @@ async fn forbidden_request_headers_are_rejected() {
     let (base, port, _) = upstream().await;
     let executor = allowed(&[port]);
     for name in [
-        "host",
         "connection",
         "transfer-encoding",
         "upgrade",
@@ -1052,6 +1051,265 @@ async fn forbidden_request_headers_are_rejected() {
         .await;
         assert_eq!(r["error"]["name"], "TypeError", "{name}: {r}");
     }
+}
+
+/// What one connection to [`recording_upstream`] carried.
+#[derive(Clone, Default, Debug)]
+struct Recorded {
+    bytes: Vec<u8>,
+    /// The client closed (or reset) the connection.
+    closed: bool,
+}
+
+impl Recorded {
+    /// The bytes after the request head (none without a complete head).
+    fn body(&self) -> &[u8] {
+        match self.bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(end) => &self.bytes[end + 4..],
+            None => {
+                assert!(self.bytes.is_empty(), "an incomplete head: {self:?}");
+                &[]
+            }
+        }
+    }
+
+    fn head(&self) -> String {
+        String::from_utf8_lossy(&self.bytes[..self.bytes.len() - self.body().len()]).to_lowercase()
+    }
+}
+
+/// An upstream that never answers and records every byte each connection
+/// carries: shows exactly what reached the wire.
+async fn recording_upstream() -> (String, u16, Arc<std::sync::Mutex<Vec<Recorded>>>) {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(std::sync::Mutex::new(Vec::<Recorded>::new()));
+    let shared = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let connections = shared.clone();
+            let index = {
+                let mut all = connections.lock().unwrap();
+                all.push(Recorded::default());
+                all.len() - 1
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => {
+                            connections.lock().unwrap()[index].closed = true;
+                            return;
+                        }
+                        Ok(n) => connections.lock().unwrap()[index]
+                            .bytes
+                            .extend_from_slice(&buf[..n]),
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), port, connections)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_host_header_is_accepted_and_not_sent() {
+    // As Node's fetch: Host always names the URL's host, the destination
+    // the policy checked, whatever the caller set.
+    let (base, port, _) = upstream().await;
+    let executor = allowed(&[port]);
+    let authority = format!("127.0.0.1:{port}");
+    for host in [
+        authority.as_str(),
+        "internal.example",
+        "169.254.169.254",
+        "a\tb",
+    ] {
+        for request in ["0", "1"] {
+            let r = run(
+                &executor,
+                "framing",
+                &[
+                    ("target", &format!("{base}/echo")),
+                    ("method", "GET"),
+                    ("body", "none"),
+                    ("host", host),
+                    ("request", request),
+                ],
+            )
+            .await;
+            assert_eq!(r["status"], 200, "{host}: {r}");
+            assert_eq!(r["echo"]["headers"]["host"], authority, "{host}: {r}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_content_length_frames_the_request_body() {
+    let (base, port, _) = upstream().await;
+    let executor = allowed(&[port]);
+    let echo = format!("{base}/echo");
+    let framing = |params: &[(&str, &str)]| {
+        let mut all = vec![("target", echo.as_str())];
+        all.extend_from_slice(params);
+        all.into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let send = async |params: &[(&str, &str)]| {
+        let params = framing(params);
+        let params: Vec<(&str, &str)> = params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        run(&executor, "framing", &params).await
+    };
+    // A streamed body with its length is sent with it, not chunked (what
+    // the AWS SDK signs), in one chunk or several.
+    for text in ["hello world", "hello |world", "|hello| |world|"] {
+        let r = send(&[("body", "stream"), ("text", text), ("content-length", "11")]).await;
+        assert_eq!(r["echo"]["headers"]["content-length"], "11", "{r}");
+        assert!(
+            r["echo"]["headers"].get("transfer-encoding").is_none(),
+            "{r}"
+        );
+        assert_eq!(r["echo"]["body"], "hello world", "{r}");
+    }
+    // Without one it stays chunked.
+    let r = send(&[("body", "stream"), ("text", "hello |world")]).await;
+    assert_eq!(r["echo"]["headers"]["transfer-encoding"], "chunked", "{r}");
+    // A byte body with its own length, also as repeated identical values.
+    for declared in ["11", "11, 11"] {
+        let r = send(&[("body", "bytes"), ("content-length", declared)]).await;
+        assert_eq!(r["echo"]["headers"]["content-length"], "11", "{r}");
+        assert_eq!(r["echo"]["body"], "hello world", "{r}");
+    }
+    // The AWS SDK's FetchHttpHandler: a Request with a signed Host and
+    // Content-Length and `duplex: "half"`, passed to fetch.
+    let authority = format!("127.0.0.1:{port}");
+    let r = send(&[
+        ("body", "bytes"),
+        ("request", "1"),
+        ("content-length", "11"),
+        ("host", &authority),
+    ])
+    .await;
+    assert_eq!(r["echo"]["headers"]["content-length"], "11", "{r}");
+    assert_eq!(r["echo"]["headers"]["host"], authority, "{r}");
+    assert_eq!(r["echo"]["body"], "hello world", "{r}");
+    // Without a body a declared length is ignored, as by Node's fetch.
+    let r = send(&[
+        ("method", "POST"),
+        ("body", "none"),
+        ("content-length", "5"),
+    ])
+    .await;
+    assert_eq!(r["status"], 200, "{r}");
+    assert_ne!(r["echo"]["headers"]["content-length"], "5", "{r}");
+    assert_eq!(r["echo"]["length"], 0, "{r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_content_length_that_does_not_match_the_body_fails() {
+    let (base, port, connections) = recording_upstream().await;
+    let (echo_base, echo_port, _) = upstream().await;
+    let executor = allowed(&[port, echo_port]);
+    let target = format!("{base}/put");
+    let fails = async |params: &[(&str, &str)], code: &str| {
+        let mut all = vec![("target", target.as_str())];
+        all.extend_from_slice(params);
+        let r = run(&executor, "framing", &all).await;
+        assert_eq!(r["error"]["name"], "TypeError", "{params:?}: {r}");
+        assert_eq!(r["error"]["message"], "fetch failed", "{params:?}: {r}");
+        assert_eq!(error_code(&r), code, "{params:?}: {r}");
+    };
+    // Not a length: refused before connecting (Node: the same code).
+    for declared in ["abc", "11abc", "-1", "1e3", "11, 12"] {
+        for body in ["bytes", "stream", "none"] {
+            fails(
+                &[("body", body), ("content-length", declared)],
+                "UND_ERR_INVALID_ARG",
+            )
+            .await;
+        }
+    }
+    // A byte body of another length: refused before connecting (Node
+    // sends one too long and then fails, and waits forever on one too
+    // short).
+    for declared in ["5", "20", "0"] {
+        fails(
+            &[("body", "bytes"), ("content-length", declared)],
+            "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH",
+        )
+        .await;
+    }
+    assert_eq!(connections.lock().unwrap().len(), 0, "nothing was sent");
+
+    // A streamed body that passes its length: the chunk that would cross
+    // it is never sent, and the connection is closed (never reused for
+    // another request). One that falls short: what it had is sent, then
+    // the connection is closed instead of the body ending (Node waits
+    // forever on this one).
+    let cases: [(&str, &str, &[u8]); 5] = [
+        ("hello |world", "5", b""),
+        ("hello |world", "8", b"hello "),
+        ("hello |world|!", "11", b"hello "),
+        ("hello |world", "20", b"hello world"),
+        // A declared zero is checked before connecting: hyper would send
+        // no body and never read this one.
+        ("hello |world", "0", b"-"),
+    ];
+    for (i, (text, declared, sent)) in cases.into_iter().enumerate() {
+        fails(
+            &[
+                ("body", "stream"),
+                ("text", text),
+                ("content-length", declared),
+            ],
+            "UND_ERR_REQ_CONTENT_LENGTH_MISMATCH",
+        )
+        .await;
+        if sent == b"-" {
+            continue;
+        }
+        assert!(
+            eventually(Duration::from_secs(3), async || {
+                connections.lock().unwrap().get(i).is_some_and(|c| c.closed)
+            })
+            .await,
+            "{declared}: the connection must be closed"
+        );
+        let recorded = connections.lock().unwrap()[i].clone();
+        assert_eq!(recorded.body(), sent, "{declared}");
+        // hyper writes the head with the first body bytes: when the first
+        // chunk already fails, nothing at all is sent.
+        if !recorded.bytes.is_empty() {
+            assert!(
+                recorded
+                    .head()
+                    .contains(&format!("content-length: {declared}\r\n")),
+                "{recorded:?}"
+            );
+            assert!(
+                !recorded.head().contains("transfer-encoding"),
+                "{recorded:?}"
+            );
+        }
+    }
+    assert_eq!(connections.lock().unwrap().len(), cases.len() - 1);
+
+    // The client is still usable.
+    let r = run(
+        &executor,
+        "framing",
+        &[
+            ("target", &format!("{echo_base}/echo")),
+            ("content-length", "11"),
+        ],
+    )
+    .await;
+    assert_eq!(r["echo"]["body"], "hello world", "{r}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -69,6 +69,13 @@ wildcard rule (`*.example.net`) lets the application choose the leftmost
 labels, for lookups, sockets and fetch alike: the names it picks reach
 that zone's resolvers, so list exact names where that matters.
 
+A `Host` header the application sets on a `fetch` is not sent (as with
+Node's `fetch`): every request's `Host` names the host of its URL, the
+destination the policy checked, so an application cannot pick another
+virtual host behind an allowed address. An explicit `Content-Length` must
+match the body, or the fetch fails without sending more or fewer bytes than
+it declared.
+
 Allow only what the application needs: an allowed destination receives
 whatever the application sends it.
 

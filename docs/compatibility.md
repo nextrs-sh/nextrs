@@ -255,7 +255,17 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   destinations `--net-allow tcp://host:port` allows, and fail on the first
   cache call of a request otherwise.
 - **Outbound fetch gaps:** no `data:` URLs, client certificates, proxies or
-  HTTP/2. Private certificate authorities are added with `--net-ca-file`. A fetch still open when its request ends is detached
+  HTTP/2. Private certificate authorities are added with `--net-ca-file`.
+  A `Host` request header is accepted and not sent, as by Node's `fetch`:
+  `Host` always names the URL's host. An explicit `Content-Length` is
+  honoured as Node honours it (a streamed body is sent with it instead of
+  chunked, which signing clients such as the AWS SDK's `FetchHttpHandler`
+  need); a value that is not a decimal length fails the fetch
+  (`UND_ERR_INVALID_ARG`), also one Node reads leniently (`11abc`), and so
+  does a body of another length (`UND_ERR_REQ_CONTENT_LENGTH_MISMATCH`),
+  where Node waits forever for a body that is too short. A byte body of
+  another length is refused before anything is sent; a streamed one ends
+  its connection without sending more or fewer bytes than declared. A fetch still open when its request ends is detached
   (a shared or background fetch completes) and aborted after a grace as
   long as the request's deadline; a response body nobody started to read
   is released when its request's handler finishes.
