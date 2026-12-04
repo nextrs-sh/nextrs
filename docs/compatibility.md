@@ -272,10 +272,20 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   rule for its host). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
-  `.local` variants at runtime; NextRS does not. `nextrs start` logs which
-  files define variables that are not passed with `--js-env` (names only)
-  and `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable
-  server code needs with `--js-env NAME`.
+  `.local` variants at runtime; NextRS does so only with `--load-env`. With
+  it, precedence and `$NAME` expansion are those of Next.js 16.4's
+  `@next/env` (checked against it on a corpus of files), with these
+  differences: the host environment counts only for variables passed with
+  `--js-env` (a variable also set on the host gets the file's value, and a
+  `$NAME` reference to a host-only variable expands without it; startup
+  names both); env files must be regular files inside the project; and two
+  corner cases of the parser (U+2028/U+2029 as line ends, and `$NAME`
+  references to `Object.prototype` member names such as `$constructor`)
+  are not reproduced. As in Next.js, an explicit value that contains `$` is
+  itself expanded when a file defines the same name. Without `--load-env`, `nextrs start` logs which files
+  define variables that are not passed with `--js-env` (names only) and
+  `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable server
+  code needs with `--js-env NAME`, or use `--load-env`.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer.
   `assert` and `assert/strict` implement the assertions (with Node's
   `AssertionError` fields); `assert(value)` reports the value rather than

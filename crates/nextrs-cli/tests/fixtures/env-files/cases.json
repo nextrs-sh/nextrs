@@ -1,0 +1,375 @@
+{
+  "_comment": "Env file corpus for --load-env. `explicit` is the environment Next.js starts with (NODE_ENV=production is added unless given); `files` are written to the project directory. scripts/env-files-corpus.mjs records what Next.js's @next/env makes of each case in expected.json; src/env_files/tests.rs compares.",
+  "cases": [
+    {
+      "name": "basic",
+      "files": {
+        ".env": "A=1\nB=two\n"
+      }
+    },
+    {
+      "name": "precedence",
+      "files": {
+        ".env.production.local": "A=plocal\n",
+        ".env.local": "A=local\nB=local\n",
+        ".env.production": "A=prod\nB=prod\nC=prod\n",
+        ".env": "A=env\nB=env\nC=env\nD=env\n"
+      }
+    },
+    {
+      "name": "explicit-wins",
+      "explicit": {
+        "A": "explicit"
+      },
+      "files": {
+        ".env": "A=file\nB=file\n"
+      }
+    },
+    {
+      "name": "explicit-empty-wins",
+      "explicit": {
+        "A": ""
+      },
+      "files": {
+        ".env": "A=file\n"
+      }
+    },
+    {
+      "name": "node-env-in-file",
+      "files": {
+        ".env": "NODE_ENV=development\nX=1\n"
+      }
+    },
+    {
+      "name": "already-processed",
+      "explicit": {
+        "__NEXT_PROCESSED_ENV": "true"
+      },
+      "files": {
+        ".env": "A=1\n"
+      }
+    },
+    {
+      "name": "next-public",
+      "files": {
+        ".env.production": "NEXT_PUBLIC_SITE=https://example.test\nSECRET=s\n"
+      }
+    },
+    {
+      "name": "comments",
+      "files": {
+        ".env": "# c\nA=1 # trailing\nB='x # not a comment'\nC=\"y # no\"\n#D=2\n  # indented\nE=abc#def\n"
+      }
+    },
+    {
+      "name": "export",
+      "files": {
+        ".env": "export A=1\nexport   B = 2\nexportC=3\nexport =4\nexport\nF=6\n"
+      }
+    },
+    {
+      "name": "colon",
+      "files": {
+        ".env": "A: 1\nB:2\nC :3\nD:  spaced\n"
+      }
+    },
+    {
+      "name": "quotes",
+      "files": {
+        ".env": "S='single'\nD=\"double\"\nT=`tick`\nM='mismatch\"\nU='unclosed\nN=\"nested 'x' \\\"y\\\"\"\nE=''\nF=\"\"\nG=``\n"
+      }
+    },
+    {
+      "name": "quote-then-text",
+      "files": {
+        ".env": "A='abc'def\nB=\"a\"b\"\nC=\"quoted\" trailing\nD=  'x'  # c\n"
+      }
+    },
+    {
+      "name": "multiline-double",
+      "files": {
+        ".env": "A=\"line1\nline2\nline3\"\nB=after\n"
+      }
+    },
+    {
+      "name": "multiline-single-and-tick",
+      "files": {
+        ".env": "A='one\ntwo'\nB=`three\nfour`\nC=end\n"
+      }
+    },
+    {
+      "name": "escapes-double",
+      "files": {
+        ".env": "A=\"a\\nb\\rc\"\nB=\"tab\\tx\"\nC=\"back\\\\nslash\"\n"
+      }
+    },
+    {
+      "name": "escapes-single-and-bare",
+      "files": {
+        ".env": "A='a\\nb'\nB=a\\nb\nC=\"unclosed\\n\n"
+      }
+    },
+    {
+      "name": "unclosed-double",
+      "files": {
+        ".env": "A=\"unclosed\nB=2\n"
+      }
+    },
+    {
+      "name": "crlf",
+      "files": {
+        ".env": "A=1\r\nB=2\r\nC=\"x\r\ny\"\r\n"
+      }
+    },
+    {
+      "name": "cr-only",
+      "files": {
+        ".env": "A=1\rB=2\r"
+      }
+    },
+    {
+      "name": "bom",
+      "files": {
+        ".env": "﻿A=1\nB=2\n"
+      }
+    },
+    {
+      "name": "whitespace",
+      "files": {
+        ".env": "  A  =  spaced value  \n\tB\t=\tt\n   \n\nC=    x   \n"
+      }
+    },
+    {
+      "name": "empty-values",
+      "files": {
+        ".env": "A=\nB=''\nC=\"\"\nD= \nE=#comment\n"
+      }
+    },
+    {
+      "name": "key-characters",
+      "files": {
+        ".env": "a.b=1\nc-d=2\n_e=3\n9F=4\nA B=5\nk=v\n"
+      }
+    },
+    {
+      "name": "numeric-keys-order",
+      "files": {
+        ".env": "B=1\n10=x\n2=y\nA=$2-$10\n"
+      }
+    },
+    {
+      "name": "duplicates",
+      "files": {
+        ".env": "A=1\nB=$A\nA=2\n"
+      }
+    },
+    {
+      "name": "malformed",
+      "files": {
+        ".env": "this is not valid\n=nokey\nA\nB=ok\n  = \n==\nC==x\n"
+      }
+    },
+    {
+      "name": "equals-in-value",
+      "files": {
+        ".env": "A=a=b=c\nB=postgres://u:p@h:5432/db?x=1&y=2\n"
+      }
+    },
+    {
+      "name": "unicode",
+      "files": {
+        ".env": "A=héllo wörld ✓\nB=\"日本\"\nC=emoji 🚀 here\n"
+      }
+    },
+    {
+      "name": "expand-basic",
+      "files": {
+        ".env": "A=hello\nB=$A world\nC=${A}!\nD=pre${A}post\n"
+      }
+    },
+    {
+      "name": "expand-default",
+      "files": {
+        ".env": "B=${UNSET:-fallback}\nC=${UNSET:-}\nD=$UNSET\nE=${UNSET:-a b c}\n"
+      }
+    },
+    {
+      "name": "expand-default-with-explicit",
+      "explicit": {
+        "X": "fromenv",
+        "EMPTY": ""
+      },
+      "files": {
+        ".env": "B=${X:-d}\nC=${EMPTY:-d}\nD=$EMPTY.\n"
+      }
+    },
+    {
+      "name": "expand-escape",
+      "files": {
+        ".env": "A=\\$NOT\nB=cost \\$5\nC='\\$single'\n"
+      }
+    },
+    {
+      "name": "expand-forward",
+      "files": {
+        ".env": "A=$B\nB=later\n"
+      }
+    },
+    {
+      "name": "expand-across-files-later",
+      "files": {
+        ".env.local": "A=$B\n",
+        ".env": "B=base\n"
+      }
+    },
+    {
+      "name": "expand-across-files-earlier",
+      "files": {
+        ".env.production": "B=prod\n",
+        ".env": "A=$B\n"
+      }
+    },
+    {
+      "name": "expand-self-loop",
+      "files": {
+        ".env.local": "OK=1\n",
+        ".env": "A=$A\nB=2\n"
+      }
+    },
+    {
+      "name": "expand-mutual-loop",
+      "files": {
+        ".env": "A=$B\nB=$A\n",
+        ".env.production": "P=1\n"
+      }
+    },
+    {
+      "name": "expand-explicit-value",
+      "explicit": {
+        "A": "x$B"
+      },
+      "files": {
+        ".env": "A=file\nB=bee\n"
+      }
+    },
+    {
+      "name": "expand-replacement-loop",
+      "explicit": {
+        "X": "$&"
+      },
+      "files": {
+        ".env": "A=pre$X\n",
+        ".env.local": "L=1\n"
+      }
+    },
+    {
+      "name": "expand-replacement-dollar",
+      "explicit": {
+        "Y": "$$"
+      },
+      "files": {
+        ".env": "B=pre${Y}post\nC=${Y}\n"
+      }
+    },
+    {
+      "name": "expand-replacement-prefix",
+      "explicit": {
+        "Z": "a$`b"
+      },
+      "files": {
+        ".env": "C=L${Z}R\n"
+      }
+    },
+    {
+      "name": "expand-replacement-suffix",
+      "explicit": {
+        "W": "$'q"
+      },
+      "files": {
+        ".env": "D=L${W}R\n"
+      }
+    },
+    {
+      "name": "expand-replacement-literal",
+      "explicit": {
+        "V": "$1$0$<x>$"
+      },
+      "files": {
+        ".env": "E=[${V}]\n"
+      }
+    },
+    {
+      "name": "expand-first-occurrence",
+      "files": {
+        ".env": "A=x\nB=$A-$A\nC=\\$A $A\n"
+      }
+    },
+    {
+      "name": "expand-braces",
+      "files": {
+        ".env": "A=x\nB=${A\nC=$A}\nD=${A}}\nE=${A:-d\n"
+      }
+    },
+    {
+      "name": "expand-dollar-alone",
+      "files": {
+        ".env": "A=$\nB=a$\nC=$-x\nD=${}\nE=$ \n"
+      }
+    },
+    {
+      "name": "expand-default-has-reference",
+      "files": {
+        ".env": "B=bee\nA=${UNSET:-$B}\nC=${UNSET:-x\\y}\n"
+      }
+    },
+    {
+      "name": "expand-dotted-name",
+      "files": {
+        ".env": "a.b=1\nA=x\nC=$a.b\nD=$A.b\n"
+      }
+    },
+    {
+      "name": "expand-in-multiline",
+      "files": {
+        ".env": "A=\"line $B\nnext\"\nB=x\n"
+      }
+    },
+    {
+      "name": "expand-node-env",
+      "files": {
+        ".env": "A=$NODE_ENV\n"
+      }
+    },
+    {
+      "name": "expand-growth",
+      "files": {
+        ".env": "A=xy\nB=$A$A$A$A\nC=$B$B$B$B\n"
+      }
+    },
+    {
+      "name": "prototype-keys",
+      "files": {
+        ".env": "constructor=x\ntoString=y\n__proto__=z\nvalueOf=v\nA=1\n"
+      }
+    },
+    {
+      "name": "only-comments",
+      "files": {
+        ".env": "# nothing\n\n# here\n"
+      }
+    },
+    {
+      "name": "empty-file",
+      "files": {
+        ".env": ""
+      }
+    },
+    {
+      "name": "secret-like",
+      "files": {
+        ".env.production.local": "DATABASE_URL=postgres://app:hunter2@db/app\nAPI_KEY=sk_live_abc\n",
+        ".env": "DATABASE_URL=postgres://localhost/dev\n"
+      }
+    }
+  ]
+}
