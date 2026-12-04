@@ -189,3 +189,33 @@ async fn a_young_generation_floor_keeps_the_heap_limit() {
         assert!(!whoami(&executor).await.is_empty());
     }
 }
+
+/// Regression gate (RC5-G G8): what every isolate pays for the runtime's
+/// own bootstrap, as V8's live heap after a full collection of an isolate
+/// that has served nothing. The figure is exact for a given build (it
+/// repeats to the KiB across runs), so a bound just above it catches a
+/// change that makes every isolate compile or keep more at bootstrap (RC5-D1
+/// added 0.4–0.8 MiB per isolate that way, unnoticed until measured). Raise
+/// the bound only with a measured reason in the change that needs it.
+const BOOTSTRAP_LIVE_HEAP_BOUND: usize = BOOTSTRAP_BOUND_KIB * 1024;
+// Measured on f544706 (V8 15.0, debug test build): 3252 KiB, the same in
+// every run. The bound leaves 76 KiB. Lowering it when a change lowers the
+// figure keeps it tight (the lazy built-ins of RC5-G G4 save about 260 KiB).
+const BOOTSTRAP_BOUND_KIB: usize = 3328;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_isolate_keeps_a_small_bootstrap_heap() {
+    let executor = executor(limits(1));
+    assert!(eventually(Duration::from_secs(5), async || executor.is_idle()).await);
+    let report = executor.reclaim_memory(ReclaimLevel::Idle).await;
+    assert_eq!(report.isolates, 1, "{report:?}");
+    let live = executor.metrics().executors[0].heap_used_after_gc_bytes;
+    println!("bootstrap live heap after a full GC: {} KiB", live / 1024);
+    assert!(live > 0, "no full GC was recorded");
+    assert!(
+        live < BOOTSTRAP_LIVE_HEAP_BOUND,
+        "the bootstrap keeps {} KiB per isolate, over the {} KiB bound",
+        live / 1024,
+        BOOTSTRAP_BOUND_KIB
+    );
+}
