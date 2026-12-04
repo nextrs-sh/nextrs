@@ -6,6 +6,33 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
+## Unreleased
+
+### Fixed
+
+- **Segment prefetch misses:** a segment prefetch for a segment the
+  prerender does not hold answers `next start`'s empty `404` with
+  `x-nextjs-postponed: 2` instead of `501`; the segment header is read
+  only with `next-router-prefetch: 1`, as in `next start` (otherwise the
+  full payload is served).
+- **`i18n` with a path `assetPrefix`:** assets requested under the prefix
+  (`/cdn/_next/static/...`) were given the default locale and answered
+  `404`; the prefix is now stripped before locale routing, as
+  `next start` strips it.
+- **`generateEtags: false`** now also removes the ETag of `/_next/static`
+  and `public/` files, as `next start` does.
+- **`process.env.PORT` and `process.env.__NEXT_PRIVATE_ORIGIN`** are set
+  from `--port` and `--host`, as `next start` sets them, so Next's default
+  `metadataBase` names the server's port instead of `3000`. Server Action
+  redirects to that origin are served in-process.
+
+### Changed
+
+- Methods other than `GET` and `HEAD` on `public/` files answer `405` with
+  `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
+  not-found page. `next start` sets the same status and header but then
+  answers `500`; the difference is documented.
+
 ## 0.1.0-rc.4
 
 Notes: [`release/v0.1.0-rc.4-release-notes.md`](release/v0.1.0-rc.4-release-notes.md).

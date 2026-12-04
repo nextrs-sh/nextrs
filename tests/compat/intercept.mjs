@@ -1,7 +1,9 @@
 // Interception routes (fixtures/next-intercept): (.), (..), (..)(..) and
 // (...) segments, a parallel @modal slot with a default page, a nested
 // @panel slot, dynamic and catch-all params, prerendered and on-demand
-// intercepting pages. Compared with next start and asserted.
+// intercepting pages, route groups around and inside intercepting
+// segments, and a Server Action that revalidates an intercepted page.
+// Compared with next start and asserted.
 //
 // Which page answers depends on the Next-Url header the client router sends
 // on a soft navigation (routes-manifest `beforeFiles` rewrites with a
@@ -27,6 +29,7 @@ const MARKERS = [
   "photo-page", "photo-modal", "feed-photo", "shop-photo", "deep-photo",
   "docs-page", "docs-modal", "item-page", "panel-item", "panel-default", "liked",
   "team", "member-page", "member-modal",
+  "gallery-group", "album", "art-page", "art-modal", "sketch-page", "sketch-modal", "sketch-frame",
 ];
 const KEPT = [
   "location", "vary", "cache-control", "content-type", "x-nextjs-postponed", "x-nextrs-unsupported",
@@ -143,6 +146,65 @@ add("prefetch-feed-photo", soft("/photo/1", "/feed", { "next-router-prefetch": "
 add("prefetch-no-next-url", soft("/photo/1", null, { "next-router-prefetch": "1" }), (o) => rsc(o));
 add("segment-prefetch-tree", soft("/photo/1", "/", { "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" }), () => null);
 add("segment-prefetch-tree-no-next-url", soft("/photo/1", null, { "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" }), () => null);
+
+// Route groups: (gallery)/album has a parallel @modal slot with an
+// intercepting route (prerendered and on demand), and (.)sketch/[id] keeps
+// its page in a route group nested inside the intercepting segment.
+add("group-hard-album", "/album", (o) => all(status(o, 200), shows(o, "album", "gallery-group")));
+add("group-hard-art", "/album/art/1", (o) => all(status(o, 200), shows(o, "art-page", "gallery-group"), hides(o, "art-modal"), ids(o, "1"), varyNextUrl(o)));
+add("group-hard-art-dynamic", "/album/art/2", (o) => all(status(o, 200), shows(o, "art-page"), hides(o, "art-modal"), ids(o, "2")));
+add("group-soft-art", soft("/album/art/1", "/album"), (o) => all(rsc(o), shows(o, "art-modal"), hides(o, "art-page"), ids(o, "1"), varyNextUrl(o, false)));
+add("group-soft-art-dynamic", soft("/album/art/2", "/album"), (o) => all(rsc(o), shows(o, "art-modal"), hides(o, "art-page"), ids(o, "2")));
+add("group-soft-art-from-root", soft("/album/art/1", "/"), (o) => rsc(o));
+add("group-prefetch-art", soft("/album/art/1", "/album", { "next-router-prefetch": "1" }), (o) => rsc(o));
+add("group-segment-prefetch-art", soft("/album/art/1", "/album", { "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" }), () => null);
+add("nested-group-hard-sketch", "/album/sketch/1", (o) => all(status(o, 200), shows(o, "sketch-page"), hides(o, "sketch-modal", "sketch-frame"), ids(o, "1")));
+add("nested-group-soft-sketch", soft("/album/sketch/1", "/album"), (o) => all(rsc(o), shows(o, "sketch-modal", "sketch-frame"), hides(o, "sketch-page"), ids(o, "1")));
+
+// A Server Action posted from the intercepting route (Next-URL /album) that
+// expires a tag both the prerendered page and its prerendered intercepting
+// route read: afterwards both views render the new value.
+const stampIn = (text) => /data-stamp="([^"]*)"|"data-stamp":"([^"]*)"/.exec(text)?.slice(1).find(Boolean) ?? null;
+async function softText(base, path, nextUrl) {
+  const request = soft(path, nextUrl);
+  const first = await once(base, request);
+  const location = first.status === 307 ? first.headers.location : null;
+  return location ? (await once(base, { ...request, path: location })).text : first.text;
+}
+scenarios["action-revalidates-intercepted-page"] = {
+  kind: "compare",
+  run: async (base) => {
+    const html = (await once(base, { path: "/album/art/1" })).text;
+    const action = /\$ACTION_ID_([0-9a-f]+)/.exec(html)?.[1];
+    const page0 = stampIn(html);
+    const modal0 = stampIn(await softText(base, "/album/art/1", "/album"));
+    const r = await fetch(`${base}${basePath}/album/art/1`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "next-action": action ?? "", "next-url": "/album", "content-type": "text/plain;charset=UTF-8", accept: "text/x-component", origin: base },
+      body: "[]",
+    });
+    const actionText = await r.text();
+    const page1 = stampIn((await once(base, { path: "/album/art/1" })).text);
+    const modal1 = stampIn(await softText(base, "/album/art/1", "/album"));
+    return {
+      action: Boolean(action),
+      actionStatus: r.status,
+      actionType: (r.headers.get("content-type") ?? "").split(";")[0],
+      actionRendersModal: markers(actionText).found.includes("art-modal"),
+      stamps: Boolean(page0 && modal0 && page1 && modal1),
+      pageChanged: page1 !== page0,
+      modalChanged: modal1 !== modal0,
+      viewsAgree: page1 === modal1,
+    };
+  },
+  expect: (o) =>
+    all(
+      is(o.action && o.stamps, `action id ${o.action}, stamps ${o.stamps}`),
+      is(o.actionStatus === 200 && o.actionType === "text/x-component", `action answered ${o.actionStatus} ${o.actionType}`),
+      is(o.pageChanged && o.modalChanged, `page changed ${o.pageChanged}, modal changed ${o.modalChanged}`),
+    ),
+};
 
 // Other executor routes of a build with interception routes.
 add("route-handler", { path: "/api/ping", headers: { "x-feed-user": "u-api" } }, (o) => status(o, 200));

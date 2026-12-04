@@ -1511,19 +1511,11 @@ async fn serve_resolved(
         }
         Output::Public(file) => {
             if !readonly {
-                // next start answers 405 for other methods on public files;
-                // NextRS keeps its earlier behaviour: not found.
-                return not_found(
-                    state,
-                    method,
-                    headers,
-                    &request_path,
-                    &initial,
-                    incoming(body),
-                    version,
-                    resolved_ref,
-                )
-                .await;
+                // router-server sets `Allow: GET, HEAD` and status 405 for
+                // other methods on public files, then renders `/405`; in an
+                // App Router build that render fails and next start sends
+                // a 500. NextRS sends the 405 (as for `/_next/static`).
+                return method_not_allowed(state);
             }
             // Public files can be replaced while the server runs: compressed
             // per request, never cached.
@@ -1832,6 +1824,11 @@ async fn not_found(
     .await
 }
 
+/// `pathHasPrefix`: `prefix` is the whole path or a whole leading segment.
+fn has_path_prefix(path: &str, prefix: &str) -> bool {
+    resolve::strip_base_path(path, prefix).is_some()
+}
+
 /// `unmatched`: routing found nothing (router-server then sets its no-store
 /// Cache-Control before rendering the not-found route).
 #[allow(clippy::too_many_arguments)]
@@ -1852,6 +1849,19 @@ async fn not_found_render(
         routed
     } else {
         resolve::strip_base_path(routed, &state.config.base_path).unwrap_or(routed)
+    };
+    // router-server also removes a path assetPrefix and, with i18n, the
+    // request's locale (the one the URL named after both prefixes, else
+    // the default, which the path then does not start with) before this
+    // check: `/fr/_next/static/x.js`, `/<assetPrefix>/fr/_next/static/x.js`.
+    let real = i18n::remove_path_prefix(real, &state.config.asset_prefix);
+    // (`removePathPrefix` compares with case: the locale as configured.)
+    let real = match (&state.i18n, resolved.locale.is_some()) {
+        (Some(i18n), true) => match i18n.split(real) {
+            (rest, Some(locale)) if has_path_prefix(real, &format!("/{locale}")) => rest,
+            _ => real,
+        },
+        _ => real,
     };
     if real.starts_with("/_next/static/") {
         return not_found_plain();
@@ -2408,8 +2418,18 @@ async fn serve_rsc(
         return redirect(StatusCode::TEMPORARY_REDIRECT, &target, false, false);
     }
     let content_type = state.rsc.content_type.as_str();
-    let stored = match router.segment_prefetch {
-        Some(segment) => page.segments.get(segment),
+    // base-server reads the segment header only for a prefetch
+    // (`next-router-prefetch: 1`); otherwise the full payload is served.
+    // A page Next stored no segment data for is served as a prefetch
+    // without one.
+    let segment = router
+        .segment_prefetch
+        .filter(|_| router.prefetch == Some("1") && !page.segments.is_empty());
+    let stored = match segment {
+        Some(segment) => match page.segments.get(segment) {
+            Some(cached) => Some(cached),
+            None => return segment_miss(page, vary),
+        },
         None => page.rsc.as_ref(),
     };
     match stored {
@@ -2432,6 +2452,33 @@ async fn serve_rsc(
             "this RSC payload was not prerendered; rendering it requires JavaScript",
         ),
     }
+}
+
+/// A segment prefetch for a segment the prerender does not hold. next
+/// start's app-page handler answers it from its cache entry without
+/// rendering: `404`, an empty body, and the entry's segment headers
+/// (`x-nextjs-postponed: 2` tells the client the route has segment data).
+/// The client treats it as a cache miss.
+fn segment_miss(page: &Page, vary: Option<&HeaderValue>) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    let headers = response.headers_mut();
+    if let Some(vary) = vary {
+        headers.insert(header::VARY, vary.clone());
+    }
+    headers.insert("x-nextjs-cache", HeaderValue::from_static("HIT"));
+    // Every segment of a page is stored with the same headers.
+    if let Some(stored) = page.segments.values().next() {
+        for (name, value) in &stored.headers {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_FOREVER),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(0u64));
+    response
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2619,6 +2666,7 @@ async fn file_response(
         cache_key: immutable && gzip && state.compression_cache.enabled(),
         etag: overrides.etag.clone(),
         last_modified: overrides.last_modified.clone(),
+        generate_etag: state.config.generate_etags,
     };
     let budget = state.native_buffer_budget.clone();
     let mut permit = None;
@@ -2749,6 +2797,10 @@ struct FileRead {
     /// file's own, for the response and its conditional evaluation.
     etag: Option<HeaderValue>,
     last_modified: Option<HeaderValue>,
+    /// `generateEtags` (default `true`): next start passes it to `send` as
+    /// its `etag` option, so with `false` a file gets no ETag of its own
+    /// (one set by routing headers is still used).
+    generate_etag: bool,
 }
 
 /// A file's validators, freshness, selected range and (when it will be
@@ -2804,7 +2856,7 @@ fn load_file(
         modified.and_then(|m| HeaderValue::from_str(&httpdate::fmt_http_date(m)).ok());
     // Validators routing set win, and conditions compare against them, as
     // send compares against `res.getHeader("ETag" | "Last-Modified")`.
-    let etag = read.etag.clone().or(etag);
+    let etag = read.etag.clone().or(etag.filter(|_| read.generate_etag));
     let (last_modified, modified) = match read.last_modified.clone() {
         Some(value) => {
             let parsed = value

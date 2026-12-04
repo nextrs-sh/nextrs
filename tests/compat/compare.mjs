@@ -86,6 +86,24 @@ const cases = [
     path: "/?_rsc=_i_aeImnuN6u1u1r",
     headers: { rsc: "1", "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" },
   },
+  // A segment the prerender does not hold: next start answers 404 with an
+  // empty body (a cache miss to the client).
+  {
+    name: "rsc segment prefetch miss",
+    path: "/?_rsc=GshxjgiPh2BpzSlU",
+    headers: { rsc: "1", "next-router-prefetch": "1", "next-router-segment-prefetch": "/nope/__PAGE__" },
+  },
+  // The segment header counts only with `next-router-prefetch: 1`.
+  {
+    name: "rsc segment header without prefetch",
+    path: "/?_rsc=iuNaqqh-PRzW4-pr",
+    headers: { rsc: "1", "next-router-segment-prefetch": "/_tree" },
+  },
+  {
+    name: "rsc segment header, runtime prefetch",
+    path: "/?_rsc=5ldwF3vHDDak2D00",
+    headers: { rsc: "1", "next-router-prefetch": "2", "next-router-segment-prefetch": "/_tree" },
+  },
   { name: "rsc wrong hash", path: "/?_rsc=bogus", headers: { rsc: "1", "next-router-prefetch": "1" } },
   { name: "POST static page", method: "POST", path: "/" },
   { name: "dynamic server component", path: "/dynamic" },

@@ -181,3 +181,80 @@ async fn pages_router_routes_under_every_locale() {
         assert!(body.contains("/pages-ssr"), "{uri}: {body}");
     }
 }
+
+/// next.config `assetPrefix: "/cdn"` with `i18n`: next build adds the
+/// `/cdn/_next/:path+` rewrite, and resolve-routes strips the prefix
+/// before locale normalisation (as it strips basePath), so an asset
+/// requested under it is not given the default locale (`/en/cdn/_next/...`
+/// would match nothing). next start 16.4.6 on fixtures/next-pages-i18n
+/// built with it: the chunk under `/cdn` is 200, under `/cdn/fr` 404, and
+/// a page path under the prefix renders the page without it.
+#[tokio::test]
+async fn path_asset_prefix_is_kept_out_of_locale_routing() {
+    let dir = without_proxy("asset-prefix");
+    let required = dir.join(".next/required-server-files.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&required).unwrap()).unwrap();
+    config["config"]["assetPrefix"] = "/cdn".into();
+    std::fs::write(&required, serde_json::to_vec(&config).unwrap()).unwrap();
+    let routes = dir.join(".next/routes-manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).unwrap()).unwrap();
+    // As next build writes it for assetPrefix "/cdn" (fixtures/next-pages-i18n).
+    manifest["rewrites"]["beforeFiles"] = serde_json::json!([{
+        "source": "/cdn/_next/:path+",
+        "destination": "/_next/:path+",
+        "regex": "^/cdn/_next(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))(?:/)?$"
+    }]);
+    std::fs::write(&routes, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let info = nextrs_adapter::inspect(&dir).unwrap();
+    assert_eq!(info.config.asset_prefix, "/cdn");
+    let options = ServerOptions {
+        allow_unsupported: true,
+        ..ServerOptions::default()
+    };
+    let app = nextrs_server::app(&info, &options).await.unwrap();
+    let chunk = std::fs::read_dir(dir.join(".next/static/chunks"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|name| name.ends_with(".js"))
+        .unwrap();
+    let file = std::fs::read_to_string(dir.join(".next/static/chunks").join(&chunk)).unwrap();
+    let (status, body) = get(&app, &format!("/cdn/_next/static/chunks/{chunk}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, file);
+    let (status, _) = get(&app, &format!("/_next/static/chunks/{chunk}")).await;
+    assert_eq!(status, StatusCode::OK);
+    // Not an asset: router-server's plain-text 404 for /_next/static
+    // paths, after removing the prefix and the locale.
+    let (status, body) = get(&app, &format!("/cdn/fr/_next/static/chunks/{chunk}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, "Not Found");
+    // `/cdn/about` loses the prefix and gets the default locale.
+    let (status, body) = get(&app, "/cdn/about").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(title(&body), Some("app-about"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// router-server removes the request's locale (and basePath, and a path
+/// assetPrefix) before it answers a missing `/_next/static` path with a
+/// plain-text 404 instead of the 404 page: `/fr/_next/static/...` too.
+#[tokio::test]
+async fn missing_static_asset_under_a_locale_is_plain_text() {
+    let app = app("static-locale").await;
+    for uri in [
+        "/_next/static/chunks/missing.js",
+        "/fr/_next/static/chunks/missing.js",
+        "/en/_next/static/chunks/missing.js",
+    ] {
+        let (status, body) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(body, "Not Found", "{uri}");
+    }
+    // removePathPrefix compares with case: `/FR` is not the locale `fr`.
+    let (status, body) = get(&app, "/FR/_next/static/chunks/missing.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_ne!(body, "Not Found");
+}

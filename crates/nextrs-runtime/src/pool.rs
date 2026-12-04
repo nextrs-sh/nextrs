@@ -1343,6 +1343,9 @@ impl Executor {
         };
         let external_limit = config.limits.external_memory_limit_bytes;
         let fs_policy = config.fs_policy();
+        let internal = crate::internal::InternalRoute::new(
+            config.env.get("__NEXT_PRIVATE_ORIGIN").map(String::as_str),
+        );
         let inner = Arc::new_cyclic(|me| PoolInner {
             fs_policy,
             me: me.clone(),
@@ -1351,7 +1354,7 @@ impl Executor {
             net,
             sockets,
             cache,
-            internal: crate::internal::InternalRoute::default(),
+            internal,
             external: external_limit.map(crate::external::ExternalBudget::new),
             state: Mutex::new(PoolState {
                 workers: vec![None; isolates],

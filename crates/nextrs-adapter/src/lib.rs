@@ -192,6 +192,7 @@ pub fn inspect_with(path: &Path, options: &InspectOptions) -> Result<BuildInfo, 
             });
             let config = RoutingConfig {
                 base_path: output.config.base_path.clone(),
+                asset_prefix: path_asset_prefix(required.as_ref()),
                 trailing_slash: output.config.trailing_slash,
                 i18n: None,
                 powered_by_header: output.config.powered_by_header,
@@ -439,6 +440,7 @@ fn routing_config(required: Option<&RequiredServerFiles>, base_path: &str) -> Ro
     };
     RoutingConfig {
         base_path: base_path.to_owned(),
+        asset_prefix: path_asset_prefix(required),
         trailing_slash: flag("trailingSlash", false),
         i18n: None,
         powered_by_header: flag("poweredByHeader", true),
@@ -449,6 +451,23 @@ fn routing_config(required: Option<&RequiredServerFiles>, base_path: &str) -> Ro
         deployment: DeploymentConfig::from_config(config),
         skip_rsc_header_validation: skip_rsc_header_validation(required),
         custom_cache_handler: custom_cache_handler(required),
+    }
+}
+
+/// base-server's `renderOpts.assetPrefix` (next.config `assetPrefix`,
+/// which defaults to `basePath`, with one trailing slash removed) when it
+/// is a path: resolve-routes compares it with request paths, which an
+/// absolute URL never prefixes.
+fn path_asset_prefix(required: Option<&RequiredServerFiles>) -> String {
+    let prefix = required
+        .and_then(|r| r.config.get("assetPrefix"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+    if prefix.starts_with('/') {
+        prefix.to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -1328,4 +1347,31 @@ fn traces_vercel_og(entry: &Path) -> bool {
     }
     std::fs::read_to_string(&trace)
         .is_ok_and(|text| text.contains("next/dist/compiled/@vercel/og/"))
+}
+
+#[cfg(test)]
+mod asset_prefix_tests {
+    use super::*;
+
+    fn prefix(value: serde_json::Value) -> String {
+        let required = RequiredServerFiles {
+            config: serde_json::json!({ "assetPrefix": value }),
+            relative_app_dir: None,
+        };
+        path_asset_prefix(Some(&required))
+    }
+
+    /// base-server's `setAssetPrefix`: one trailing slash removed; only a
+    /// path can prefix a request path.
+    #[test]
+    fn only_path_asset_prefixes_are_kept() {
+        assert_eq!(prefix("/cdn".into()), "/cdn");
+        assert_eq!(prefix("/cdn/".into()), "/cdn");
+        assert_eq!(prefix("/a/b".into()), "/a/b");
+        assert_eq!(prefix("".into()), "");
+        assert_eq!(prefix("/".into()), "");
+        assert_eq!(prefix("https://cdn.example.com/assets".into()), "");
+        assert_eq!(prefix(serde_json::Value::Null), "");
+        assert_eq!(path_asset_prefix(None), "");
+    }
 }

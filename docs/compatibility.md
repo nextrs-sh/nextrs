@@ -63,10 +63,10 @@ use code paths none of them reach.
 | [`next-og`](../fixtures/next-og/) | `next/og` `ImageResponse`: route handler images, dynamic `icon`, `apple-icon`, `opengraph-image` and `twitter-image` (also `generateImageMetadata`), a prerendered image, rendering failures |
 | [`next-pages`](../fixtures/next-pages/) | The Pages Router: every data function, ISR, Preview Mode, API routes, `/_next/data`, a proxy (also built with the deployment adapter) |
 | [`next-hybrid`](../fixtures/next-hybrid/) | App Router and Pages Router in one build (also built with the deployment adapter) |
-| [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a build without a proxy, and a deployment-adapter build |
+| [`next-pages-i18n`](../fixtures/next-pages-i18n/) | Next's native `i18n` config: sub-path locales with and without detection, `basePath` + `trailingSlash`, domain locales, a path `assetPrefix`, a build without a proxy, and a deployment-adapter build |
 | [`next-pages-app-gip`](../fixtures/next-pages-app-gip/) | A custom App with `getInitialProps` beside page `getInitialProps`, `getServerSideProps` and `getStaticProps` |
 | [`next-i18n-app`](../fixtures/next-i18n-app/) | Next's native `i18n` config beside App Router routes: static and dynamic App Router pages and route handlers (also under `/api`), a locale-named App Router segment, Pages Router pages and API routes, a proxy, sub-path and domain locales (also built with `basePath` + `trailingSlash`) |
-| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, a proxy rewriting onto them (also built with `basePath`) |
+| [`next-intercept`](../fixtures/next-intercept/) | Interception routes: `(.)`, `(..)`, `(..)(..)`, `(...)`, a marker on a dynamic segment, parallel `@modal` and nested `@panel` slots with default pages, catch-all and prerendered intercepting pages, route groups around and inside intercepting segments, a Server Action revalidating an intercepted page, a proxy rewriting onto them (also built with `basePath`) |
 
 The suites that compare these fixtures are described in
 [testing.md](contributing/testing.md).
@@ -75,9 +75,9 @@ The suites that compare these fixtures are described in
 
 | Capability | Status | Notes |
 |---|---|---|
-| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags and immutable caching for hashed assets; Content-Type as `next start`'s `send` package gives it (its MIME table and Next's additions). `next.config` `headers()` and proxy response headers override Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges, as with `next start` (conditional requests are checked against an overridden ETag or Last-Modified) |
+| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags (none with `generateEtags: false`, as with `next start`) and immutable caching for hashed assets; Content-Type as `next start`'s `send` package gives it (its MIME table and Next's additions). `next.config` `headers()` and proxy response headers override Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges, as with `next start` (conditional requests are checked against an overridden ETag or Last-Modified). Methods other than `GET` and `HEAD` get `405` with `Allow: GET, HEAD` (see [Known gaps](#known-gaps) for `public/` files) |
 | Prerendered App Router pages | ✅ Supported | HTML stored by `next build` |
-| Prerendered RSC payloads | ✅ Supported | Full payloads and segment prefetches, including the `_rsc` cache-busting check (also applied, as by `next start`, to RSC requests for dynamic pages and route handlers; off with `experimental.validateRSCRequestHeaders: false`) |
+| Prerendered RSC payloads | ✅ Supported | Full payloads and segment prefetches, including the `_rsc` cache-busting check (also applied, as by `next start`, to RSC requests for dynamic pages and route handlers; off with `experimental.validateRSCRequestHeaders: false`). A segment prefetch for a segment the prerender does not hold gets `next start`'s empty `404` with `x-nextjs-postponed: 2` (a cache miss to the client); the segment header counts only with `next-router-prefetch: 1`, as in `next start` |
 | Not-found handling | ✅ Supported | Serves the prerendered not-found page with a `404` |
 | Build inspection and unsupported-feature detection | ✅ Supported | `nextrs inspect` and the startup check |
 | Dynamic App Router pages (SSR, streaming) | 🧪 Experimental | Requires `--js-runtime embedded-v8`; otherwise `501` |
@@ -204,8 +204,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   supported. Each `getStaticProps` cache hit runs Next's handler (only
   pages without data functions are answered without JavaScript). Next's
   `i18n` config localizes Pages Router routes only (App Router routes beside
-  it are served as `next start` serves them, see the matrix), not with an
-  `assetPrefix`; pages whose names need percent-encoding are untested under
+  it are served as `next start` serves them, see the matrix); with a path
+  `assetPrefix` (tested with `/cdn`), requests under the prefix are kept
+  out of locale routing as `next start` keeps them, so `/cdn/_next/...`
+  serves the asset, and a page path under the prefix renders the page
+  without it under the default locale (`/cdn/about` is `/about`), as in
+  `next start`; pages whose names need percent-encoding are untested under
   a locale. With `--cache-dir`, `getStaticProps` redirects and not-found
   results survive a restart (next start runs `getStaticProps` again for
   them; status and body are the same). Behaviours of next start that
@@ -228,10 +232,15 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   been verified, and these combinations with other features: a proxy
   rewriting onto interception routes, interception routes in a Cache
   Components build (a page and its intercepting route sharing a `"use
-  cache"` entry, `"use cache: private"` values per user), and `basePath`.
-  Not tested together with interception routes: Next's `i18n` config,
-  custom cache handlers, Server Actions that revalidate an intercepted
-  page, and route groups nested inside intercepting segments.
+  cache"` entry, `"use cache: private"` values per user), `basePath`,
+  route groups (a group whose routes have a parallel slot with
+  intercepting routes, and a group nested inside an intercepting
+  segment), a Server Action posted from an intercepting route that
+  expires a tag the prerendered page and its prerendered intercepting
+  route both read (both render again), and custom cache handlers (a page
+  and its prerendered intercepting route cached through them, before and
+  after `revalidatePath`). Not tested together with interception routes:
+  Next's `i18n` config.
 - **Execution limits are per isolate, not per request:** many requests share
   an isolate. A request that keeps the CPU busy past `--js-stall-timeout`
   is stopped by terminating its **whole isolate**, which fails the other
@@ -275,6 +284,22 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   host). With it, files the build's output file traces list are readable
   (see [configuration.md](configuration.md)). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
+- **HTML-limited bots on fully static Cache Components routes
+  (intentional divergence):** for a route of a Cache Components (Partial
+  Prerendering) build whose prerender has no dynamic part, `next start`
+  renders the page on demand when the user agent matches
+  `htmlLimitedBots`, so the metadata is in `<head>`; NextRS serves the
+  prerender, whose `<head>` carries the same metadata (compared with
+  `next start` on Next.js 16.4.6). The response's `Cache-Control` is the
+  prerender's (`s-maxage=31536000`) where `next start` sends
+  `private, no-cache, no-store`, and the Flight data in the document is
+  laid out differently. Shells with a dynamic part are completed by
+  Next's handler, as with `next start`.
+- **`public/` files and other methods (intentional divergence):** a
+  `POST`, `PUT`, `DELETE` or `OPTIONS` request for a `public/` file gets
+  `405 Method Not Allowed` with `Allow: GET, HEAD`. `next start` sets the
+  same status and `Allow` header, then renders its `/405` page, which an
+  App Router build does not have, and answers `500 Internal Server Error`.
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
   `.local` variants at runtime; NextRS does so only with `--load-env`. With
   it, precedence and `$NAME` expansion are those of Next.js 16.4's

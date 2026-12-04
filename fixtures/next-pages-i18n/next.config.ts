@@ -9,6 +9,9 @@ import type { NextConfig } from "next";
 //   base-path   basePath "/base" with trailingSlash
 //   domains     domain locales: example.com (en), example.fr (fr),
 //               example.jp (ja, served over http)
+//   asset-prefix  a path assetPrefix ("/cdn"): assets are requested under
+//               /cdn/_next/..., which Next's router keeps out of locale
+//               routing
 const variant = process.env.NEXTRS_VARIANT ?? "default";
 
 const i18n: NextConfig["i18n"] = {
@@ -29,6 +32,7 @@ const nextConfig: NextConfig = {
   distDir: variant === "default" ? ".next" : `.next-${variant}`,
   pageExtensions: variant === "no-detect" ? ["tsx", "ts"] : ["tsx", "ts", "mw.ts"],
   basePath: variant === "base-path" ? "/base" : undefined,
+  assetPrefix: variant === "asset-prefix" ? "/cdn" : undefined,
   trailingSlash: variant === "base-path",
   i18n,
   async headers() {

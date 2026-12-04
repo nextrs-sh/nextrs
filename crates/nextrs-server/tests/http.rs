@@ -225,6 +225,62 @@ async fn rsc_requests_use_cache_busting_redirects() {
     assert_eq!(header(&response, "x-nextjs-stale-time"), None);
 }
 
+/// next start (16.4.6) answers a segment prefetch for a segment the
+/// prerender does not hold from its cache entry: `404`, an empty body,
+/// `x-nextjs-postponed: 2`, the prerender's cache headers. It reads the
+/// segment header only for a prefetch (`next-router-prefetch: 1`);
+/// without one the full payload is served.
+#[tokio::test]
+async fn segment_prefetch_miss_and_header_without_prefetch() {
+    let app = app_for("next-16.4.3-default").await;
+    let rsc = |uri: &str, prefetch: Option<&str>, segment: &str| {
+        let mut request = Request::get(uri)
+            .header("rsc", "1")
+            .header("next-router-segment-prefetch", segment);
+        if let Some(prefetch) = prefetch {
+            request = request.header("next-router-prefetch", prefetch);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    // `_rsc` values: SHA-256 of "<prefetch>,<segment>,0,0" (Next's
+    // computeCacheBustingSearchParam), as next start accepted them.
+    let (response, body) = send(
+        &app,
+        rsc("/?_rsc=GshxjgiPh2BpzSlU", Some("1"), "/nope/__PAGE__"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body.is_empty());
+    assert_eq!(header(&response, "x-nextjs-postponed"), Some("2"));
+    assert_eq!(header(&response, "x-nextjs-cache"), Some("HIT"));
+    assert_eq!(header(&response, "x-nextjs-prerender"), Some("1"));
+    assert_eq!(header(&response, "x-nextjs-stale-time"), None);
+    assert_eq!(
+        header(&response, "cache-control"),
+        Some("s-maxage=31536000")
+    );
+    assert_eq!(header(&response, "content-type"), None);
+    assert_eq!(header(&response, "x-nextrs-unsupported"), None);
+    assert!(header(&response, "vary").is_some_and(|v| v.contains("next-router-segment-prefetch")));
+
+    // HEAD: the same answer.
+    let mut head = rsc("/?_rsc=GshxjgiPh2BpzSlU", Some("1"), "/nope/__PAGE__");
+    *head.method_mut() = axum::http::Method::HEAD;
+    let (response, body) = send(&app, head).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body.is_empty());
+
+    // The segment header without the prefetch header, and with a runtime
+    // prefetch (`2`): the full payload, as for any RSC request.
+    for (query, prefetch) in [("iuNaqqh-PRzW4-pr", None), ("5ldwF3vHDDak2D00", Some("2"))] {
+        let (response, body) =
+            send(&app, rsc(&format!("/?_rsc={query}"), prefetch, "/_tree")).await;
+        assert_eq!(response.status(), StatusCode::OK, "prefetch {prefetch:?}");
+        assert_eq!(body, read("next-16.4.3-default", "server/app/index.rsc"));
+        assert_eq!(header(&response, "x-nextjs-postponed"), None);
+    }
+}
+
 #[tokio::test]
 async fn dynamic_routes_are_refused_explicitly() {
     let app = app_for("next-16.4.3-default").await;

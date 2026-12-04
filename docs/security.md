@@ -54,11 +54,11 @@ warning for any other address.
   to load at startup. It cannot write files or spawn processes. It sees only
   `NODE_ENV=production`, the variables passed with `--js-env NAME`,
   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` when it is set (as `next start`
-  reads it), `NEXT_DEPLOYMENT_ID` (the build's deployment ID, as `next start`
-  sets it), and with `--load-env` (which also sets `__NEXT_PROCESSED_ENV`,
-  as Next.js does) the variables the project's `.env` files
-  define (read by NextRS at startup, not by JavaScript: the files
-  themselves stay unreadable to it).
+  reads it), and, as `next start` sets them, `NEXT_DEPLOYMENT_ID`, `PORT`
+  and `__NEXT_PRIVATE_ORIGIN` (the listening port and address); with
+  `--load-env` (which also sets `__NEXT_PROCESSED_ENV`, as Next.js does),
+  also the variables the project's `.env` files define (read by NextRS at
+  startup, not by JavaScript: the files themselves stay unreadable to it).
 - **`--v8-flags` is for experiments.** Some V8 flags weaken the sandbox.
 
 ## Outbound network policy

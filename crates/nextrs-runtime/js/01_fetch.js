@@ -699,11 +699,26 @@
 
   const EMPTY = new Uint8Array(0);
 
+  // The server's own origin as next start sets it
+  // (process.env.__NEXT_PRIVATE_ORIGIN, from the listening address): Next
+  // prefers it to initURL for Server Action redirects and forwarding. Read
+  // once at startup, so code that changes process.env cannot redirect it.
+  const privateOrigin = (() => {
+    try {
+      const value = internal.boot?.env?.__NEXT_PRIVATE_ORIGIN;
+      return value ? new URL(value).origin : null;
+    } catch {
+      return null;
+    }
+  })();
+
   // http://localhost (the origin Next's handlers assume without an
-  // initURL), or the origin of the current request's initURL.
+  // initURL), the server's own origin, or the origin of the current
+  // request's initURL.
   function isInternalUrl(href) {
     const url = new URL(href);
     if (url.protocol === "http:" && url.hostname === "localhost" && url.port === "") return true;
+    if (privateOrigin != null && url.origin === privateOrigin) return true;
     const own = requestScope.getStore()?.selfOrigin;
     return own != null && url.origin === own;
   }

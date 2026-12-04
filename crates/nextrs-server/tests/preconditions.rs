@@ -62,6 +62,17 @@ async fn fixture(name: &str) -> Fixture {
         "public file contents\n".repeat(200),
     )
     .unwrap();
+    if name.starts_with("no-etags") {
+        // next.config `generateEtags: false`, as next build records it.
+        let path = dir.join(".next/required-server-files.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"generateEtags\": true"));
+        std::fs::write(
+            &path,
+            text.replace("\"generateEtags\": true", "\"generateEtags\": false"),
+        )
+        .unwrap();
+    }
     let info = nextrs_adapter::inspect(&dir).unwrap();
     let cache = Arc::new(CompressionCache::new(16 << 20, 4 << 20));
     let options = ServerOptions {
@@ -328,5 +339,86 @@ async fn pages_ignore_if_match_and_if_unmodified_since() {
         let (response, body) = request(&f.app, Method::GET, "/", &[(name, value)]).await;
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         assert!(!body.is_empty());
+    }
+}
+
+/// `generateEtags: false`: next start passes it to `send` as its `etag`
+/// option, so static and public files carry no ETag; `If-None-Match`
+/// then never matches, `Last-Modified` still revalidates, and `If-Match`
+/// with an entity tag fails.
+#[tokio::test]
+async fn generate_etags_false_drops_file_etags() {
+    let f = fixture("no-etags").await;
+    for uri in [
+        format!("/_next/static/chunks/{CHUNK}"),
+        "/docs/notes.txt".to_owned(),
+    ] {
+        let (response, body) = request(&f.app, Method::GET, &uri, &[]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert!(!body.is_empty());
+        assert_eq!(header(&response, "etag"), None, "{uri}");
+        let last_modified = header(&response, "last-modified").unwrap().to_owned();
+
+        let (response, _) = request(&f.app, Method::GET, &uri, &[("if-none-match", "*")]).await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{uri} *");
+        let (response, _) =
+            request(&f.app, Method::GET, &uri, &[("if-none-match", "W/\"0-0\"")]).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri} If-None-Match");
+        let (response, _) = request(
+            &f.app,
+            Method::GET,
+            &uri,
+            &[("if-modified-since", last_modified.as_str())],
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_MODIFIED,
+            "{uri} If-Modified-Since"
+        );
+        assert_eq!(header(&response, "etag"), None, "{uri}");
+        let (response, _) = request(&f.app, Method::GET, &uri, &[("if-match", "\"x\"")]).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::PRECONDITION_FAILED,
+            "{uri} If-Match"
+        );
+    }
+    // Pages already honour the option.
+    let (response, _) = request(&f.app, Method::GET, "/", &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "etag"), None);
+}
+
+/// Other methods on a public file: `405` with `Allow: GET, HEAD`, as for
+/// `/_next/static` files. next start sets the same status and `Allow`
+/// header but then fails to render `/405` in an App Router build and
+/// sends a `500`.
+#[tokio::test]
+async fn public_files_answer_other_methods_with_405() {
+    let f = fixture("public-405").await;
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+        for uri in [
+            "/docs/notes.txt".to_owned(),
+            format!("/_next/static/chunks/{CHUNK}"),
+        ] {
+            let (response, body) = request(&f.app, method.clone(), &uri, &[]).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {uri}"
+            );
+            assert_eq!(
+                header(&response, "allow"),
+                Some("GET, HEAD"),
+                "{method} {uri}"
+            );
+            assert_eq!(header(&response, "etag"), None, "{method} {uri}");
+            assert_ne!(
+                body,
+                b"public file contents\n".repeat(200),
+                "{method} {uri}"
+            );
+        }
     }
 }
