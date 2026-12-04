@@ -377,13 +377,16 @@ function startServer(name, port) {
   const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited };
 }
+// Generous: on a loaded host next start alone can take minutes to load
+// next.config.ts.
 async function ready(port) {
-  for (let i = 0; i < 600; i++) {
-    const r = await getJson(port, "/api/health", 2000);
+  const until = Date.now() + 600_000;
+  while (Date.now() < until) {
+    const r = await getJson(port, "/api/health", 5000);
     if (r.status === 200) return r.body.iso;
-    await sleep(100);
+    await sleep(250);
   }
-  throw new Error(`server on ${port} did not become ready`);
+  throw new Error(`server on ${port} did not become ready within 10 minutes`);
 }
 
 // --- One server's run -------------------------------------------------------------------------
