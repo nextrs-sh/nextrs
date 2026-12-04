@@ -32,6 +32,11 @@ of rc.2 and later are also in [`release/`](release/README.md).
   `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
   not-found page. `next start` sets the same status and header but then
   answers `500`; the difference is documented.
+- `node:net`, `node:tls`, `node:dns` and `node:assert` are compiled on
+  their first `require` or `import` in each isolate instead of at every
+  isolate's bootstrap. An isolate that never loads them keeps about
+  260 KiB less V8 heap; the first load costs about 1–2 ms, once per
+  isolate. The modules behave as before.
 
 ## 0.1.0-rc.4
 
