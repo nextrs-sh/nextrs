@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.next-*/
+next-env.d.ts
+*.tsbuildinfo
+# Made by tests/compat/redis-cache-handlers.mjs --prepare: a link out of the
+# project and a dummy .env (the probes must not reach either).
+cache-handlers/escape
+.env

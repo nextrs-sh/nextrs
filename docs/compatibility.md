@@ -51,6 +51,7 @@ use code paths none of them reach.
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
 | [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, an interception route whose page and intercepting modal share a cached entry |
 | [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0`; the handlers across an isolate replacement |
+| [`next-ecosystem-redis`](../fixtures/next-ecosystem-redis/) | node-redis and ioredis against real Redis servers (`requirepass`, ACL users, verified TLS); Redis-backed custom cache handlers: an ES module `"use cache"` handler, CommonJS ones, a legacy `cacheHandler` as CommonJS and as an ES module class; what an ES module handler may import and read |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
 | [`next-jwks-proxy`](../fixtures/next-jwks-proxy/) | `jose` verifying tokens against an OpenID provider's JWKS |
