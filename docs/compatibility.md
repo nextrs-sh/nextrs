@@ -73,7 +73,7 @@ The suites that compare these fixtures are described in
 
 | Capability | Status | Notes |
 |---|---|---|
-| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags and immutable caching for hashed assets; Content-Type as `next start`'s `send` package gives it (its MIME table and Next's additions). `next.config` `headers()` and proxy response headers override Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges, as with `next start` (conditional requests are checked against an overridden ETag or Last-Modified) |
+| Static assets (`/_next/static`, `public/`) | ✅ Supported | Served from the build output, with ETags (none with `generateEtags: false`, as with `next start`) and immutable caching for hashed assets; Content-Type as `next start`'s `send` package gives it (its MIME table and Next's additions). `next.config` `headers()` and proxy response headers override Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges, as with `next start` (conditional requests are checked against an overridden ETag or Last-Modified). Methods other than `GET` and `HEAD` get `405` with `Allow: GET, HEAD` (see [Known gaps](#known-gaps) for `public/` files) |
 | Prerendered App Router pages | ✅ Supported | HTML stored by `next build` |
 | Prerendered RSC payloads | ✅ Supported | Full payloads and segment prefetches, including the `_rsc` cache-busting check (also applied, as by `next start`, to RSC requests for dynamic pages and route handlers; off with `experimental.validateRSCRequestHeaders: false`). A segment prefetch for a segment the prerender does not hold gets `next start`'s empty `404` with `x-nextjs-postponed: 2` (a cache miss to the client); the segment header counts only with `next-router-prefetch: 1`, as in `next start` |
 | Not-found handling | ✅ Supported | Serves the prerendered not-found page with a `404` |
@@ -271,6 +271,11 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   fails when the route runs (fetch the font instead, with a `--net-allow`
   rule for its host). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
+- **`public/` files and other methods (intentional divergence):** a
+  `POST`, `PUT`, `DELETE` or `OPTIONS` request for a `public/` file gets
+  `405 Method Not Allowed` with `Allow: GET, HEAD`. `next start` sets the
+  same status and `Allow` header, then renders its `/405` page, which an
+  App Router build does not have, and answers `500 Internal Server Error`.
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
   `.local` variants at runtime; NextRS does not. `nextrs start` logs which
   files define variables that are not passed with `--js-env` (names only)

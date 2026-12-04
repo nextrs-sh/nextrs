@@ -15,6 +15,15 @@ of rc.2 and later are also in [`release/`](release/README.md).
   `x-nextjs-postponed: 2` instead of `501`; the segment header is read
   only with `next-router-prefetch: 1`, as in `next start` (otherwise the
   full payload is served).
+- **`generateEtags: false`** now also removes the ETag of `/_next/static`
+  and `public/` files, as `next start` does.
+
+### Changed
+
+- Methods other than `GET` and `HEAD` on `public/` files answer `405` with
+  `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
+  not-found page. `next start` sets the same status and header but then
+  answers `500`; the difference is documented.
 
 ## 0.1.0-rc.4
 

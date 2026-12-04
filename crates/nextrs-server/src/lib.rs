@@ -1511,19 +1511,11 @@ async fn serve_resolved(
         }
         Output::Public(file) => {
             if !readonly {
-                // next start answers 405 for other methods on public files;
-                // NextRS keeps its earlier behaviour: not found.
-                return not_found(
-                    state,
-                    method,
-                    headers,
-                    &request_path,
-                    &initial,
-                    incoming(body),
-                    version,
-                    resolved_ref,
-                )
-                .await;
+                // router-server sets `Allow: GET, HEAD` and status 405 for
+                // other methods on public files, then renders `/405`; in an
+                // App Router build that render fails and next start sends
+                // a 500. NextRS sends the 405 (as for `/_next/static`).
+                return method_not_allowed(state);
             }
             // Public files can be replaced while the server runs: compressed
             // per request, never cached.
@@ -2656,6 +2648,7 @@ async fn file_response(
         cache_key: immutable && gzip && state.compression_cache.enabled(),
         etag: overrides.etag.clone(),
         last_modified: overrides.last_modified.clone(),
+        generate_etag: state.config.generate_etags,
     };
     let budget = state.native_buffer_budget.clone();
     let mut permit = None;
@@ -2786,6 +2779,10 @@ struct FileRead {
     /// file's own, for the response and its conditional evaluation.
     etag: Option<HeaderValue>,
     last_modified: Option<HeaderValue>,
+    /// `generateEtags` (default `true`): next start passes it to `send` as
+    /// its `etag` option, so with `false` a file gets no ETag of its own
+    /// (one set by routing headers is still used).
+    generate_etag: bool,
 }
 
 /// A file's validators, freshness, selected range and (when it will be
@@ -2841,7 +2838,7 @@ fn load_file(
         modified.and_then(|m| HeaderValue::from_str(&httpdate::fmt_http_date(m)).ok());
     // Validators routing set win, and conditions compare against them, as
     // send compares against `res.getHeader("ETag" | "Last-Modified")`.
-    let etag = read.etag.clone().or(etag);
+    let etag = read.etag.clone().or(etag.filter(|_| read.generate_etag));
     let (last_modified, modified) = match read.last_modified.clone() {
         Some(value) => {
             let parsed = value
