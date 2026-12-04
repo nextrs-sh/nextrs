@@ -49,7 +49,7 @@ use code paths none of them reach.
 | Fixture | Covers |
 |---|---|
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
-| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, an interception route whose page and intercepting modal share a cached entry |
+| [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, metadata for HTML-limited bots, an interception route whose page and intercepting modal share a cached entry |
 | [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0`; the handlers across an isolate replacement; an interception route cached through them |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
@@ -280,6 +280,17 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   fails when the route runs (fetch the font instead, with a `--net-allow`
   rule for its host). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
+- **HTML-limited bots on fully static Cache Components routes
+  (intentional divergence):** for a route of a Cache Components (Partial
+  Prerendering) build whose prerender has no dynamic part, `next start`
+  renders the page on demand when the user agent matches
+  `htmlLimitedBots`, so the metadata is in `<head>`; NextRS serves the
+  prerender, whose `<head>` carries the same metadata (compared with
+  `next start` on Next.js 16.4.6). The response's `Cache-Control` is the
+  prerender's (`s-maxage=31536000`) where `next start` sends
+  `private, no-cache, no-store`, and the Flight data in the document is
+  laid out differently. Shells with a dynamic part are completed by
+  Next's handler, as with `next start`.
 - **`public/` files and other methods (intentional divergence):** a
   `POST`, `PUT`, `DELETE` or `OPTIONS` request for a `public/` file gets
   `405 Method Not Allowed` with `Allow: GET, HEAD`. `next start` sets the

@@ -127,6 +127,30 @@ compare("concurrent-first-calls-agree-afterwards", async (base, tag) => {
   };
 });
 
+// HTML-limited bots (Next's htmlLimitedBots, here Twitterbot): their
+// document must carry the page's metadata in <head>. For a fully static
+// route of a Cache Components build next start renders on demand for them;
+// NextRS serves the prerender (the same <head> metadata; only Cache-Control
+// and the Flight data's layout differ, which this does not compare). The
+// Partial Prerendering shell is completed by Next's handler for both.
+compare("html-limited-bot-metadata-in-head", async (base) => {
+  const out = {};
+  for (const path of ["/meta-static", "/meta-shell"]) {
+    for (const [who, ua] of [["browser", "Mozilla/5.0 (X11; Linux x86_64)"], ["bot", "Twitterbot/1.0"]]) {
+      const response = await fetch(`${base}${path}`, { headers: { "user-agent": ua } });
+      const html = await response.text();
+      const head = html.slice(0, Math.max(0, html.indexOf("</head>")));
+      const name = path.slice(1);
+      out[`${name}-${who}`] = {
+        status: response.status,
+        title: /<title>([^<]*)<\/title>/.exec(head)?.[1] ?? null,
+        description: /<meta name="description" content="([^"]*)"/.exec(head)?.[1] ?? null,
+      };
+    }
+  }
+  return out;
+});
+
 candidateOnly("shared-by-isolates", async (base, tag) => {
   const shelf = `${run}-${tag}-x`;
   const first = await books(base, shelf);
@@ -173,6 +197,11 @@ const EXPECT = {
   "revalidateTag-max-from-action": (o) => why(o.action?.status === 200 && o.generations?.at(-1) === 1 && o.executions === 2, o),
   "unrelated-tag-untouched": (o) => why(o.same === true && o.executions === 1, o),
   "concurrent-first-calls-agree-afterwards": (o) => why(o.allOk === true && o.afterwardOneValue === true, o),
+  "html-limited-bot-metadata-in-head": (o) =>
+    why(
+      Object.entries(o).every(([k, v]) => v.status === 200 && v.title === `${k.split("-").slice(0, 2).join("-")} title` && v.description === `${k.split("-").slice(0, 2).join("-")} description`),
+      o,
+    ),
 };
 const DEFECTS = {
   "first-call-then-cached": (o) => ({ ...o, executions: 3 }),
@@ -182,6 +211,7 @@ const DEFECTS = {
   "revalidateTag-max-from-action": (o) => ({ ...o, generations: [0, 0, 0, 0] }),
   "unrelated-tag-untouched": (o) => ({ ...o, same: false }),
   "concurrent-first-calls-agree-afterwards": (o) => ({ ...o, afterwardOneValue: false }),
+  "html-limited-bot-metadata-in-head": (o) => ({ ...o, "meta-static-bot": { ...o["meta-static-bot"], title: null } }),
 };
 for (const name of Object.keys(EXPECT)) if (!scenarios[name]) throw new Error(`no scenario ${name}`);
 const control = process.env.NEXTRS_NEGATIVE_CONTROL === "cc-defects";
