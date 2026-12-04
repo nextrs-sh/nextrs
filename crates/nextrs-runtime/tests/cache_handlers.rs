@@ -314,3 +314,173 @@ async fn an_untraced_local_module_is_not_granted() {
         "{error}"
     );
 }
+
+/// What an ES module handler can reach at run time: its literal imports
+/// that the build traced, and nothing else, even files the build's traces
+/// list. A computed `import()` of a traced handler file, the project's
+/// `.env`, `next.config.js` and `package.json`, a link that leads out of
+/// the project and a file outside it are refused, as imports and as reads
+/// (next start would load or read each of them).
+#[tokio::test]
+async fn an_es_module_handler_reaches_only_its_literal_traced_imports() {
+    let p = project(
+        "esm-reach",
+        r#"import { marker } from './esm-helper.mjs';
+import { readFileSync } from 'node:fs';
+globalThis[Symbol.for('nextrs-test.handler-probe')] = async (kind, specifier) => {
+  try {
+    if (kind === 'read') {
+      readFileSync(new URL(specifier, import.meta.url));
+      return 'read';
+    }
+    const ns = await import(specifier);
+    return 'loaded:' + (ns.marker ?? ns.default?.marker ?? '');
+  } catch (error) {
+    return 'refused:' + error.name + ': ' + String(error.message);
+  }
+};
+export default { marker };
+"#,
+    );
+    let outside = p.0.with_file_name(format!(
+        "{}-outside",
+        p.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let _outside = Project(outside.clone());
+    std::fs::write(
+        outside.join("outside.mjs"),
+        "export const marker = 'outside';\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.join("outside.mjs"), p.0.join("handlers/link.mjs")).unwrap();
+    for (file, text) in [
+        (
+            "handlers/esm-helper.mjs",
+            "export const marker = 'esm-helper';\n",
+        ),
+        (
+            "handlers/computed.mjs",
+            "export const marker = 'computed';\n",
+        ),
+        (".env", "SECRET=not-for-javascript\n"),
+        (
+            "next.config.js",
+            "module.exports = { marker: 'next-config' };\n",
+        ),
+        ("package.json", "{\"name\":\"project\"}\n"),
+    ] {
+        std::fs::write(p.0.join(file), text).unwrap();
+    }
+    // The build's traces list every one of them (Turbopack traces a
+    // computed `"./" + name` import as a pattern, and the project's
+    // package.json): tracing alone grants nothing.
+    std::fs::write(
+        p.0.join("dist/server/app/page.js.nft.json"),
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "files": [
+            "../../../handlers/default.js",
+            "../../../handlers/esm-helper.mjs",
+            "../../../handlers/computed.mjs",
+            "../../../handlers/link.mjs",
+            "../../../handlers/legacy.js",
+            "../../../handlers/helper.js",
+            "../../../.env",
+            "../../../next.config.js",
+            "../../../package.json",
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        p.0.join("dist/handler-probe.js"),
+        r#"exports.handler = async (req, res) => {
+  const params = new URL(req.url, "http://x").searchParams;
+  const probe = globalThis[Symbol.for("nextrs-test.handler-probe")];
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ out: await probe(params.get("kind"), params.get("specifier")) }));
+};
+"#,
+    )
+    .unwrap();
+    let executor = start(&p.0).expect("starts");
+    let probe = async |kind: &str, specifier: &str| -> String {
+        let mut request = request("handler-probe.js", &[]);
+        request.entry = p.0.join("dist/handler-probe.js");
+        request.url = format!("/probe?kind={kind}&specifier={}", encode(specifier));
+        let out = collect(&executor, request).await;
+        assert_eq!(out.status, 200, "{}", out.text());
+        let value: Value = serde_json::from_slice(&out.body).unwrap();
+        value["out"].as_str().unwrap().to_owned()
+    };
+    // The positive control: a literal, traced import, imported again.
+    assert_eq!(
+        probe("import", "./esm-helper.mjs").await,
+        "loaded:esm-helper"
+    );
+    assert_eq!(probe("read", "./esm-helper.mjs").await, "read");
+    let outside_url = format!("file://{}", outside.join("outside.mjs").display());
+    for specifier in [
+        "./computed.mjs",
+        "./link.mjs",
+        "../.env",
+        "../next.config.js",
+        "../package.json",
+        outside_url.as_str(),
+        "file:///etc/passwd",
+    ] {
+        let imported = probe("import", specifier).await;
+        assert!(
+            imported.starts_with("refused:"),
+            "import {specifier}: {imported}"
+        );
+        let read = probe("read", specifier).await;
+        assert!(read.starts_with("refused:"), "read {specifier}: {read}");
+    }
+    // A refused import does not disturb the handler or its isolate.
+    assert_eq!(
+        probe("import", "./esm-helper.mjs").await,
+        "loaded:esm-helper"
+    );
+    executor.shutdown();
+}
+
+/// An ES module handler whose static import goes through a link that leads
+/// out of the project fails the start, even though the build traced the
+/// link (next start would load it).
+#[tokio::test]
+async fn an_es_module_handler_importing_through_an_escaping_link_fails_the_start() {
+    let p = project(
+        "esm-escape",
+        "import { marker } from './escape/outside.mjs';\nexport default { marker };\n",
+    );
+    let outside = p.0.with_file_name(format!(
+        "{}-outside",
+        p.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir_all(&outside).unwrap();
+    let _outside = Project(outside.clone());
+    std::fs::write(
+        outside.join("outside.mjs"),
+        "export const marker = 'outside';\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside, p.0.join("handlers/escape")).unwrap();
+    std::fs::write(
+        p.0.join("dist/server/app/page.js.nft.json"),
+        serde_json::to_vec(&serde_json::json!({ "version": 1, "files": [
+            "../../../handlers/default.js",
+            "../../../handlers/escape/outside.mjs",
+            "../../../handlers/legacy.js",
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let Err(error) = start(&p.0) else {
+        panic!("a handler importing through an escaping link must stop the start");
+    };
+    assert!(
+        error.contains("handlers/default.js could not be loaded"),
+        "{error}"
+    );
+    assert!(error.contains("outside.mjs"), "{error}");
+}

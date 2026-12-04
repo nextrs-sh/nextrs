@@ -347,3 +347,113 @@ jobs:
           name: ecosystem-db
           path: ecosystem-db-out
           if-no-files-found: ignore
+
+  # Redis clients (node-redis, ioredis) and Redis-backed custom cache
+  # handlers (fixtures/next-ecosystem-redis: an ES module "use cache"
+  # handler, CommonJS ones, a legacy cacheHandler of each kind) against
+  # next start on the pinned Next.js, with NextRS at 1 and 4 isolates.
+  # Redis runs in docker: a plain server, one with requirepass, a TLS-only
+  # one with a certificate from a CA made in this job, and plain ones the
+  # suites restart, stop, or must not be allowed to reach.
+  redis:
+    name: Redis clients and cache handlers
+    needs: rust
+    runs-on: ubuntu-24.04
+    env:
+      REDIS_URL: redis://127.0.0.1:6380
+      REDIS_AUTH_URL: redis://127.0.0.1:6381
+      REDIS_TLS_URL: rediss://127.0.0.1:6382
+      REDIS_RESTART_URL: redis://127.0.0.1:6383
+      REDIS_RESTART_CMD: docker restart -t 1 redis-restart
+      REDIS_CACHE_URL: redis://127.0.0.1:6384
+      REDIS_CACHE_RESTART_CMD: docker restart -t 1 redis-cache
+      REDIS_CACHE_STOP_CMD: docker stop -t 1 redis-cache
+      REDIS_CACHE_START_CMD: docker start redis-cache
+      REDIS_UNLISTED_URL: redis://127.0.0.1:6385
+      REDIS_CLOSED_URL: redis://127.0.0.1:6389
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+          cache-dependency-path: fixtures/next-ecosystem-redis/package-lock.json
+      # See the compat job.
+      - name: Re-fetch rusty_v8 when the cache lacks it
+        run: |
+          for profile in debug release; do
+            if [ -d "target/$profile/build" ] && ! ls target/$profile/gn_out/obj/librusty_v8.a >/dev/null 2>&1; then
+              flag=""; [ "$profile" = release ] && flag="--release"
+              cargo clean -p v8 $flag
+            fi
+          done
+      - run: cargo build --release -p nextrs-cli
+      # Credentials and certificates are made here for this job only.
+      - name: Redis servers
+        run: |
+          tls="$RUNNER_TEMP/redis-tls"
+          mkdir -p "$tls" && cd "$tls"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 2 \
+            -subj "/CN=nextrs redis test CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout server.key -out server.csr -subj "/CN=127.0.0.1"
+          printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' > server.ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out server.pem -days 2 -extfile server.ext
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout wrong-ca.key -out wrong-ca.pem -days 2 \
+            -subj "/CN=nextrs redis wrong CA" -addext "basicConstraints=critical,CA:TRUE"
+          chmod 644 ca.pem server.pem server.key wrong-ca.pem
+          auth="$(openssl rand -hex 16)"; acl="$(openssl rand -hex 16)"
+          echo "::add-mask::$auth"; echo "::add-mask::$acl"
+          {
+            echo "REDIS_AUTH_PASSWORD=$auth"
+            echo "REDIS_ACL_PASSWORD=$acl"
+            echo "REDIS_TLS_CA<<PEM"; cat ca.pem; echo "PEM"
+            echo "REDIS_WRONG_CA<<PEM"; cat wrong-ca.pem; echo "PEM"
+          } >> "$GITHUB_ENV"
+          image=redis:7-alpine
+          docker run -d --name redis-plain -p 127.0.0.1:6380:6379 $image
+          docker run -d --name redis-auth -p 127.0.0.1:6381:6379 $image redis-server --requirepass "$auth"
+          docker run -d --name redis-tls -p 127.0.0.1:6382:6379 -v "$tls:/tls:ro" $image redis-server --port 0 --tls-port 6379 \
+            --tls-cert-file /tls/server.pem --tls-key-file /tls/server.key --tls-ca-cert-file /tls/ca.pem --tls-auth-clients no
+          docker run -d --name redis-restart -p 127.0.0.1:6383:6379 $image
+          docker run -d --name redis-cache -p 127.0.0.1:6384:6379 $image
+          docker run -d --name redis-unlisted -p 127.0.0.1:6385:6379 $image
+          for port in 6380 6381 6383 6384 6385; do
+            for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 0.2; done
+          done
+          docker exec redis-tls redis-server --version
+      # next build runs without Redis (the handlers then store nothing).
+      - name: Build the fixture
+        working-directory: fixtures/next-ecosystem-redis
+        run: |
+          npm ci --no-audit --no-fund
+          node ../../tests/compat/redis-cache-handlers.mjs --prepare --project . --outside "$RUNNER_TEMP/outside"
+          for variant in default esm-legacy esm-escape; do
+            env -u REDIS_CACHE_URL NEXTRS_VARIANT=$variant npx next build
+          done
+      - name: Redis clients against next start
+        run: |
+          mkdir -p redis-out
+          node tests/compat/redis-clients.mjs --project fixtures/next-ecosystem-redis \
+            --nextrs target/release/nextrs --json redis-out/clients.json
+      - name: Redis cache handlers against next start
+        run: |
+          node tests/compat/upstream.mjs --port 5602 > redis-out/upstream.log 2>&1 &
+          for _ in $(seq 50); do curl -fs "http://127.0.0.1:5602/hits?key=ping" >/dev/null && break; sleep 0.2; done
+          node tests/compat/redis-cache-handlers.mjs --project fixtures/next-ecosystem-redis --nextrs target/release/nextrs \
+            --upstream http://127.0.0.1:5602 --outside "$RUNNER_TEMP/outside" --variant default --no-shared-control --escape \
+            --json redis-out/cache-handlers-default.json
+          node tests/compat/redis-cache-handlers.mjs --project fixtures/next-ecosystem-redis --nextrs target/release/nextrs \
+            --upstream http://127.0.0.1:5602 --outside "$RUNNER_TEMP/outside" --variant esm-legacy \
+            --json redis-out/cache-handlers-esm-legacy.json --cleanup
+      - if: always()
+        run: docker ps -a && for c in redis-plain redis-auth redis-tls redis-restart redis-cache redis-unlisted; do docker logs --tail 20 $c; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redis
+          path: redis-out
+          if-no-files-found: ignore
