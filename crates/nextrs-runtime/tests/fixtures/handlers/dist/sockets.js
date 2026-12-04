@@ -140,6 +140,23 @@ const cases = {
     return { events, error: describe(error) };
   },
 
+  // A refused connect (nothing listening) and a denied one (no rule),
+  // created as ioredis creates its socket: inside a process.nextTick
+  // callback that resolves a promise with it; the socket is inspected and
+  // its 'error' listener added when that promise settles. Under Node the
+  // socket is still connecting then, and the listener sees the error.
+  async connectStateAfterCreation(h) {
+    const out = {};
+    for (const [name, target] of [["refused", h["x-closed"]], ["denied", h["x-denied"]]]) {
+      const socket = await new Promise((resolve) => process.nextTick(() => resolve(connectTo(target))));
+      const state = { connecting: socket.connecting, destroyed: socket.destroyed };
+      const error = await once(socket, "error");
+      await closed(socket);
+      out[name] = { ...state, error: error.code };
+    }
+    return out;
+  },
+
   // Spellings of an unlisted port's address, and other hosts on a listed
   // port: refused before contact. (Numeric spellings of a listed address
   // are that address, and allowed: see allowedLiteral.)

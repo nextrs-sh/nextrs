@@ -313,13 +313,17 @@
         }
       }
 
+      // Node reports a failed connect from the event loop, never in the
+      // turn that started it: until then the socket is `connecting`, and a
+      // client may inspect it and add its 'error' listener a microtask or a
+      // tick later (ioredis does both). A connect NextRS refuses at once
+      // (not enabled, at the cap, a destination no rule allows) fails in a
+      // later turn too, not in a microtask.
       let id;
       try {
         id = ops.op_nextrs_socket_open();
       } catch (error) {
-        // Not enabled, or at the cap: an asynchronous 'error', as Node's
-        // connect failures are.
-        process.nextTick(() => this.#connectFailed(attempt, error, host, port));
+        setImmediate(() => this.#connectFailed(attempt, error, host, port));
         return this;
       }
       this.#id = id;
@@ -327,7 +331,7 @@
       inRootContext(() => {
         promise.then(
           (info) => this.#connected(attempt, info),
-          (error) => this.#connectFailed(attempt, error, host, port),
+          (error) => setImmediate(() => this.#connectFailed(attempt, error, host, port)),
         );
       });
       return this;
