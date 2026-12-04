@@ -71,6 +71,7 @@ nextrs doctor . --js-runtime embedded-v8 --isolates 4 \
 | `--cache-dir`, `--no-shared-cache`, `--isolates` | Whether the directory is outside the build and `node_modules` and writable (it is never created); the refusal `start` applies to `--no-shared-cache` with several isolates |
 | `--image-cache-dir` | Outside the project and writable (it is never created) |
 | `--js-env NAME` | Whether the variable is set where Doctor runs. Only its presence is reported |
+| `--load-env` | Whether the project's `.env` files can be loaded (regular files inside the project); values are never reported |
 | `--max-request-body` | Compared with `serverActions.bodySizeLimit` |
 
 Colors are used only when stdout is a terminal. They are off with
@@ -266,7 +267,7 @@ version.
 | `NEXTRS-DOC-401` | Dynamic routes require `--js-runtime embedded-v8` | Start with `--js-runtime embedded-v8` |
 | `NEXTRS-DOC-404`, `-405` | Cache directory unusable | Choose a directory outside the build and `node_modules`, writable by the service user |
 | `NEXTRS-DOC-406` | Forwarded headers trusted from every client on a public address | `--trusted-proxy <proxy CIDR>` behind a proxy, `--strip-forwarded-headers` without one |
-| `NEXTRS-DOC-407` | `.env` files are not loaded by NextRS | Set the variables in the service environment and pass each with `--js-env NAME` |
+| `NEXTRS-DOC-407` | `.env` files are not loaded by NextRS (without `--load-env`), or with `--load-env` a file would stop startup | Pass each variable with `--js-env NAME`, or start with `--load-env`; with it, keep env files as regular files inside the project |
 | `NEXTRS-DOC-409` | `NEXT_DEPLOYMENT_ID` required at runtime | Set it and pass `--js-env NEXT_DEPLOYMENT_ID` |
 | `NEXTRS-DOC-413`, `-414`, `-415` | External rewrites, remote images or `fetch` need `--net-allow` | Add `--net-allow <host>` per destination (`--net-allow-addr` for private addresses) |
 | `NEXTRS-DOC-307` | Node.js API usage not fully analyzed | Exercise every server route under `nextrs start --js-runtime embedded-v8` and look for `NextRSUnsupportedError` |

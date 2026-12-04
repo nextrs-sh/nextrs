@@ -362,6 +362,46 @@ fn invalid_runtime_options_are_reported_as_start_would_refuse_them() {
 }
 
 #[test]
+fn load_env_is_checked_without_reporting_values() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    write(
+        &dir.join(".env.production"),
+        "DATABASE_URL=postgres://app:hunter2@db/app\n",
+    );
+    let report = run(&dir, &["--load-env"]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "NEXTRS-DOC-407")
+        .unwrap();
+    assert_eq!(finding.level, Level::Pass);
+    assert!(
+        finding.message.contains(".env.production"),
+        "{}",
+        finding.message
+    );
+    assert!(!render::json(&report).contains("hunter2"));
+    // A file linked out of the project would stop nextrs start --load-env.
+    let outside = scratch(None);
+    write(&outside.join("secrets.env"), "TOKEN=s3cret\n");
+    std::os::unix::fs::symlink(outside.join("secrets.env"), dir.join(".env")).unwrap();
+    let report = run(&dir, &["--load-env"]);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "NEXTRS-DOC-407")
+        .unwrap();
+    assert_eq!(finding.level, Level::Error);
+    assert!(
+        finding.message.contains("outside the project"),
+        "{}",
+        finding.message
+    );
+    assert!(!render::json(&report).contains("s3cret"));
+}
+
+#[test]
 fn env_files_are_reported_by_name_only() {
     let dir = scratch(Some("next-16.4.3-default"));
     installed(&dir, "16.4.3");
