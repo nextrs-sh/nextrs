@@ -89,6 +89,14 @@ enum Command {
         /// must be regular files inside the project. Off by default.
         #[arg(long)]
         load_env: bool,
+        /// Let JavaScript read the project files the build's output file
+        /// traces (*.nft.json) list as read at runtime, such as a font a
+        /// next/og route reads from the project: single regular data files
+        /// (fonts, images, documents, data, certificates) inside the
+        /// project only; never directories, env files, dotfiles, private
+        /// keys, code or configuration formats. Off by default.
+        #[arg(long)]
+        allow_traced_files: bool,
         #[command(flatten)]
         limits: LimitArgs,
         #[command(flatten)]
@@ -1167,6 +1175,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             js_runtime,
             js_env,
             load_env,
+            allow_traced_files,
             limits,
             resources,
             net,
@@ -1177,6 +1186,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if load_env && js_runtime == JsRuntime::None {
                 tracing::warn!(
                     "--load-env has no effect without --js-runtime embedded-v8 (no JavaScript runs)"
+                );
+            }
+            if allow_traced_files && js_runtime == JsRuntime::None {
+                tracing::warn!(
+                    "--allow-traced-files has no effect without --js-runtime embedded-v8 (no JavaScript runs)"
                 );
             }
             let memory = limits.memory()?;
@@ -1302,6 +1316,20 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     config.network = network;
                     config.cache = cache.config(config.fs_policy().read_roots())?;
+                    if allow_traced_files {
+                        // Computed once: what is logged is what the read
+                        // policy grants. Never anything in a cache directory.
+                        let excluded: Vec<PathBuf> = config
+                            .cache
+                            .as_ref()
+                            .and_then(|c| c.dir.clone())
+                            .into_iter()
+                            .chain(image_options.cache.dir.clone())
+                            .collect();
+                        let grants = config.traced_file_grants(&excluded);
+                        report_traced_files(&config.project_dir, &grants);
+                        config.traced_files = Some(grants);
+                    }
                     match &config.cache {
                         Some(cache) => tracing::info!(
                             persistent = cache.dir.is_some(),
@@ -1758,6 +1786,59 @@ fn load_env_files(
         );
     }
     Ok(loaded.env)
+}
+
+/// What `--allow-traced-files` grants and refuses (paths relative to the
+/// project, never contents): a summary at info, every path at debug.
+fn report_traced_files(project_dir: &Path, grants: &nextrs_runtime::TracedGrants) {
+    let relative = |path: &Path| {
+        path.strip_prefix(project_dir)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let shown: Vec<String> = grants
+        .files
+        .iter()
+        .take(10)
+        .map(|f| relative(&f.path))
+        .collect();
+    tracing::info!(
+        files = grants.files.len(),
+        first = %shown.join(", "),
+        "--allow-traced-files: project files listed in the build's traces are readable \
+         (all of them at debug level)"
+    );
+    for file in &grants.files {
+        tracing::debug!(file = %relative(&file.path), "--allow-traced-files: granted");
+    }
+    if grants.files.len() > 100 {
+        tracing::warn!(
+            files = grants.files.len(),
+            "--allow-traced-files: the build's traces list many project files; check that \
+             each may be read by server code (RUST_LOG=nextrs=debug lists them)"
+        );
+    }
+    if !grants.refused.is_empty() {
+        let shown: Vec<String> = grants
+            .refused
+            .iter()
+            .take(10)
+            .map(|(p, reason)| format!("{} ({reason})", relative(p)))
+            .collect();
+        tracing::warn!(
+            refused = grants.refused.len(),
+            first = %shown.join(", "),
+            "--allow-traced-files: traced project files not granted"
+        );
+    }
+    if grants.over_limit > 0 {
+        tracing::warn!(
+            not_examined = grants.over_limit,
+            limit = nextrs_runtime::MAX_TRACED_GRANTS,
+            "--allow-traced-files: more traced files than the limit; the rest are not readable"
+        );
+    }
 }
 
 /// The warning `nextrs start` logs when the project has `.env` files that

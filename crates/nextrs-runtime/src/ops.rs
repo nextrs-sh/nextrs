@@ -580,12 +580,16 @@ fn op_nextrs_fault(state: &mut OpState, #[string] kind: &str) -> Result<(), JsEr
     }
 }
 
-fn fs_error(denied: FsDenied, syscall: &str, path: &str) -> JsErrorBox {
+fn fs_error(policy: &FsPolicy, denied: FsDenied, syscall: &str, path: &str) -> JsErrorBox {
     let reason = match denied {
         FsDenied::OutsideRoots => "permission denied (outside NextRS read roots)",
         FsDenied::NotFound => "no such file or directory",
     };
-    JsErrorBox::generic(format!("{denied}: {reason}, {syscall} '{path}'"))
+    let hint = match (&denied, policy.refusal_hint(path)) {
+        (FsDenied::OutsideRoots, Some(hint)) => format!(" ({hint})"),
+        _ => String::new(),
+    };
+    JsErrorBox::generic(format!("{denied}: {reason}, {syscall} '{path}'{hint}"))
 }
 
 fn io_error(error: &std::io::Error, syscall: &str, path: &str) -> JsErrorBox {
@@ -602,10 +606,10 @@ fn io_error(error: &std::io::Error, syscall: &str, path: &str) -> JsErrorBox {
 #[op2]
 #[buffer]
 fn op_nextrs_fs_read(state: &mut OpState, #[string] path: &str) -> Result<Vec<u8>, JsErrorBox> {
-    let resolved = state
-        .borrow::<FsPolicy>()
+    let policy = state.borrow::<FsPolicy>();
+    let resolved = policy
         .resolve_read(path)
-        .map_err(|denied| fs_error(denied, "open", path))?;
+        .map_err(|denied| fs_error(policy, denied, "open", path))?;
     std::fs::read(&resolved).map_err(|error| io_error(&error, "open", path))
 }
 
@@ -707,10 +711,11 @@ fn op_nextrs_fs_stat(
     state: &mut OpState,
     #[string] path: &str,
 ) -> Result<Option<StatInfo>, JsErrorBox> {
-    let resolved = match state.borrow::<FsPolicy>().resolve_read(path) {
+    let policy = state.borrow::<FsPolicy>();
+    let resolved = match policy.resolve_read(path) {
         Ok(resolved) => resolved,
         Err(FsDenied::NotFound) => return Ok(None),
-        Err(denied) => return Err(fs_error(denied, "stat", path)),
+        Err(denied) => return Err(fs_error(policy, denied, "stat", path)),
     };
     let metadata = std::fs::metadata(&resolved).map_err(|error| io_error(&error, "stat", path))?;
     let mtime_ms = metadata
@@ -733,10 +738,10 @@ fn op_nextrs_fs_readdir(
     state: &mut OpState,
     #[string] path: &str,
 ) -> Result<Vec<(String, bool)>, JsErrorBox> {
-    let resolved = state
-        .borrow::<FsPolicy>()
+    let policy = state.borrow::<FsPolicy>();
+    let resolved = policy
         .resolve_read(path)
-        .map_err(|denied| fs_error(denied, "scandir", path))?;
+        .map_err(|denied| fs_error(policy, denied, "scandir", path))?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(&resolved).map_err(|e| io_error(&e, "scandir", path))? {
         let entry = entry.map_err(|e| io_error(&e, "scandir", path))?;
@@ -750,11 +755,11 @@ fn op_nextrs_fs_readdir(
 #[op2]
 #[string]
 fn op_nextrs_fs_realpath(state: &mut OpState, #[string] path: &str) -> Result<String, JsErrorBox> {
-    state
-        .borrow::<FsPolicy>()
+    let policy = state.borrow::<FsPolicy>();
+    policy
         .resolve_read(path)
         .map(|p| p.to_string_lossy().into_owned())
-        .map_err(|denied| fs_error(denied, "realpath", path))
+        .map_err(|denied| fs_error(policy, denied, "realpath", path))
 }
 
 #[op2]

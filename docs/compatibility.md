@@ -266,10 +266,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   image size, and the same PNG bytes as `next start` without `sharp`.
   `sharp` is a native addon and is not loaded; where `next start` uses it,
   its PNG bytes differ. Fonts and images the route reads must be in
-  `node_modules` or the build output: Next's documented pattern of reading
-  a font from the project (`readFile(join(process.cwd(), "assets/…"))`)
-  fails when the route runs (fetch the font instead, with a `--net-allow`
-  rule for its host). `nextrs doctor` lists these routes
+  `node_modules` or the build output, unless `--allow-traced-files` is on:
+  Next's documented pattern of reading a font from the project
+  (`readFile(join(process.cwd(), "assets/…"))`) fails when the route runs
+  without it (fetch the font instead, with a `--net-allow` rule for its
+  host). With it, files the build's output file traces list are readable
+  (see [configuration.md](configuration.md)). `nextrs doctor` lists these routes
   (`NEXTRS-DOC-225`).
 - **`.env` files:** `next start` loads `.env`, `.env.production` and their
   `.local` variants at runtime; NextRS does so only with `--load-env`. With
