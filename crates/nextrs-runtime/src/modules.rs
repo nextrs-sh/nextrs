@@ -62,7 +62,7 @@ pub fn cache_handler_files(dist_dir: &Path) -> Vec<CacheHandlerFile> {
 ///
 /// Local modules are found through `require("./…")` / `require("../…")`
 /// calls with a literal path, resolved in the order the runtime's own
-/// `require` resolves them (the path, then `.js`, `.json`, `.cjs`; not
+/// `require` resolves them (the path, then `.js`, `.json`; not
 /// directories, see [`resolve_local`]). A module is granted only
 /// when Next's output file tracing also lists it (`*.nft.json`: the build's
 /// tracer parses the modules, so a `require` in a comment or a string is
@@ -146,14 +146,14 @@ pub fn handler_read_files(
 }
 
 /// The file a relative `require` names, in the order the runtime's
-/// `require` tries files (`02_node.js` `resolvePath`: the path, then `.js`,
-/// `.json`, `.cjs`; native addons are refused). Directories are not
+/// `require` tries files (Node's: the path, then `.js`, `.json`; native
+/// addons are refused). Directories are not
 /// resolved: the runtime's `require` stats a directory before reading its
 /// `package.json` `main` or `index`, and the read policy grants single
 /// files, so a handler's `require("./dir")` fails at startup whatever is
 /// granted here (require the file instead).
 fn resolve_local(base: &Path) -> Option<PathBuf> {
-    const EXTENSIONS: [&str; 3] = [".js", ".json", ".cjs"];
+    const EXTENSIONS: [&str; 2] = [".js", ".json"];
     let is_file = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
     if is_file(base) {
         return Some(base.to_path_buf());

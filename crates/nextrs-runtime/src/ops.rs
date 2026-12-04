@@ -152,6 +152,7 @@ deno_core::extension!(
         op_nextrs_fs_readdir,
         op_nextrs_fs_realpath,
         op_nextrs_esm_builtins,
+        op_nextrs_resolve_require,
         op_nextrs_esm_lexer_source,
         op_nextrs_esm_format,
         op_nextrs_esm_mark_module,
@@ -615,6 +616,29 @@ fn op_nextrs_esm_builtins(state: &mut OpState, #[serde] names: Vec<String>) {
     state
         .borrow::<Rc<crate::esm::resolve::Resolver>>()
         .set_builtins(names);
+}
+
+/// `require()`'s resolution (Node 22's `Module._resolveFilename` after the
+/// built-in check): the real path, or "" when nothing matches (the caller
+/// throws MODULE_NOT_FOUND). `parent` is the requiring module's
+/// file ("" for none); `paths` and `extensions` are what the JavaScript
+/// side's `Module._resolveLookupPaths` and `Module._extensions` give.
+#[op2]
+#[string]
+fn op_nextrs_resolve_require(
+    state: &mut OpState,
+    #[string] request: String,
+    #[string] parent: String,
+    #[serde] paths: Vec<String>,
+    #[serde] extensions: Vec<String>,
+) -> Result<String, JsErrorBox> {
+    let resolver = state.borrow::<Rc<crate::esm::resolve::Resolver>>().clone();
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    let parent = (!parent.is_empty()).then(|| std::path::PathBuf::from(parent));
+    resolver
+        .resolve_require(&request, parent.as_deref(), &paths, &extensions)
+        .map(|found| found.map_or_else(String::new, |path| path.to_string_lossy().into_owned()))
+        .map_err(JsErrorBox::from_err)
 }
 
 /// The vendored cjs-module-lexer's source, for the bootstrap to compile on

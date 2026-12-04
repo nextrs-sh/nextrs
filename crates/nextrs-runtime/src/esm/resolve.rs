@@ -1011,6 +1011,319 @@ impl Resolver {
     }
 }
 
+/// CommonJS resolution: Node 22's `Module._resolveFilename` after its
+/// built-in check (`lib/internal/modules/cjs/loader.js`). The JavaScript
+/// side (02_node.js) keeps Node's patchable entry points
+/// (`Module._resolveFilename`, `_resolveLookupPaths`, `_nodeModulePaths`)
+/// and passes the lookup paths and registered extensions; this does the
+/// rest: package `imports` (`#…`), self-reference, then `_findPath`
+/// (`exports` of each `node_modules` candidate, the file, its extensions,
+/// a directory's `package.json` `main` and `index`). Reads go through the
+/// read policy like `import`: a path outside the read roots is absent.
+impl Resolver {
+    /// The real path `request` names, or `None` when nothing matches
+    /// (the caller throws Node's `MODULE_NOT_FOUND` with the require
+    /// stack). Coded errors (`ERR_PACKAGE_PATH_NOT_EXPORTED`, …) are
+    /// Node's.
+    pub(crate) fn resolve_require(
+        &self,
+        request: &str,
+        parent: Option<&Path>,
+        paths: &[PathBuf],
+        extensions: &[String],
+    ) -> Result<Option<PathBuf>, ModuleError> {
+        bump(&self.counters.resolutions);
+        let parent_url = parent.and_then(|p| ModuleSpecifier::from_file_path(p).ok());
+        if request.starts_with('#')
+            && let Some(base) = &parent_url
+            && let Some(scope) = self.package_scope(base)?
+            && scope.imports.is_some()
+        {
+            let resolved = self
+                .imports_resolve(request, base, Mode::Require)
+                .map_err(|e| cjs_not_found(e, request))?;
+            return self.finalize_require(&resolved, &scope.url, base).map(Some);
+        }
+        if let Some(base) = &parent_url
+            && let Some(scope) = self.package_scope(base)?
+            && scope.exports.is_some()
+            && let Some(name) = scope.name.as_deref()
+        {
+            let expansion = if request == name {
+                Some(".".to_owned())
+            } else {
+                request
+                    .strip_prefix(name)
+                    .filter(|rest| rest.starts_with('/'))
+                    .map(|rest| format!(".{rest}"))
+            };
+            if let Some(expansion) = expansion {
+                let resolved = self
+                    .exports_resolve(&scope, &expansion, base, Mode::Require)
+                    .map_err(|e| cjs_not_found(e, request))?;
+                return self.finalize_require(&resolved, &scope.url, base).map(Some);
+            }
+        }
+        self.find_path(request, paths, extensions)
+    }
+
+    /// Node's `Module._findPath`.
+    fn find_path(
+        &self,
+        request: &str,
+        paths: &[PathBuf],
+        extensions: &[String],
+    ) -> Result<Option<PathBuf>, ModuleError> {
+        let absolute = request.starts_with('/');
+        let root = [PathBuf::new()];
+        let paths = if absolute { &root[..] } else { paths };
+        let trailing_slash = request.ends_with('/')
+            || request == "."
+            || request == ".."
+            || request.ends_with("/.")
+            || request.ends_with("/..");
+        // A relative request that leaves its directory may name a path
+        // through one that does not exist (`./missing/../x`).
+        let inside_path = !(is_relative(request) && normalize_relative(request).starts_with(".."));
+        for current in paths {
+            // Node skips a lookup path that is not a directory. One outside
+            // the read roots is not known to be absent: a directory holding
+            // single granted files (a custom cache handler's) is outside
+            // them. Its files are still probed one by one through the
+            // policy, so nothing ungranted becomes visible.
+            if inside_path
+                && !current.as_os_str().is_empty()
+                && !matches!(self.kind(current), Kind::Dir | Kind::Outside)
+            {
+                continue;
+            }
+            if !absolute && let Some(found) = self.require_exports(current, request)? {
+                return Ok(Some(found));
+            }
+            let base = resolve_path(current, request);
+            let kind = self.kind(&base);
+            let mut found = None;
+            if !trailing_slash {
+                if let Kind::File(real) = &kind {
+                    found = Some(real.clone());
+                }
+                if found.is_none() {
+                    found = self.try_extensions(&base, extensions);
+                }
+            }
+            if found.is_none() && kind == Kind::Dir {
+                found = self.try_package(&base, extensions, request)?;
+            }
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Node's `resolveExports`: a `node_modules` candidate whose package
+    /// has `exports` resolves through them only.
+    fn require_exports(&self, dir: &Path, request: &str) -> Result<Option<PathBuf>, ModuleError> {
+        let Some((name, expansion)) = exports_pattern(request) else {
+            return Ok(None);
+        };
+        let package_dir = resolve_path(dir, name);
+        let Ok(dir_url) = ModuleSpecifier::from_directory_path(&package_dir) else {
+            return Ok(None);
+        };
+        let Some(package) = self.package_json(&dir_url)? else {
+            return Ok(None);
+        };
+        if package.exports.is_none() {
+            return Ok(None);
+        }
+        let resolved = self
+            .exports_resolve(
+                &package,
+                &format!(".{expansion}"),
+                &package.url,
+                Mode::Require,
+            )
+            .map_err(|e| cjs_not_found(e, request))?;
+        self.finalize_require(&resolved, &package.url, &package.url)
+            .map(Some)
+    }
+
+    /// Node's `finalizeEsmResolution` for `require`: the target must be an
+    /// existing file (its real path).
+    fn finalize_require(
+        &self,
+        resolved: &ModuleSpecifier,
+        package: &ModuleSpecifier,
+        base: &ModuleSpecifier,
+    ) -> Result<PathBuf, ModuleError> {
+        let lower = resolved.path().to_ascii_lowercase();
+        if lower.contains("%2f") || lower.contains("%5c") {
+            let mut e = invalid_specifier(
+                resolved.as_str(),
+                "must not include encoded \"/\" or \"\\\" characters",
+                base,
+            );
+            // Node sets MODULE_NOT_FOUND on this one.
+            e.code = "MODULE_NOT_FOUND";
+            return Err(e);
+        }
+        if resolved.scheme() != "file" {
+            return Err(error(
+                "ERR_INVALID_URL_SCHEME",
+                "The URL must be of scheme file",
+            ));
+        }
+        let file = url_path(resolved);
+        match self.kind(&file) {
+            Kind::File(real) => Ok(real),
+            _ => Err(error(
+                "MODULE_NOT_FOUND",
+                format!(
+                    "Cannot find module '{}' imported from {}",
+                    file.display(),
+                    url_path(package).display()
+                ),
+            )),
+        }
+    }
+
+    /// Node's `tryPackage`: a directory's `main`, then its `index`.
+    fn try_package(
+        &self,
+        dir: &Path,
+        extensions: &[String],
+        request: &str,
+    ) -> Result<Option<PathBuf>, ModuleError> {
+        let main = match ModuleSpecifier::from_directory_path(dir) {
+            Ok(url) => self
+                .package_json(&url)?
+                .and_then(|p| p.main.clone())
+                .filter(|m| !m.is_empty()),
+            Err(_) => None,
+        };
+        let index = |this: &Self| this.try_extensions(&dir.join("index"), extensions);
+        let Some(main) = main else {
+            return Ok(index(self));
+        };
+        let file = resolve_path(dir, &main);
+        let found = self
+            .try_file(&file)
+            .or_else(|| self.try_extensions(&file, extensions))
+            .or_else(|| self.try_extensions(&file.join("index"), extensions))
+            .or_else(|| index(self));
+        match found {
+            Some(found) => Ok(Some(found)),
+            None => Err(error(
+                "MODULE_NOT_FOUND",
+                format!(
+                    "Cannot find module '{}'. Please verify that the package.json has a valid \
+                     \"main\" entry (requiring '{request}')",
+                    file.display()
+                ),
+            )),
+        }
+    }
+
+    fn try_file(&self, path: &Path) -> Option<PathBuf> {
+        match self.kind(path) {
+            Kind::File(real) => Some(real),
+            _ => None,
+        }
+    }
+
+    fn try_extensions(&self, base: &Path, extensions: &[String]) -> Option<PathBuf> {
+        extensions.iter().find_map(|extension| {
+            let mut name = base.as_os_str().to_owned();
+            name.push(extension);
+            self.try_file(Path::new(&name))
+        })
+    }
+}
+
+/// An `exports` resolution error as `require` reports it: Node turns a
+/// missing target into `MODULE_NOT_FOUND` naming the request.
+fn cjs_not_found(error: ModuleError, request: &str) -> ModuleError {
+    if error.code == "ERR_MODULE_NOT_FOUND" {
+        return self::error(
+            "MODULE_NOT_FOUND",
+            format!("Cannot find module '{request}'"),
+        );
+    }
+    error
+}
+
+/// Node's `EXPORTS_PATTERN`
+/// (`/^((?:@[^/\\%]+\/)?[^./\\%][^/\\%]*)(\/.*)?$/`): a package name and
+/// the rest of the request.
+fn exports_pattern(request: &str) -> Option<(&str, &str)> {
+    let bad = |c: char| c == '/' || c == '\\' || c == '%';
+    let mut name_end = 0;
+    let rest = if let Some(scoped) = request.strip_prefix('@') {
+        let slash = scoped.find('/')?;
+        if slash == 0 || scoped[..slash].contains(['\\', '%']) {
+            return None;
+        }
+        name_end = 1 + slash + 1;
+        &request[name_end..]
+    } else {
+        request
+    };
+    let first = rest.chars().next()?;
+    if first == '.' || bad(first) {
+        return None;
+    }
+    let length = rest.find(bad).unwrap_or(rest.len());
+    let name_end = name_end + length;
+    let expansion = &request[name_end..];
+    if !expansion.is_empty() && !expansion.starts_with('/') {
+        return None;
+    }
+    Some((&request[..name_end], expansion))
+}
+
+/// Node's `path.resolve(dir, request)` for an absolute `dir` (or none):
+/// joined and normalized lexically, without a trailing slash.
+fn resolve_path(dir: &Path, request: &str) -> PathBuf {
+    let joined = if request.starts_with('/') || dir.as_os_str().is_empty() {
+        PathBuf::from(request)
+    } else {
+        dir.join(request)
+    };
+    let mut out = PathBuf::from("/");
+    for component in joined.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::Normal(part) => out.push(part),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `path.normalize` of a relative request (only whether it starts with
+/// `..` matters).
+fn normalize_relative(request: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut up = 0;
+    for part in request.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    up += 1;
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut out = "../".repeat(up);
+    out.push_str(&parts.join("/"));
+    out
+}
+
 fn bump(counter: &Cell<u64>) {
     counter.set(counter.get() + 1);
 }
@@ -1424,6 +1737,91 @@ mod tests {
         let _ = corpus;
     }
 
+    /// Node's `Module._nodeModulePaths` (the JavaScript side computes it).
+    fn node_module_paths(from: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut dir = Some(from);
+        while let Some(d) = dir {
+            if d.file_name().is_some_and(|n| n != "node_modules") {
+                out.push(d.join("node_modules"));
+            }
+            dir = d.parent();
+        }
+        out.push(PathBuf::from("/node_modules"));
+        out
+    }
+
+    /// The resolver's require mode gives Node 22.20's answer for every
+    /// `require` case of the corpus (built-ins and lookup paths as
+    /// 02_node.js computes them, extensions `.js`, `.json`, `.node`).
+    #[test]
+    fn require_resolution_matches_node() {
+        let (tree, _) = corpus_tree("corpus-require");
+        let root = &tree.0;
+        let expected: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/esm/resolution.expected.json"
+        ))
+        .unwrap();
+        let resolver = Resolver::new(FsPolicy::new([root.clone()]), root.clone());
+        resolver.set_builtins(node_builtins());
+        let extensions = [".js".to_owned(), ".json".to_owned(), ".node".to_owned()];
+        let builtin = |request: &str| -> Option<Value> {
+            let (name, prefixed) = match request.strip_prefix("node:") {
+                Some(name) => (name, true),
+                None => (request, false),
+            };
+            let known = builtin_exports::EXPORTS.iter().any(|(n, _)| *n == name);
+            match (known, prefixed) {
+                (true, true) => Some(json!({ "resolved": format!("node:{name}") })),
+                (true, false) if !builtin_exports::PREFIX_ONLY.contains(&name) => {
+                    Some(json!({ "resolved": format!("node:{name}") }))
+                }
+                // require.resolve of an unknown `node:` name looks for a
+                // file (require() itself refuses it first, in Module._load).
+                _ => None,
+            }
+        };
+        let mut compared = 0;
+        let mut mismatches = Vec::new();
+        for case in expected["results"].as_array().unwrap() {
+            if case["mode"] != "require" {
+                continue;
+            }
+            let from = root.join(case["from"].as_str().unwrap());
+            let request = case["specifier"].as_str().unwrap();
+            let dir = from.parent().unwrap();
+            let got = builtin(request).unwrap_or_else(|| {
+                let paths = if is_relative(request) {
+                    vec![dir.to_path_buf()]
+                } else {
+                    node_module_paths(dir)
+                };
+                match resolver.resolve_require(request, Some(&from), &paths, &extensions) {
+                    Ok(Some(path)) => json!({ "resolved": path.strip_prefix(root).unwrap().display().to_string() }),
+                    Ok(None) => json!({ "code": "MODULE_NOT_FOUND" }),
+                    Err(e) => json!({ "code": e.code }),
+                }
+            });
+            let mut want = case.clone();
+            let want = want.as_object_mut().unwrap();
+            want.retain(|k, _| k == "resolved" || k == "code");
+            compared += 1;
+            if got != Value::Object(want.clone()) {
+                mismatches.push(format!(
+                    "{request:?} from {}: node {want:?}, nextrs {got}",
+                    case["from"]
+                ));
+            }
+        }
+        assert!(compared > 100, "{compared}");
+        assert!(
+            mismatches.is_empty(),
+            "{}\n{} mismatches",
+            mismatches.join("\n"),
+            mismatches.len()
+        );
+    }
+
     /// Read-policy cases Node has no equivalent for: the roots are the
     /// application output and its packages only.
     #[test]
@@ -1499,6 +1897,78 @@ mod tests {
             error.message
         );
         assert_eq!(code("node:fs"), "node:fs");
+    }
+
+    /// require() reads through the policy too: what lies outside the read
+    /// roots is absent, through links, `..`, absolute paths, package
+    /// `main` and `exports` alike.
+    #[test]
+    fn require_resolution_stays_inside_the_read_roots() {
+        let (tree, _) = corpus_tree("policy-require");
+        let root = &tree.0;
+        let outside = root.join("outside");
+        std::fs::create_dir_all(outside.join("lib")).unwrap();
+        std::fs::write(outside.join("secret.js"), "module.exports = 1;\n").unwrap();
+        std::fs::write(outside.join("lib/index.js"), "").unwrap();
+        std::fs::write(
+            outside.join("package.json"),
+            r#"{"name":"evil","main":"secret.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("node_modules/evil")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/escaper")).unwrap();
+        std::fs::write(
+            root.join("node_modules/escaper/package.json"),
+            r#"{"name":"escaper","main":"../../outside/secret.js"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("node_modules/exp")).unwrap();
+        std::fs::write(
+            root.join("node_modules/exp/package.json"),
+            r#"{"name":"exp","exports":{"./*":"./*"}}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("secret.js"),
+            root.join("node_modules/exp/s.js"),
+        )
+        .unwrap();
+        let resolver = Resolver::new(
+            FsPolicy::new([root.join("app"), root.join("node_modules")]),
+            root.join("app"),
+        );
+        let parent = root.join("app/a.mjs");
+        let modules = node_module_paths(&root.join("app"));
+        let extensions = [".js".to_owned(), ".json".to_owned(), ".node".to_owned()];
+        for request in [
+            "../outside/secret",
+            "../.env",
+            "evil",
+            "evil/secret.js",
+            "escaper",
+            "/etc/passwd",
+            "../../../../../../../etc/passwd",
+        ] {
+            let paths = if is_relative(request) {
+                vec![root.join("app")]
+            } else {
+                modules.clone()
+            };
+            let got = resolver.resolve_require(request, Some(&parent), &paths, &extensions);
+            assert!(
+                matches!(got, Ok(None))
+                    || got.as_ref().is_err_and(|e| e.code == "MODULE_NOT_FOUND"),
+                "{request}: {got:?}"
+            );
+        }
+        let got = resolver.resolve_require("exp/s.js", Some(&parent), &modules, &extensions);
+        assert!(got.is_err(), "{got:?}");
+        // A file inside resolves.
+        assert!(matches!(
+            resolver.resolve_require("./b.mjs", Some(&parent), &[root.join("app")], &extensions),
+            Ok(Some(_))
+        ));
     }
 
     #[test]

@@ -815,14 +815,13 @@ async fn a_replaced_isolate_starts_with_an_empty_graph() {
     executor.shutdown();
 }
 
-/// Diagnostic for the CommonJS resolution migration (a separate change):
-/// replays the corpus's `require` cases (Node 22.20's answers,
-/// tests/fixtures/esm/resolution.expected.json) through the runtime's
-/// current JavaScript `require.resolve` and prints every divergence.
-/// Run with `--ignored --nocapture`.
+/// require() resolves as Node 22.20 does: the corpus's `require` cases
+/// (Node's answers, tests/fixtures/esm/resolution.expected.json) through
+/// the runtime's own `createRequire(...).resolve`, end to end (the
+/// JavaScript entry points and the Rust resolver). Before the CommonJS
+/// loader used the shared resolver, 31 of them differed.
 #[tokio::test]
-#[ignore]
-async fn commonjs_resolution_corpus_report() {
+async fn commonjs_resolution_matches_node() {
     let corpus: Value = serde_json::from_str(include_str!("fixtures/esm/tree.json")).unwrap();
     let expected: Value =
         serde_json::from_str(include_str!("fixtures/esm/resolution.expected.json")).unwrap();
@@ -898,10 +897,7 @@ async fn commonjs_resolution_corpus_report() {
             );
         }
     }
-    println!(
-        "{divergent} of {} require cases diverge from Node 22.20",
-        cases.len()
-    );
     executor.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(divergent, 0, "of {} require cases", cases.len());
 }

@@ -1350,138 +1350,12 @@
   const stripBOM = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   const readText = (file) => stripBOM(decoder.decode(readBytes(file)));
 
-  // The build output does not change while the runtime runs.
-  const statCache = new Map();
-  function kind(file) {
-    if (!statCache.has(file)) {
-      let info = null;
-      try {
-        info = ops.op_nextrs_fs_stat(file);
-      } catch {
-        // Outside the read roots: resolution treats it as absent.
-      }
-      statCache.set(file, info?.kind ?? null);
-    }
-    return statCache.get(file);
-  }
-
-  const packageJsonCache = new Map();
-  function readPackageJson(dir) {
-    const file = path.join(dir, "package.json");
-    if (!packageJsonCache.has(file)) {
-      packageJsonCache.set(file, kind(file) === "file" ? JSON.parse(readText(file)) : null);
-    }
-    return packageJsonCache.get(file);
-  }
-
-  const EXTENSIONS = [".js", ".json", ".node", ".cjs"];
-  // Node 22.20's require() conditions (module-sync: require(esm) is on).
-  const CONDITIONS = ["require", "node", "module-sync", "node-addons", "default"];
-
-  function tryFile(file) {
-    return kind(file) === "file" ? file : null;
-  }
-
-  // Node resolves every module filename to its real path (Module._findPath's
-  // toRealPath; no --preserve-symlinks). A package linked into node_modules
-  // (pnpm, workspaces, output: 'standalone') then finds its own dependencies
-  // beside its real location, and one file reached through two links is one
-  // module (one React).
-  const realpathCache = new Map();
-  function toRealPath(file) {
-    if (!realpathCache.has(file)) {
-      let real = file;
-      try {
-        real = ops.op_nextrs_fs_realpath(file);
-      } catch {
-        // Unreachable for files found through the read policy; keep the path.
-      }
-      realpathCache.set(file, real);
-    }
-    return realpathCache.get(file);
-  }
-
-  function tryExtensions(base) {
-    for (const extension of EXTENSIONS) {
-      const file = tryFile(base + extension);
-      if (file) return file;
-    }
-    return null;
-  }
-
-  function tryDirectory(dir) {
-    if (kind(dir) !== "dir") return null;
-    const pkg = readPackageJson(dir);
-    if (pkg?.main) {
-      const main = path.resolve(dir, pkg.main);
-      const found = tryFile(main) ?? tryExtensions(main) ?? tryExtensions(path.join(main, "index"));
-      if (found) return found;
-    }
-    return tryExtensions(path.join(dir, "index"));
-  }
-
-  function resolvePath(base) {
-    return tryFile(base) ?? tryExtensions(base) ?? tryDirectory(base);
-  }
-
-  function resolveConditional(target) {
-    if (typeof target === "string" || target === null) return target;
-    if (Array.isArray(target)) {
-      for (const item of target) {
-        const resolved = resolveConditional(item);
-        if (resolved) return resolved;
-      }
-      return null;
-    }
-    for (const [condition, value] of Object.entries(target)) {
-      if (CONDITIONS.includes(condition)) {
-        const resolved = resolveConditional(value);
-        if (resolved !== undefined && resolved !== null) return resolved;
-      }
-    }
-    return null;
-  }
-
-  // package.json "exports" for require(): exact subpaths and "*" patterns.
-  function resolveExports(pkgDir, subpath, exports, request) {
-    const map =
-      typeof exports === "string" || Array.isArray(exports) || !Object.keys(exports).some((k) => k.startsWith("."))
-        ? { ".": exports }
-        : exports;
-    let target = null;
-    if (Object.hasOwn(map, subpath)) {
-      target = resolveConditional(map[subpath]);
-    } else {
-      let best = null;
-      for (const key of Object.keys(map)) {
-        const star = key.indexOf("*");
-        if (star === -1) continue;
-        const prefix = key.slice(0, star);
-        const suffix = key.slice(star + 1);
-        if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= key.length - 1) {
-          if (!best || prefix.length > best.prefix.length) best = { key, prefix, suffix };
-        }
-      }
-      if (best) {
-        const match = subpath.slice(best.prefix.length, subpath.length - best.suffix.length);
-        const resolved = resolveConditional(map[best.key]);
-        target = resolved && resolved.replaceAll("*", match);
-      }
-    }
-    if (!target) {
-      throw nodeError(`Package subpath '${subpath}' is not defined by "exports" in ${pkgDir}/package.json`, {
-        code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
-        request,
-      });
-    }
-    return path.resolve(pkgDir, target);
-  }
-
-  function splitPackage(request) {
-    const parts = request.split("/");
-    const nameLength = request.startsWith("@") ? 2 : 1;
-    return { name: parts.slice(0, nameLength).join("/"), subpath: `.${parts.length > nameLength ? "/" + parts.slice(nameLength).join("/") : ""}` };
-  }
+  // Resolution of require() is Node 22's, in the runtime's module resolver
+  // (src/esm/resolve.rs, shared with import): op_nextrs_resolve_require
+  // does package imports, self-reference and Module._findPath through the
+  // read policy. Node's patchable entry points stay here.
+  const isRelativeRequest = (request) =>
+    request === "." || request === ".." || request.startsWith("./") || request.startsWith("../");
 
   function nodeModulePaths(from) {
     const out = [];
@@ -1494,7 +1368,13 @@
 
   const BUILTINS = new Map();
   const builtinCache = new Map();
-  const isBuiltin = (request) => BUILTINS.has(String(request).replace(/^node:/, ""));
+  // Built-ins that exist only with the node: scheme (Node's
+  // canBeRequiredWithoutScheme): require("test") is a package.
+  const SCHEME_ONLY = new Set(["sea", "sqlite", "test", "test/reporters"]);
+  const isBuiltin = (request) => {
+    const id = String(request);
+    return id.startsWith("node:") ? BUILTINS.has(id.slice(5)) : BUILTINS.has(id) && !SCHEME_ONLY.has(id);
+  };
 
   function loadBuiltin(request) {
     const name = request.replace(/^node:/, "");
@@ -1526,9 +1406,10 @@
     load(filename) {
       this.filename = filename;
       this.paths = Module._nodeModulePaths(path.dirname(filename));
-      const extension = path.extname(filename);
-      const loader = Module._extensions[extension] ?? Module._extensions[".js"];
-      loader(this, filename);
+      // Node: .mjs is always an ES module; otherwise the longest registered
+      // extension's loader, else .js's (which loads .cjs as CommonJS).
+      if (filename.endsWith(".mjs")) requireModule(this, filename);
+      else Module._extensions[findLongestRegisteredExtension(filename)](this, filename);
       this.loaded = true;
     }
 
@@ -1547,33 +1428,42 @@
       return fn.call(this.exports, this.exports, makeRequire(this), this, filename, path.dirname(filename));
     }
 
-    static _resolveFilename(request, parent, _isMain, _options) {
+    static _resolveFilename(request, parent, _isMain, options) {
       if (isBuiltin(request)) return request;
-      const fromDir = parent?.filename ? path.dirname(parent.filename) : boot.projectDir;
-      let resolved = null;
-      if (request.startsWith("./") || request.startsWith("../") || request === "." || request === ".." || request.startsWith("/")) {
-        resolved = resolvePath(path.resolve(fromDir, request));
-      } else {
-        const { name, subpath } = splitPackage(request);
-        for (const dir of parent?.paths?.length ? parent.paths : nodeModulePaths(fromDir)) {
-          const pkgDir = path.join(dir, name);
-          if (kind(pkgDir) !== "dir") continue;
-          const pkg = readPackageJson(pkgDir);
-          if (pkg?.exports !== undefined && pkg.exports !== null) {
-            resolved = tryFile(resolveExports(pkgDir, subpath, pkg.exports, request));
-          } else {
-            resolved = resolvePath(path.join(pkgDir, subpath));
-          }
-          if (resolved) break;
+      let paths;
+      if (typeof options === "object" && options !== null && options.paths !== undefined) {
+        if (!Array.isArray(options.paths)) {
+          throw nodeError(`The property 'options.paths' is invalid. Received ${String(options.paths)}`, { code: "ERR_INVALID_ARG_VALUE" });
         }
+        if (request.startsWith("./") || request.startsWith("../")) {
+          paths = options.paths.map((base) => path.resolve(boot.projectDir, base));
+        } else {
+          const fakeParent = new Module("", null);
+          paths = [];
+          for (const base of options.paths) {
+            fakeParent.paths = Module._nodeModulePaths(path.resolve(boot.projectDir, base));
+            for (const lookup of Module._resolveLookupPaths(request, fakeParent)) {
+              if (!paths.includes(lookup)) paths.push(lookup);
+            }
+          }
+        }
+      } else {
+        paths = Module._resolveLookupPaths(request, parent) ?? [];
       }
-      if (!resolved) {
-        throw nodeError(`Cannot find module '${request}'\nRequire stack:\n- ${parent?.filename ?? boot.projectDir}`, {
-          code: "MODULE_NOT_FOUND",
-          requireStack: parent?.filename ? [parent.filename] : [],
-        });
-      }
-      return toRealPath(resolved);
+      const resolved = ops.op_nextrs_resolve_require(request, parent?.filename ?? "", paths, Object.keys(Module._extensions));
+      if (resolved !== "") return resolved;
+      throw nodeError(`Cannot find module '${request}'\nRequire stack:\n- ${parent?.filename ?? boot.projectDir}`, {
+        code: "MODULE_NOT_FOUND",
+        requireStack: parent?.filename ? [parent.filename] : [],
+      });
+    }
+
+    // Node's: a relative request resolves from its parent's directory,
+    // others from the parent's node_modules paths.
+    static _resolveLookupPaths(request, parent) {
+      if (isBuiltin(request)) return null;
+      if (isRelativeRequest(request)) return [parent?.filename ? path.dirname(parent.filename) : boot.projectDir];
+      return parent?.paths?.length ? [...parent.paths] : Module._nodeModulePaths(boot.projectDir);
     }
 
     static _load(request, parent, isMain) {
@@ -1629,21 +1519,36 @@
   }
   Module._cache = Object.create(null);
   Module._pathCache = Object.create(null);
+  // Node 22.20's registered extensions (what require() probes).
   Module._extensions = Object.assign(Object.create(null), {
     ".js": (module, filename) => {
       // A .js file in a "type": "module" scope is an ES module (Node's
-      // require(esm)); without a "type", _compile detects the syntax.
+      // require(esm)); without a "type", _compile detects the syntax. .cjs
+      // and other extensions without a loader are CommonJS.
       const format = ops.op_nextrs_esm_format(filename);
       if (format === "module") return requireModule(module, filename);
-      return module._compile(readText(filename), filename, format);
+      return module._compile(readText(filename), filename, format === "ambiguous" ? format : "commonjs");
     },
-    ".cjs": (module, filename) => module._compile(readText(filename), filename, "commonjs"),
     ".json": (module, filename) => {
       module.exports = JSON.parse(readText(filename));
     },
     ".node": (_module, filename) => unsupported("require", "native addon", filename),
-    ".mjs": (module, filename) => requireModule(module, filename),
   });
+
+  // Node's findLongestRegisteredExtension: `.a.b` before `.b`, dotfiles
+  // skipped, `.js` when none is registered.
+  function findLongestRegisteredExtension(filename) {
+    const name = path.basename(filename);
+    let index;
+    let start = 0;
+    while ((index = name.indexOf(".", start)) !== -1) {
+      start = index + 1;
+      if (index === 0) continue;
+      const extension = name.slice(index);
+      if (Module._extensions[extension]) return extension;
+    }
+    return ".js";
+  }
   Module.Module = Module;
   Module.wrap = (script) => `(function (exports, require, module, __filename, __dirname) { ${script}\n});`;
 
