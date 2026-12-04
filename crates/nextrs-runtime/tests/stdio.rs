@@ -24,13 +24,50 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 #[test]
 fn fs_writes_reach_stdout_and_stderr_and_no_other_descriptor() {
     let output = run_in_child("child_writes_to_stdout_and_stderr", "stdio", &[]);
-    let stdout = &output.stdout;
-    let stderr = &output.stderr;
+    let out = check_child(&output.stdout, &output.stderr, output.status);
+    // The child's streams are pipes: fsync fails with EINVAL, as in Node.
+    assert_eq!(out["fsync"]["code"], "EINVAL", "{out}");
+    assert_eq!(
+        out["fsync"]["message"], "EINVAL: invalid argument, fsync",
+        "{out}"
+    );
+    assert_eq!(out["fsyncAsync"]["code"], "EINVAL", "{out}");
+}
+
+#[test]
+fn fsync_succeeds_when_the_streams_are_files() {
+    let dir = std::env::temp_dir().join(format!("nextrs-stdio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (out_path, err_path) = (dir.join("stdout"), dir.join("stderr"));
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "child_writes_to_stdout_and_stderr",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("NEXTRS_TEST_CHILD", "stdio")
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(std::fs::File::create(&err_path).unwrap())
+        .status()
+        .unwrap();
+    let (stdout, stderr) = (
+        std::fs::read(&out_path).unwrap(),
+        std::fs::read(&err_path).unwrap(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = check_child(&stdout, &stderr, status);
+    assert_eq!(out["fsync"], json!({}), "{out}");
+    assert_eq!(out["fsyncAsync"]["code"], Value::Null, "{out}");
+}
+
+/// Checks what reached the streams and the report both runs share;
+/// returns the report.
+fn check_child(stdout: &[u8], stderr: &[u8], status: std::process::ExitStatus) -> Value {
     let text = String::from_utf8_lossy(stdout);
     assert!(
-        output.status.success(),
-        "child failed ({:?}):\n{text}\n{}",
-        output.status,
+        status.success(),
+        "child failed ({status:?}):\n{text}\n{}",
         String::from_utf8_lossy(stderr)
     );
     let report = text
@@ -101,12 +138,8 @@ fn fs_writes_reach_stdout_and_stderr_and_no_other_descriptor() {
     assert_eq!(out["asyncEbadf"]["code"], "EBADF", "{out}");
     assert_eq!(out["noCallback"]["code"], "ERR_INVALID_ARG_TYPE", "{out}");
 
-    // The child's streams are pipes: fsync fails with EINVAL, as in Node.
-    assert_eq!(out["fsync"]["code"], "EINVAL", "{out}");
-    assert_eq!(
-        out["fsync"]["message"], "EINVAL: invalid argument, fsync",
-        "{out}"
-    );
-    assert_eq!(out["fsyncAsync"]["code"], "EINVAL", "{out}");
     assert_eq!(out["fsyncEbadf"]["code"], "EBADF", "{out}");
+    assert_eq!(out["fsyncAsyncEbadf"]["code"], "EBADF", "{out}");
+    assert_eq!(out["fsyncIsAsync"], true, "{out}");
+    out
 }

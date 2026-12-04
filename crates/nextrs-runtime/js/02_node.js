@@ -601,7 +601,8 @@
   // JavaScript can use: nothing can be opened for writing, so any other
   // number is EBADF, as Node reports for a descriptor that is not open.
   // The write itself is synchronous, as process.stdout's is here; fs.write
-  // calls back on the next tick. Positional writes are not supported.
+  // calls back on the next tick, fs.fsync once the disk answers.
+  // Positional writes are not supported.
   function argTypeError(name, expected, value) {
     const received = value === null ? "null" : typeof value === "object" ? `an instance of ${value.constructor?.name ?? "Object"}` : `type ${typeof value} (${String(value)})`;
     return Object.assign(new TypeError(`The "${name}" argument must be ${expected}. Received ${received}`), { code: "ERR_INVALID_ARG_TYPE" });
@@ -684,16 +685,15 @@
       throw stdioError(error, "fsync");
     }
   };
+  // Off the isolate thread (src/stdio.rs): on a busy disk an fsync can
+  // take seconds, and Node runs it on its threadpool.
   fs.fsync = function fsync(fd, callback) {
     fd = validatedFd(fd);
     if (typeof callback !== "function") throw argTypeError("cb", "of type function", callback);
-    let failure = null;
-    try {
-      ops.op_nextrs_stdio_fsync(fd);
-    } catch (error) {
-      failure = stdioError(error, "fsync");
-    }
-    process.nextTick(callback, failure);
+    ops.op_nextrs_stdio_fsync_async(fd).then(
+      () => callback(null),
+      (error) => callback(stdioError(error, "fsync")),
+    );
   };
 
   // Callback forms of the read operations.

@@ -79,11 +79,10 @@ pub(crate) fn op_nextrs_stdio_write(
     Ok(data.len() as f64)
 }
 
-/// `fsync` of standard output (1) or error (2), after flushing Rust's
-/// buffer: succeeds when the stream is a file, and fails with `EINVAL` for
-/// a pipe or terminal, as in Node.
-#[op2(fast)]
-pub(crate) fn op_nextrs_stdio_fsync(#[smi] fd: i32) -> Result<(), JsErrorBox> {
+/// Flushes Rust's buffer of standard output (1) or error (2), then
+/// `fsync`s it: succeeds when the stream is a file, fails with `EINVAL`
+/// for a pipe or terminal, as in Node. On a file it waits for the disk.
+fn fsync(fd: i32) -> Result<(), JsErrorBox> {
     let flushed = match stdio(fd)? {
         Stdio::Out => io::stdout().lock().flush(),
         Stdio::Err => io::stderr().lock().flush(),
@@ -96,4 +95,27 @@ pub(crate) fn op_nextrs_stdio_fsync(#[smi] fd: i32) -> Result<(), JsErrorBox> {
     } else {
         Err(error(&io::Error::last_os_error()))
     }
+}
+
+/// `fs.fsyncSync`: blocks the isolate until the disk answers, as Node
+/// blocks its event loop.
+#[op2(fast)]
+pub(crate) fn op_nextrs_stdio_fsync(#[smi] fd: i32) -> Result<(), JsErrorBox> {
+    fsync(fd)
+}
+
+/// `fs.fsync`: off the isolate thread, as Node runs it on its threadpool
+/// (on a busy disk one can take seconds). One at a time per process: they
+/// sync the same streams, and waiting callers hold no thread.
+#[op2]
+pub(crate) async fn op_nextrs_stdio_fsync_async(#[smi] fd: i32) -> Result<(), JsErrorBox> {
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    stdio(fd)?;
+    let _permit = ONE
+        .acquire()
+        .await
+        .map_err(|_| JsErrorBox::generic("EIO (-5): i/o error"))?;
+    tokio::task::spawn_blocking(move || fsync(fd))
+        .await
+        .map_err(|_| JsErrorBox::generic("EIO (-5): i/o error"))?
 }

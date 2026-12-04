@@ -42,9 +42,16 @@ exports.handler = async (req, res) => {
   });
   out.asyncEbadf = await callback((cb) => fs.write(5, "x", cb));
   out.noCallback = attempt(() => fs.write(1, "x"));
-  // The child's streams are pipes: EINVAL, as Node reports for a pipe.
+  // EINVAL when the child's streams are pipes, as Node reports; success
+  // when they are files.
   out.fsync = attempt(() => fs.fsyncSync(1));
   out.fsyncAsync = await callback((cb) => fs.fsync(2, cb));
   out.fsyncEbadf = attempt(() => fs.fsyncSync(7));
+  out.fsyncAsyncEbadf = await callback((cb) => fs.fsync(7, cb));
+  let syncing = true;
+  out.fsyncIsAsync = await new Promise((resolve) => {
+    fs.fsync(1, () => resolve(!syncing));
+    syncing = false;
+  });
   res.end(JSON.stringify(out));
 };
