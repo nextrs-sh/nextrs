@@ -25,7 +25,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::clock::CacheClock;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -68,6 +71,11 @@ pub struct CacheConfig {
     /// Larger response-cache values (ISR pages and route handlers) are not
     /// stored; Next sets no limit of its own for them.
     pub max_response_bytes: u64,
+    /// For tests: the clock entries and tag revalidations are stamped with,
+    /// and every isolate's `performance.timeOrigin` is taken from. `None`
+    /// (always, outside tests) is the process's clock (`clock.rs`).
+    #[doc(hidden)]
+    pub clock: Option<CacheClock>,
 }
 
 impl Default for CacheConfig {
@@ -78,10 +86,14 @@ impl Default for CacheConfig {
             max_disk_bytes: 1024 * 1024 * 1024,
             max_entry_bytes: 2 * 1024 * 1024,
             max_response_bytes: 16 * 1024 * 1024,
+            clock: None,
         }
     }
 }
 
+/// Wall-clock Unix milliseconds: only for names of test directories.
+/// Entries and tags are stamped with the store's clock (`CacheStore::now_ms`).
+#[cfg(test)]
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -248,6 +260,9 @@ pub(crate) struct CacheStore {
     write_lock: Mutex<()>,
     leases: Mutex<HashMap<String, Lease>>,
     next_lease: std::sync::atomic::AtomicU64,
+    /// Stamps entries and tag revalidations; every isolate of the pool
+    /// judges them on the same clock (`clock.rs`, #58).
+    clock: CacheClock,
 }
 
 /// One isolate regenerating a response entry that others found missing
@@ -519,7 +534,9 @@ impl CacheStore {
         // receives the whole manifest.
         state.tags_version = 1;
         state.tag_log_base = 1;
+        let clock = config.clock.unwrap_or_else(CacheClock::process);
         let store = Self {
+            clock,
             state: Mutex::new(state),
             disk,
             config,
@@ -536,6 +553,16 @@ impl CacheStore {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The clock the store stamps with and the isolates judge on.
+    pub(crate) fn clock(&self) -> CacheClock {
+        self.clock
+    }
+
+    /// Now on the store's clock, in Unix milliseconds.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
     }
 
     pub fn entries(&self) -> (u64, u64, u64) {
@@ -710,7 +737,7 @@ impl CacheStore {
             self.delete(key);
             return None;
         }
-        let last_modified = options.last_modified.unwrap_or_else(now_ms);
+        let last_modified = options.last_modified.unwrap_or_else(|| self.now_ms());
         // The file header (with the value's SHA-256) is made before taking
         // the store's lock, which every isolate's lookups share (RE-5D): it
         // depends on nothing the lock guards.
@@ -831,7 +858,7 @@ impl CacheStore {
         expire_seconds: Option<f64>,
         with_durations: bool,
     ) -> Option<Vec<u8>> {
-        let now = now_ms();
+        let now = self.now_ms();
         let mut state = self.lock();
         for tag in tags {
             let entry = state.tags.entry(tag.clone()).or_default();
@@ -910,7 +937,7 @@ impl CacheStore {
     /// Whether any of `tags` was revalidated (marked stale or expired)
     /// after `since_ms` (Unix milliseconds).
     pub fn revalidated_since(&self, tags: &[String], since_ms: u64) -> bool {
-        let now = now_ms();
+        let now = self.now_ms();
         let state = self.lock();
         tags.iter().any(|tag| {
             state.tags.get(tag).is_some_and(|s| {
@@ -1104,6 +1131,7 @@ mod tests {
                 max_disk_bytes: max_disk,
                 max_entry_bytes: 1024 * 1024,
                 max_response_bytes: 1024 * 1024,
+                clock: None,
             },
             ns,
             Arc::new(Counters::default()),
@@ -1175,7 +1203,7 @@ mod tests {
         assert!(first.full && first.tags.is_empty(), "{first:?}");
         let v0 = first.version as u64;
         tick();
-        let before = now_ms() as f64;
+        let before = s.now_ms() as f64;
         // Immediate expiration (no durations).
         s.revalidate(&["t1".into()], None, false);
         // The store does not judge: the entry is still returned.
@@ -1340,6 +1368,7 @@ mod tests {
                 max_disk_bytes: 1 << 20,
                 max_entry_bytes: 4,
                 max_response_bytes: 64,
+                clock: None,
             },
             "ns",
             Arc::new(Counters::default()),
@@ -1557,7 +1586,7 @@ mod tests {
     fn revalidated_since_sees_tag_events_after_a_time() {
         let s = store(None, "revalidated-since", 1 << 20, 0);
         let tags = vec!["_N_T_/page".to_owned(), "_N_T_/layout".to_owned()];
-        let written = now_ms();
+        let written = s.now_ms();
         assert!(!s.revalidated_since(&tags, written));
         std::thread::sleep(std::time::Duration::from_millis(2));
         s.revalidate(&["_N_T_/other".to_owned()], None, false);
@@ -1565,7 +1594,7 @@ mod tests {
         s.revalidate(&["_N_T_/layout".to_owned()], Some(3600.0), true);
         assert!(s.revalidated_since(&tags, written), "stale (profiled)");
         assert!(
-            !s.revalidated_since(&tags, now_ms() + 1_000),
+            !s.revalidated_since(&tags, s.now_ms() + 1_000),
             "before a later write"
         );
         let s = store(None, "revalidated-since-2", 1 << 20, 0);

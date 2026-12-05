@@ -360,6 +360,7 @@ impl CacheArgs {
             max_disk_bytes: mib(self.cache_max_disk),
             max_entry_bytes: mib(self.cache_max_entry),
             max_response_bytes: mib(self.cache_max_response),
+            ..CacheConfig::default()
         }))
     }
 }

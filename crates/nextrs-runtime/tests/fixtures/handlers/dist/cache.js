@@ -1,8 +1,8 @@
 // Drives the cache handler NextRS offers to Next.js
 // (globalThis[Symbol.for("@next/cache-handlers")].FetchCache) the way
 // IncrementalCache does, for tests/cache.rs. ?op=set|get|revalidate|
-// handler|read-file|set-page|get-page|lease|clock, with key/value/tags/kind/
-// expire/path parameters.
+// handler|read-file|set-page|get-page|lease|clock|uc-set|uc-get, with
+// key/value/tags/kind/expire/revalidate/path parameters.
 globalThis.__isolateId ??= Math.random().toString(36).slice(2);
 const fs = require("node:fs");
 
@@ -90,8 +90,45 @@ exports.handler = async (req, res) => {
         await new Handler({}).revalidateTag(tags, expire === null ? undefined : { expire: Number(expire) });
         break;
       }
-      // The clock Next judges tag times on, against the wall clock the
-      // store stamps them with. Wall clock first: a delay between the two
+      // "use cache" entries, through the handler NextRS offers for them
+      // (DefaultCache), stamped as Next stamps them: `timestamp` on
+      // `performance.timeOrigin + performance.now()`.
+      case "uc-set": {
+        const DefaultCache = globalThis[Symbol.for("@next/cache-handlers")].DefaultCache;
+        const body = new TextEncoder().encode(p.get("value"));
+        const value = new ReadableStream({
+          start(controller) {
+            controller.enqueue(body);
+            controller.close();
+          },
+        });
+        await DefaultCache.set(
+          p.get("key"),
+          Promise.resolve({
+            value,
+            tags,
+            stale: 0,
+            timestamp: performance.timeOrigin + performance.now(),
+            expire: Number(p.get("expire") ?? 300),
+            revalidate: Number(p.get("revalidate") ?? 60),
+          }),
+        );
+        break;
+      }
+      case "uc-get": {
+        const DefaultCache = globalThis[Symbol.for("@next/cache-handlers")].DefaultCache;
+        const entry = await DefaultCache.get(p.get("key"), []);
+        if (entry) {
+          const chunks = [];
+          for await (const chunk of entry.value) chunks.push(...chunk);
+          out.entry = { body: new TextDecoder().decode(new Uint8Array(chunks)), timestamp: entry.timestamp };
+        } else {
+          out.entry = null;
+        }
+        break;
+      }
+      // The clock Next judges cache times on (`performance`), and the wall
+      // clock (`Date.now()`). Wall clock first: a delay between the two
       // reads can only hide a lag, never show one.
       case "clock":
         out.wall = Date.now();

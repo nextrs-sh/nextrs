@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use nextrs_runtime::{CacheConfig, Executor, Limits};
+use nextrs_runtime::{CacheClock, CacheConfig, Executor, Limits};
 use serde_json::Value;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -27,12 +27,22 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn start(isolates: usize, dir: Option<&Path>, env: &[(&str, &str)]) -> Arc<Executor> {
+    start_with(isolates, dir, env, None)
+}
+
+fn start_with(
+    isolates: usize,
+    dir: Option<&Path>,
+    env: &[(&str, &str)],
+    clock: Option<CacheClock>,
+) -> Arc<Executor> {
     let mut config = config(Limits {
         isolates,
         ..small_limits()
     });
     config.cache = Some(CacheConfig {
         dir: dir.map(Path::to_path_buf),
+        clock,
         ..CacheConfig::default()
     });
     for (name, value) in env {
@@ -190,12 +200,14 @@ async fn isolate_clock_lags(executors: usize) -> Vec<f64> {
     lags
 }
 
-/// The store stamps tag revalidations with the wall clock; each isolate
-/// judges them (Next's areTagsExpired) on its performance clock. An isolate
-/// whose clock lags would serve a revalidated entry until the lag passed
-/// (RE-4.1: a time origin taken while the isolate's thread was preempted).
-/// Without contention the old origin was rarely off: this guards the
-/// invariant; the stress test below and ops.rs's unit tests reproduce it.
+/// The store stamps entries and tag revalidations with its clock; each
+/// isolate judges them (Next's areTagsExpired) on its performance clock,
+/// which is the store's (clock.rs). Without a wall-clock step since the
+/// process started, both read the wall clock. An isolate whose clock
+/// lagged would serve a revalidated entry until the lag passed (RE-4.1: a
+/// time origin taken while the isolate's thread was preempted). Without
+/// contention the old origin was rarely off: this guards the invariant;
+/// the stress test below and clock.rs's unit tests reproduce it.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_isolate_judges_tags_on_the_wall_clock() {
     for lag in isolate_clock_lags(3).await {
@@ -243,6 +255,264 @@ async fn isolate_clocks_agree_under_cpu_contention() {
         lagging.len()
     );
     assert!(lagging.is_empty());
+}
+
+/// Wall-clock steps after the process started (#58): an NTP step, `date
+/// -s`, a VM restored from a snapshot. The store and every isolate keep
+/// one clock, anchored once and advanced by the monotonic clock only; a
+/// step moves only `Date.now()`. A pool started with its cache clock
+/// shifted by `-step` against the wall clock is in exactly the state of a
+/// running pool after a step of `step`.
+const STEPS_MS: [i64; 2] = [3_600_000, -3_600_000];
+
+fn start_after_step(isolates: usize, step_ms: i64) -> Arc<Executor> {
+    start_with(
+        isolates,
+        None,
+        &[],
+        Some(CacheClock::process().shifted_ms(-step_ms)),
+    )
+}
+
+/// After a step, every isolate's `performance.timeOrigin +
+/// performance.now()` reads the store's clock (an entry stamped just now
+/// is just now), while `Date.now()` follows the wall clock.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_wall_clock_step_every_isolate_reads_the_stores_clock() {
+    for step in STEPS_MS {
+        let executor = start_after_step(4, step);
+        let reads: Vec<_> = (0..32)
+            .map(|i| {
+                let executor = executor.clone();
+                tokio::spawn(async move {
+                    let key = format!("stamp-{i}");
+                    set(&executor, &key, "v", "").await;
+                    let entry = op(&executor, &[("op", "get"), ("key", &key)]).await;
+                    let clock = op(&executor, &[("op", "clock")]).await;
+                    (entry, clock)
+                })
+            })
+            .collect();
+        let mut isolates = std::collections::HashSet::new();
+        for read in reads {
+            let (entry, clock) = read.await.unwrap();
+            let stamped = entry["entry"]["lastModified"].as_f64().unwrap();
+            let performance = clock["performance"].as_f64().unwrap();
+            let wall = clock["wall"].as_f64().unwrap();
+            // Stamped before the clock was read, by at most a few requests.
+            let age = performance - stamped;
+            assert!((-1.0..2_000.0).contains(&age), "step {step}: age {age} ms");
+            let apart = wall - performance - step as f64;
+            assert!(
+                apart.abs() < 50.0,
+                "step {step}: Date.now() is {apart} ms off the step"
+            );
+            isolates.insert(clock["isolate"].as_str().unwrap().to_owned());
+        }
+        assert!(isolates.len() > 1, "reads should reach several isolates");
+        executor.shutdown();
+    }
+}
+
+/// revalidateTag without durations (immediate expiry), with durations
+/// (stale now, expired later), and revalidatePath (its implicit tag), at 1
+/// and 4 isolates, after a step either way. Before #58's fix, a step back
+/// kept the revalidation from expiring entries written before it, and a
+/// step forward let a lagging isolate serve the entry once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn revalidation_expires_entries_on_every_isolate_after_a_wall_clock_step() {
+    for isolates in [1, 4] {
+        for step in STEPS_MS {
+            let executor = start_after_step(isolates, step);
+            let reads = 4 * isolates;
+            set(&executor, "now", "v", "t-now").await;
+            set(&executor, "later", "v", "t-later").await;
+            op(
+                &executor,
+                &[
+                    ("op", "set-page"),
+                    ("key", "/blog"),
+                    ("value", "<p>blog</p>"),
+                    ("tags", "_N_T_/blog"),
+                ],
+            )
+            .await;
+            for _ in 0..reads {
+                assert_eq!(
+                    get_tagged(&executor, "now", "t-now").await.as_deref(),
+                    Some("v")
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            op(&executor, &[("op", "revalidate"), ("tags", "t-now")]).await;
+            op(
+                &executor,
+                &[("op", "revalidate"), ("tags", "t-later"), ("expire", "1")],
+            )
+            .await;
+            op(&executor, &[("op", "revalidate"), ("tags", "_N_T_/blog")]).await;
+            for _ in 0..reads {
+                assert_eq!(
+                    get_tagged(&executor, "now", "t-now").await,
+                    None,
+                    "{isolates} isolate(s), step {step}: revalidateTag"
+                );
+                assert!(
+                    op(&executor, &[("op", "get-page"), ("key", "/blog")]).await["entry"].is_null(),
+                    "{isolates} isolate(s), step {step}: revalidatePath"
+                );
+                // Stale, not yet expired: still served (Next revalidates it
+                // in the background).
+                assert_eq!(
+                    get_tagged(&executor, "later", "t-later").await.as_deref(),
+                    Some("v"),
+                    "{isolates} isolate(s), step {step}: expiry 1 s ahead"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            for _ in 0..reads {
+                assert_eq!(
+                    get_tagged(&executor, "later", "t-later").await,
+                    None,
+                    "{isolates} isolate(s), step {step}: expired after 1 s"
+                );
+            }
+            // A value written after the revalidation is fresh.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            set(&executor, "now", "v2", "t-now").await;
+            for _ in 0..reads {
+                assert_eq!(
+                    get_tagged(&executor, "now", "t-now").await.as_deref(),
+                    Some("v2")
+                );
+            }
+            executor.shutdown();
+        }
+    }
+}
+
+/// "use cache" entries (Next stamps them on the performance clock) after a
+/// step: time-based expiry (revalidate 1 s) and a tag revalidation, judged
+/// by isolates other than the one that wrote them.
+#[tokio::test(flavor = "multi_thread")]
+async fn use_cache_entries_expire_on_time_after_a_wall_clock_step() {
+    for isolates in [1, 4] {
+        for step in STEPS_MS {
+            let executor = start_after_step(isolates, step);
+            let reads = 4 * isolates;
+            let uc_set = |key: &'static str, revalidate: &'static str, tags: &'static str| {
+                let executor = executor.clone();
+                async move {
+                    let r = op(
+                        &executor,
+                        &[
+                            ("op", "uc-set"),
+                            ("key", key),
+                            ("value", "v"),
+                            ("revalidate", revalidate),
+                            ("tags", tags),
+                        ],
+                    )
+                    .await;
+                    assert!(r.get("error").is_none(), "{r}");
+                }
+            };
+            let uc_get = |key: &'static str| {
+                let executor = executor.clone();
+                async move {
+                    op(&executor, &[("op", "uc-get"), ("key", key)]).await["entry"]["body"]
+                        .as_str()
+                        .map(str::to_owned)
+                }
+            };
+            uc_set("timed", "1", "").await;
+            uc_set("tagged", "60", "uc-tag").await;
+            for _ in 0..reads {
+                assert_eq!(
+                    uc_get("timed").await.as_deref(),
+                    Some("v"),
+                    "{isolates}, {step}"
+                );
+                assert_eq!(
+                    uc_get("tagged").await.as_deref(),
+                    Some("v"),
+                    "{isolates}, {step}"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            op(&executor, &[("op", "revalidate"), ("tags", "uc-tag")]).await;
+            for _ in 0..reads {
+                assert_eq!(
+                    uc_get("tagged").await,
+                    None,
+                    "{isolates} isolate(s), step {step}: tag"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            for _ in 0..reads {
+                assert_eq!(
+                    uc_get("timed").await,
+                    None,
+                    "{isolates} isolate(s), step {step}: 1 s"
+                );
+            }
+            executor.shutdown();
+        }
+    }
+}
+
+/// Concurrent writes and revalidations from every isolate after a step:
+/// once the revalidations are done, no entry written before them is served,
+/// and an entry written after them is.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_revalidations_after_a_wall_clock_step_leave_no_stale_entry() {
+    for step in STEPS_MS {
+        let executor = start_after_step(4, step);
+        let writes: Vec<_> = (0..32)
+            .map(|i| {
+                let executor = executor.clone();
+                tokio::spawn(async move { set(&executor, &format!("c-{i}"), "v", "c").await })
+            })
+            .collect();
+        for write in writes {
+            write.await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let mixed: Vec<_> = (0..32)
+            .map(|i| {
+                let executor = executor.clone();
+                tokio::spawn(async move {
+                    if i % 4 == 0 {
+                        op(&executor, &[("op", "revalidate"), ("tags", "c")]).await;
+                    } else {
+                        let _ = get_tagged(&executor, &format!("c-{i}"), "c").await;
+                    }
+                })
+            })
+            .collect();
+        for task in mixed {
+            task.await.unwrap();
+        }
+        let reads: Vec<_> = (0..32)
+            .map(|i| {
+                let executor = executor.clone();
+                tokio::spawn(async move { get_tagged(&executor, &format!("c-{i}"), "c").await })
+            })
+            .collect();
+        for read in reads {
+            assert_eq!(read.await.unwrap(), None, "step {step}");
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        set(&executor, "c-after", "fresh", "c").await;
+        for _ in 0..16 {
+            assert_eq!(
+                get_tagged(&executor, "c-after", "c").await.as_deref(),
+                Some("fresh"),
+                "step {step}"
+            );
+        }
+        executor.shutdown();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
