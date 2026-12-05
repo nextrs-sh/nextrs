@@ -1770,6 +1770,26 @@ fn supervise(
         if inner.is_shutting_down() {
             break;
         }
+        // The failed isolate's thread has exited (joined above): what it
+        // freed sits in its allocator arena, which glibc keeps resident and
+        // hands to the next thread that needs an arena. Give the free pages
+        // back now, once per replacement, off the request path (issue #82).
+        // Not after a failed bootstrap, which frees little and can repeat
+        // at the backoff's pace; the trim's time counts towards the backoff.
+        let mut trimmed = Duration::ZERO;
+        if reason != FailureReason::Bootstrap {
+            let trim = Instant::now();
+            let released = crate::memory::release_free_memory();
+            trimmed = trim.elapsed();
+            tracing::debug!(
+                target: "nextrs::executor",
+                slot,
+                generation,
+                released,
+                trim_ms = trimmed.as_secs_f64() * 1e3,
+                "allocator trimmed after isolate exit"
+            );
+        }
         let now = Instant::now();
         while recent_failures
             .front()
@@ -1790,7 +1810,7 @@ fn supervise(
             recent_failures = recent_failures.len(),
             "restarting isolate"
         );
-        if inner.wait_for_shutdown(delay) {
+        if inner.wait_for_shutdown(delay.saturating_sub(trimmed)) {
             break;
         }
         inner.record_restart(slot);
