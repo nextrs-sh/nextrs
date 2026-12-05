@@ -2244,7 +2244,7 @@ impl AppState {
             || self
                 .interception_patterns
                 .iter()
-                .any(|regex| regex.is_match(path).unwrap_or(false))
+                .any(|regex| may_match(regex, path))
     }
 
     /// The `Vary` base-server sets for an App Router response for `path`
@@ -2313,6 +2313,16 @@ impl AppState {
 /// `beforeFiles` rewrites whose first condition is the `Next-URL` header
 /// (`isInterceptionRouteRewrite`). A regex Rust cannot compile is skipped
 /// with a warning: its path then never varies on `Next-URL` here.
+/// Whether an interception rewrite's source may match `path`. A pattern
+/// `fancy-regex` cannot finish (its backtracking limit) counts as a match:
+/// the response then varies on `Next-Url`, so a shared cache cannot hand
+/// one navigation's payload to another. Treating it as no match would leave
+/// `Next-Url` out of `Vary`. (Interception decides no access, so this need
+/// not fail the request, as routing rules do.)
+fn may_match(regex: &fancy_regex::Regex, path: &str) -> bool {
+    regex.is_match(path).unwrap_or(true)
+}
+
 fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_regex::Regex> {
     routing
         .before_files
@@ -3140,4 +3150,27 @@ fn unsupported(code: &'static str, message: &str) -> Response {
         format!("NextRS: {message}\n"),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod interception_vary_tests {
+    use super::may_match;
+
+    /// A pattern `fancy-regex` cannot finish on a run of `a`s without a
+    /// trailing `b` (its backtracking limit; tests/routing_errors.rs).
+    const RUNAWAY: &str = "((?!x)(?:a|a)*b)";
+
+    #[test]
+    fn an_interception_pattern_that_cannot_be_evaluated_counts_as_a_match() {
+        // Anchored, as interception sources are.
+        let regex = fancy_regex::Regex::new(&format!("^\\/{RUNAWAY}$")).unwrap();
+        let runaway = format!("/{}", "a".repeat(40));
+        assert!(
+            regex.is_match(&runaway).is_err(),
+            "the pattern must hit the limit"
+        );
+        assert!(may_match(&regex, &runaway));
+        assert!(may_match(&regex, "/aab"));
+        assert!(!may_match(&regex, "/x"));
+    }
 }
