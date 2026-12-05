@@ -289,7 +289,12 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `next start` on Next.js 16.4.6 (2026-12-04): the same status, headers and
   image size, and the same PNG bytes as `next start` without `sharp`.
   `sharp` is a native addon and is not loaded; where `next start` uses it,
-  its PNG bytes differ. Fonts and images the route reads must be in
+  its PNG bytes differ. Rendering is always the WebAssembly path, so a
+  request-time image costs more CPU per render than under a `next start`
+  that has `sharp`, and every render occupies its isolate until it ends.
+  For images requested often, prefer a statically generated image or one
+  with `revalidate`, which is rendered once and then served from the
+  cache. Native rasterization is not available. Fonts and images the route reads must be in
   `node_modules` or the build output, unless `--allow-traced-files` is on:
   Next's documented pattern of reading a font from the project
   (`readFile(join(process.cwd(), "assets/…"))`) fails when the route runs
