@@ -179,7 +179,8 @@ pub(crate) struct PrerenderMeta {
 pub(crate) struct MiddlewareManifest {
     #[serde(default)]
     pub middleware: BTreeMap<String, Value>,
-    /// Edge-runtime route functions keyed by app path (e.g. `/edge/page`).
+    /// Edge-runtime route functions keyed by app path (e.g. `/edge/page`)
+    /// or, for the Pages Router, by page (e.g. `/api/edge`).
     #[serde(default)]
     pub functions: BTreeMap<String, Value>,
 }

@@ -71,7 +71,7 @@ pub(crate) fn load(
             page: route.clone(),
             kind,
             rendering,
-            runtime: if middleware.functions.contains_key(app_path) {
+            runtime: if is_edge_function(&middleware, app_path, "app/") {
                 Runtime::Edge
             } else {
                 Runtime::Nodejs
@@ -143,11 +143,19 @@ pub(crate) fn load(
             if !seen.insert(page.clone()) {
                 continue;
             }
+            // An edge-runtime page or API route (`config.runtime`) is an
+            // edge function keyed by its page; its entry is an edge chunk,
+            // not a Node.js handler.
+            let runtime = if is_edge_function(&middleware, page, "pages/") {
+                Runtime::Edge
+            } else {
+                Runtime::Nodejs
+            };
             routes.push(Route {
                 page: page.clone(),
                 kind,
                 rendering,
-                runtime: Runtime::Nodejs,
+                runtime,
                 entry: Some(entry),
                 matcher: matcher_for(page, routes_manifest, diagnostics),
                 internal: false,
@@ -478,4 +486,24 @@ pub(crate) fn load_prerender_manifest(dist_dir: &Path) -> Result<PrerenderManife
         });
     }
     Ok(manifest)
+}
+
+/// Whether `key` (an App Router path such as `/edge/page`, or a Pages
+/// Router page such as `/api/edge`) is an edge function of that router.
+/// Next keys both routers' functions in one map; the function's name
+/// (`app/…` or `pages/…`) says which router it belongs to, so that an App
+/// path and a Pages page that happen to be spelled alike (`app/api/route.ts`
+/// and `pages/api/route.ts`) are not confused. A function without a name
+/// counts for either, as before.
+fn is_edge_function(
+    middleware: &crate::manifests::MiddlewareManifest,
+    key: &str,
+    name_prefix: &str,
+) -> bool {
+    middleware.functions.get(key).is_some_and(|function| {
+        function
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|name| name.starts_with(name_prefix))
+    })
 }

@@ -10,6 +10,27 @@ of rc.2 and later are also in [`release/`](release/README.md).
 
 ### Fixed
 
+- **Cache revalidation after a wall-clock step** (#58): the shared data
+  and ISR cache stamped entries and tag revalidations with the wall clock,
+  while Next.js judges them on `performance.timeOrigin +
+  performance.now()`, and each isolate took its time origin from the wall
+  clock when it started. After the wall clock stepped (an NTP step,
+  `date -s`, a VM restored from a snapshot), a step forward served a
+  `revalidateTag(tag, { expire: 0 })` entry once more, and a step back
+  kept `revalidateTag` from expiring entries written before it and made a
+  time-based ISR page regenerate on almost every request. (`next start`
+  behaves the same.) The cache and every isolate now share one clock per
+  process, anchored to the wall clock at startup and advanced by the
+  monotonic clock, so a step no longer changes any cache decision.
+  `Date.now()` is unchanged. With `--cache-dir`, a restarted server
+  continues the persisted cache's timeline when its times are ahead of the
+  wall clock (by at most 7 days).
+- **Pages Router edge routes:** a Pages Router page or API route with
+  `export const config = { runtime: "edge" }` was taken for a Node.js route:
+  with `--js-runtime embedded-v8` it answered `500`, and `nextrs doctor`
+  did not list it with the edge-runtime routes. It now answers the edge
+  route `501`, like an App Router edge route, and doctor reports it
+  (`NEXTRS-DOC-217`).
 - **Segment prefetch misses:** a segment prefetch for a segment the
   prerender does not hold answers `next start`'s empty `404` with
   `x-nextjs-postponed: 2` instead of `501`; the segment header is read

@@ -20,6 +20,7 @@
 
 mod admission;
 mod cache;
+mod clock;
 mod embedded_js;
 mod esm;
 mod external;
@@ -54,6 +55,8 @@ pub use crate::admission::{
     MemoryState, ProcessProbe, RequestClass,
 };
 pub use crate::cache::CacheConfig;
+#[doc(hidden)]
+pub use crate::clock::CacheClock;
 pub use crate::external::{ExternalSnapshot, REFUSABLE_MIN as EXTERNAL_REFUSABLE_MIN};
 pub use crate::internal::{
     InternalBody, InternalDispatch, InternalRequest, InternalResponse, MAX_INTERNAL_REQUESTS,
