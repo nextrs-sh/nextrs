@@ -55,6 +55,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
+import { sameConnectionCounts } from "./ecosystem-db-lib.mjs";
 import { parseArgs, sleep } from "./routing-lib.mjs";
 
 const args = parseArgs();
@@ -520,12 +521,13 @@ async function replacement(port, isolates) {
   const others = (counts) => Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(`.${target}`)));
   // The SQL pools here never close idle connections (idleTimeoutMillis: 0,
   // a long idleTimeout), so the surviving isolates' PostgreSQL and MySQL
-  // connections must be exactly as before. The MongoDB driver opens and
+  // connections must be exactly as before: the same names with the same
+  // counts, in whatever order the database lists them. The MongoDB driver opens and
   // recycles its own monitoring connections on its schedule, which
   // $currentOp counts too: each surviving isolate that had MongoDB
   // connections must still have some, not the same number.
   const survivorsUnchanged =
-    ["pg", "mysql"].every((db) => JSON.stringify(others(before[db])) === JSON.stringify(others(after[db]))) &&
+    ["pg", "mysql"].every((db) => sameConnectionCounts(others(before[db]), others(after[db]))) &&
     Object.entries(others(before.mongo)).every(([app, n]) => n === 0 || (others(after.mongo)[app] ?? 0) > 0);
   const survivors = Object.fromEntries(["pg", "mysql", "mongo"].map((db) => [db, { before: others(before[db]), after: others(after[db]) }]));
   const serves = {};

@@ -313,6 +313,8 @@ jobs:
           node-version: "22.20.0"
           cache: npm
           cache-dependency-path: fixtures/next-ecosystem-db/package-lock.json
+      - name: The suite's own comparisons (no databases)
+        run: node --test tests/compat/ecosystem-db-lib.test.mjs
       # See the compat job.
       - name: Re-fetch rusty_v8 when the cache lacks it
         run: |
