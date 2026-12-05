@@ -143,11 +143,19 @@ pub(crate) fn load(
             if !seen.insert(page.clone()) {
                 continue;
             }
+            // An edge-runtime page or API route (`config.runtime`) is an
+            // edge function keyed by its page; its entry is an edge chunk,
+            // not a Node.js handler.
+            let runtime = if middleware.functions.contains_key(page.as_str()) {
+                Runtime::Edge
+            } else {
+                Runtime::Nodejs
+            };
             routes.push(Route {
                 page: page.clone(),
                 kind,
                 rendering,
-                runtime: Runtime::Nodejs,
+                runtime,
                 entry: Some(entry),
                 matcher: matcher_for(page, routes_manifest, diagnostics),
                 internal: false,

@@ -625,3 +625,75 @@ async fn public_files_follow_send_types_and_configured_overrides() {
     assert!(header(&response, "etag").is_some_and(|e| e.starts_with("W/\"")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Pages Router API route with `export const config = { runtime: "edge" }`
+/// is an edge function in middleware-manifest.json, keyed by its page, and
+/// its pages-manifest entry is an edge chunk. It was taken for a Node.js
+/// route: with embedded V8 the chunk was loaded as a handler and the route
+/// answered 500, and doctor did not list it among the edge routes. It now
+/// answers the edge 501 like an App Router edge route (#80).
+#[tokio::test]
+async fn a_pages_edge_api_route_is_an_edge_route() {
+    let dir = std::env::temp_dir().join(format!("nextrs-pages-edge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&snapshot("next-16.4.6-pages-optimized-dynamic"), &dir);
+    let manifest = dir.join(".next/server/middleware-manifest.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    // As next build 16.4.6 writes it for pages/api/users.ts with
+    // `config = { runtime: "edge" }` (files and env shortened).
+    json["functions"]["/api/users"] = serde_json::json!({
+        "files": [],
+        "name": "pages/api/users",
+        "page": "/api/users",
+        "matchers": [{ "regexp": "^/api/users(?:/)?$", "originalSource": "/api/users" }],
+        "wasm": [],
+        "assets": [],
+        "env": {}
+    });
+    std::fs::write(&manifest, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let info = nextrs_adapter::inspect(&dir).unwrap();
+    let runtime = |page: &str| {
+        info.routes
+            .iter()
+            .find(|r| r.page == page)
+            .unwrap_or_else(|| panic!("{page} is a route"))
+            .runtime
+    };
+    assert_eq!(runtime("/api/users"), nextrs_adapter::Runtime::Edge);
+    assert_eq!(runtime("/api/user/[id]"), nextrs_adapter::Runtime::Nodejs);
+    assert!(
+        info.diagnostics.iter().any(|d| d.code == "edge-runtime"),
+        "{:?}",
+        info.diagnostics
+    );
+
+    let app = nextrs_server::app(
+        &info,
+        &ServerOptions {
+            allow_unsupported: true,
+            ..ServerOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (response, body) = get(&app, "/api/users").await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(
+        header(&response, "x-nextrs-unsupported"),
+        Some("javascript-required")
+    );
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("edge runtime"), "{body}");
+    assert!(!body.contains("--js-runtime"), "{body}");
+    // The Node.js API route keeps the executor advice.
+    let (response, body) = get(&app, "/api/user/1").await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("--js-runtime embedded-v8")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
