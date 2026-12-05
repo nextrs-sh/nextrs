@@ -949,7 +949,7 @@ pub(crate) struct Upload {
 
 /// A streamed request body abandoned before JavaScript ended it.
 #[derive(Debug)]
-struct Abandoned;
+pub(crate) struct Abandoned;
 
 impl fmt::Display for Abandoned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -961,7 +961,7 @@ impl std::error::Error for Abandoned {}
 
 impl Upload {
     /// The next chunk; `Ok(None)` when JavaScript ended the body.
-    async fn next(&mut self) -> Result<Option<Bytes>, Abandoned> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, Abandoned> {
         match self.chunks.recv().await {
             Some(chunk) => Ok(Some(chunk)),
             None if self.finished.load(std::sync::atomic::Ordering::Acquire) => Ok(None),

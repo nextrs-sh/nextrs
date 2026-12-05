@@ -51,6 +51,7 @@ use code paths none of them reach.
 | [`next-app`](../fixtures/next-app/) | Static and prerendered pages, dynamic SSR, streaming, Route Handlers, request isolation, data fetching and the data cache, ISR, Server Actions |
 | [`next-cache-components`](../fixtures/next-cache-components/) | `"use cache"`, `"use cache: private"`, `"use cache: remote"`, `cacheLife`, `cacheTag`, Partial Prerendering shells, an interception route whose page and intercepting modal share a cached entry |
 | [`next-cache-handlers`](../fixtures/next-cache-handlers/) | Custom `cacheHandlers` (default and remote) and a legacy `cacheHandler`, written as Next's documentation writes them; `cacheMaxMemorySize: 0`; the handlers across an isolate replacement |
+| [`next-ecosystem-db`](../fixtures/next-ecosystem-db/) | Database drivers and ORMs against real PostgreSQL 17, MySQL 8.4 and MongoDB 7: postgres.js, pg, drizzle-orm (on both), Prisma 7 with `@prisma/adapter-pg` and with a fetch-based adapter, mongodb and mysql2; queries, transactions, pools, failures (refused, timeouts, wrong password, untrusted certificates, server-side termination), verified TLS, a database restart, isolate replacement and graceful shutdown |
 | [`next-ecosystem-redis`](../fixtures/next-ecosystem-redis/) | node-redis and ioredis against real Redis servers (`requirepass`, ACL users, verified TLS); Redis-backed custom cache handlers: an ES module `"use cache"` handler, CommonJS ones, a legacy `cacheHandler` as CommonJS and as an ES module class; what an ES module handler may import and read |
 | [`next-proxy`](../fixtures/next-proxy/) | `proxy.ts`, `next.config` headers, redirects and rewrites, `basePath`, `trailingSlash`, `assetPrefix`, case-sensitive routes |
 | [`next-auth-proxy`](../fixtures/next-auth-proxy/) | A `jose` session proxy (the Next.js authentication guide's pattern) |
@@ -217,8 +218,6 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `i18n` together, the proxy sees the basePath and a non-default locale in
   `nextUrl.pathname`; a `next.config` rewrite into a protected path skips
   the proxy.
-  `node:crypto` ciphers other than AES-GCM, and asymmetric `KeyObject`s,
-  are not implemented.
 - **Interception routes:** `Next-URL` is a request header any client can
   send, so it selects which existing intercepting route answers, as with
   `next start`, also for a document request (which then gets the
@@ -334,6 +333,14 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   `nextrs doctor` reports them (`NEXTRS-DOC-407`); pass each variable server
   code needs with `--js-env NAME`, or use `--load-env`.
 - **Node.js API coverage:** NextRS provides a narrow Node.js layer.
+  `node:crypto` ciphers other than AES-GCM, and asymmetric `KeyObject`s
+  and operations (`crypto.publicEncrypt`, for example), are not
+  implemented. So mysql2 cannot complete MySQL 8's `caching_sha2_password`
+  full authentication over a plaintext connection, which encrypts the
+  password with the server's RSA key (the first login of a user after the
+  server's authentication cache was emptied; it fails with
+  `NextRSUnsupportedError`). Connect to MySQL over TLS, as the database
+  certification does.
   `assert` and `assert/strict` implement the assertions (with Node's
   `AssertionError` fields); `assert(value)` reports the value rather than
   the source expression, deep-equality failures print both values rather

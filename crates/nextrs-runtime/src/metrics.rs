@@ -1278,7 +1278,7 @@ impl SocketSnapshot {
         }
         let _ = writeln!(
             out,
-            "# HELP nextrs_socket_tls_insecure_total TLS connections made without certificate verification (operator opt-in).\n# TYPE nextrs_socket_tls_insecure_total counter\nnextrs_socket_tls_insecure_total {}",
+            "# HELP nextrs_socket_tls_insecure_total TLS connections the application made with certificate verification turned off (allowed by --net-tls-insecure), whether or not the certificate verified.\n# TYPE nextrs_socket_tls_insecure_total counter\nnextrs_socket_tls_insecure_total {}",
             self.tls_insecure
         );
         let _ = writeln!(

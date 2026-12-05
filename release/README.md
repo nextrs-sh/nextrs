@@ -75,13 +75,13 @@ Download the archive and its checksum from the GitHub release, verify the
 checksum, and put the binary on your `PATH`:
 
 ```bash
-V=0.1.0-rc.4
+V=0.1.0-rc.5
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c nextrs-v$V-linux-x86_64.tar.gz.sha256
 tar -xzf nextrs-v$V-linux-x86_64.tar.gz
 sudo install -m 0755 nextrs-v$V-linux-x86_64/nextrs /usr/local/bin/nextrs
-nextrs --version        # nextrs 0.1.0-rc.4
+nextrs --version        # nextrs 0.1.0-rc.5
 ```
 
 The archive contains:
@@ -101,7 +101,7 @@ The archive contains:
 Next.js application as a development dependency:
 
 ```bash
-npm install -D @nextrs/cli@0.1.0-rc.4      # or: pnpm add -D @nextrs/cli@0.1.0-rc.4
+npm install -D @nextrs/cli@0.1.0-rc.5      # or: pnpm add -D @nextrs/cli@0.1.0-rc.5
 npx next build                              # Node.js builds the application
 npx nextrs start . --js-runtime embedded-v8
 ```
@@ -170,9 +170,11 @@ Use the official toolchain, unchanged.
   `packages/next-adapter` of the repository, writes build metadata through
   the Next.js Deployment Adapter API. Without it, NextRS reads Next's
   internal manifests, and `nextrs inspect` says which source it used.
-- **Node APIs.** Code that needs Node's network modules (`net`, `tls`,
-  `http` servers), `child_process`, native addons or `zlib` streams cannot
-  run inside NextRS (§18).
+- **Node APIs.** Code that needs `http` or `https` (servers or clients;
+  use `fetch`), listening sockets, `child_process`, native addons or `zlib`
+  streams cannot run inside NextRS (§18). Outbound TCP and TLS clients
+  (`node:net`, `node:tls`) work for the destinations `--net-allow
+  tcp://host:port` names (§7).
 
 ## 5. Running NextRS
 
@@ -206,13 +208,14 @@ nextrs start . --js-runtime embedded-v8 --js-env DATABASE_API_URL --js-env AUTH_
 
 ## 7. Outbound network allowlist
 
-**`fetch` from application code may reach only the destinations you
-allow.**
+**`fetch` and TCP sockets from application code may reach only the
+destinations you allow.**
 
 ```bash
 --net-allow https://api.example.com      # one origin
 --net-allow '*.example.com'              # a domain and its subdomains (https)
 --net-allow http://10.0.0.5:8080         # plain HTTP must be explicit
+--net-allow tcp://db.internal:5432       # a TCP socket (node:net, node:tls): database, Redis
 --net-allow-addr 10.0.0.0/8              # private addresses an allowed host may resolve to
 ```
 
@@ -222,7 +225,9 @@ allow.**
 | Loopback, private and link-local addresses | Refused unless listed with `--net-allow-addr`, even for an allowed host name (SSRF protection) |
 | A refused fetch | Rejects in JavaScript, and the log names the host |
 | Private certificate authorities | Add with `--net-ca-file ca.pem` (as `NODE_EXTRA_CA_CERTS` does for `next start`) |
-| Limits | `--net-timeout`, `--net-body-timeout`, `--net-max-response` |
+| TCP sockets | Only `tcp://host:port` rules allow them; a fetch rule never allows a socket, nor a `tcp` rule a fetch |
+| TLS on sockets | Certificates are always verified; an application that turns verification off is refused unless the destination is listed with `--net-tls-insecure` |
+| Limits | `--net-timeout`, `--net-body-timeout`, `--net-max-response`; sockets: `--net-max-sockets`, `--net-connect-timeout` |
 
 ## 8. Reverse proxies and forwarded headers
 
@@ -486,10 +491,13 @@ NextRS does not claim compatibility with every Next.js application.
 
 ## 18. Known limitations
 
-1. **Node.js APIs are a subset.** Node's network modules, `child_process`,
-   worker threads, native addons and `zlib` streams are unavailable.
-   - Many database drivers do not work.
-   - Call such services over HTTP.
+1. **Node.js APIs are a subset.** `http` and `https`, listening sockets,
+   UDP, `child_process`, worker threads, native addons and `zlib` streams
+   are unavailable; `dns` offers `lookup` only.
+   - Database and Redis clients that use outbound `node:net`/`node:tls`
+     work under `--net-allow tcp://host:port` (from 0.1.0-rc.5).
+   - Drivers that need `dns.resolve*` (`mongodb+srv`), listening sockets
+     or native addons do not work.
 2. **Web Crypto is partial.** `deriveKey`, `wrapKey`, `unwrapKey` and some
    algorithms throw an explicit error.
 3. **Timers are about 1 ms later than Node's.** This comes from Tokio's
@@ -532,14 +540,26 @@ NextRS does not claim compatibility with every Next.js application.
 14. **The edge runtime is unsupported.** Edge-runtime middleware and edge
     Server Actions are refused at startup; edge runtime routes answer
     `501`. Use `proxy.ts` and the Node.js runtime.
-15. **Custom cache handlers** (from 0.1.0-rc.4) must be CommonJS; their
-    state is per isolate, and clients that need TCP sockets (Redis,
-    database drivers) fail when they connect.
+15. **Custom cache handlers** (CommonJS, or ES modules from 0.1.0-rc.5):
+    their state is per isolate. Clients that need TCP sockets (Redis,
+    database drivers) connect only to destinations `--net-allow
+    tcp://host:port` allows.
 16. **Memory after isolate replacements.** Each replaced isolate (a stall
-    past `--js-stall-timeout`, or its heap limit) leaves freed memory in
-    the native allocator: resident memory rises with the first
-    replacements, then levels off. `--memory-reclaim-idle` returns it once
-    the server is idle; `--malloc-arena-max 2` reduces it.
+    past `--js-stall-timeout`, a crash, or its heap limit) leaves the
+    memory its thread freed in the native allocator. By default it is
+    kept: resident memory rises with the first replacements, then levels
+    off. With a reclamation option or profile (`--memory-reclaim-idle`,
+    `--memory-pressure-reclaim`, `--profile balanced` or `low-memory`) the
+    allocator is also trimmed after each replacement (from 0.1.0-rc.5),
+    and `--memory-reclaim-idle` returns the rest once the server is idle.
+17. **Idle V8 memory after load.** An isolate that only ran route handlers
+    (API routes, database queries) may keep the heap it grew under load
+    for about 100 seconds after the load stops, until V8's own fallback
+    collects it; isolates that rendered pages shrink within seconds.
+    `--memory-reclaim-idle` collects every isolate at the configured time.
+18. **Native addons are not supported**, and `node:crypto` lacks
+    asymmetric operations (`crypto.publicEncrypt`, asymmetric
+    `KeyObject`s) and ciphers other than AES-GCM.
 
 ## 19. Reporting security issues
 
@@ -552,7 +572,7 @@ through GitHub's private vulnerability reporting on the repository
 Verify the download against the published checksum:
 
 ```bash
-sha256sum -c nextrs-v0.1.0-rc.4-linux-x86_64.tar.gz.sha256
+sha256sum -c nextrs-v0.1.0-rc.5-linux-x86_64.tar.gz.sha256
 ```
 
 `BUILD-INFO.json` records the commit, compiler and profile the binary was
@@ -560,7 +580,7 @@ built from, and the binary's own SHA-256. To build the same source
 yourself:
 
 ```bash
-git checkout v0.1.0-rc.4
+git checkout v0.1.0-rc.5
 cargo +1.98.0 build --locked --profile dist -p nextrs-cli
 ```
 

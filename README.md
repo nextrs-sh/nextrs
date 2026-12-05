@@ -185,7 +185,7 @@ on the test applications, with the gaps the matrix lists.
 | **App Router rendering** | Dynamic SSR with streaming, React Server Components, Route Handlers, `generateStaticParams`, Draft Mode | Experimental |
 | **Server Actions** | Forms, client calls, uploads, redirects and cookies, through Next.js's own handlers | Experimental |
 | **Caching and ISR** | The Next.js data cache, ISR and on-demand revalidation in one cache shared by every isolate, optionally persisted (`--cache-dir`) | Experimental |
-| **Cache Components** | `"use cache"` (also `private` and `remote`), `cacheLife`, `cacheTag`, Partial Prerendering shells, custom cache handlers (CommonJS) | Experimental |
+| **Cache Components** | `"use cache"` (also `private` and `remote`), `cacheLife`, `cacheTag`, Partial Prerendering shells, custom cache handlers (CommonJS or ES modules) | Experimental |
 | **Pages Router** | `getServerSideProps`, `getStaticProps` with ISR, API routes, Preview Mode, `/_next/data`, Next.js `i18n` routing | Experimental |
 | **Proxy and routing** | `proxy.ts` / middleware on the Node.js runtime; `next.config` headers, redirects and rewrites in `next start`'s order; `basePath`, `trailingSlash` | Experimental |
 | **Images** | `/_next/image` in Rust, without `sharp`, within a memory budget | Experimental |

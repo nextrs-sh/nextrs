@@ -408,13 +408,13 @@ impl nextrs_runtime::InternalDispatch for SelfDispatch {
             let body = match request.body {
                 nextrs_runtime::InternalBody::Empty => Body::empty(),
                 nextrs_runtime::InternalBody::Bytes(bytes) => Body::from(bytes),
-                nextrs_runtime::InternalBody::Stream(rx) => {
-                    Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
-                        rx.recv()
-                            .await
-                            .map(|chunk| (Ok::<_, std::io::Error>(chunk), rx))
-                    }))
-                }
+                // A body JavaScript abandoned ends with an error, which the
+                // handler reading it sees as a failed upload.
+                nextrs_runtime::InternalBody::Stream(upload) => Body::from_stream(
+                    futures_util::stream::unfold(upload, |mut upload| async move {
+                        upload.next().await.map(|chunk| (chunk, upload))
+                    }),
+                ),
             };
             let mut builder = builder.extension(SelfDispatched);
             if request.revalidation {
@@ -2244,7 +2244,7 @@ impl AppState {
             || self
                 .interception_patterns
                 .iter()
-                .any(|regex| regex.is_match(path).unwrap_or(false))
+                .any(|regex| may_match(regex, path))
     }
 
     /// The `Vary` base-server sets for an App Router response for `path`
@@ -2307,6 +2307,16 @@ impl AppState {
             .then_some(route.entry.as_deref())
             .flatten()
     }
+}
+
+/// Whether an interception rewrite's source may match `path`. A pattern
+/// `fancy-regex` cannot finish (its backtracking limit) counts as a match:
+/// the response then varies on `Next-Url`, so a shared cache cannot hand
+/// one navigation's payload to another. Treating it as no match would leave
+/// `Next-Url` out of `Vary`. (Interception decides no access, so this need
+/// not fail the request, as routing rules do.)
+fn may_match(regex: &fancy_regex::Regex, path: &str) -> bool {
+    regex.is_match(path).unwrap_or(true)
 }
 
 /// base-server's `interceptionRoutePatterns`: the source regexes of the
@@ -3140,4 +3150,27 @@ fn unsupported(code: &'static str, message: &str) -> Response {
         format!("NextRS: {message}\n"),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod interception_vary_tests {
+    use super::may_match;
+
+    /// A pattern `fancy-regex` cannot finish on a run of `a`s without a
+    /// trailing `b` (its backtracking limit; tests/routing_errors.rs).
+    const RUNAWAY: &str = "((?!x)(?:a|a)*b)";
+
+    #[test]
+    fn an_interception_pattern_that_cannot_be_evaluated_counts_as_a_match() {
+        // Anchored, as interception sources are.
+        let regex = fancy_regex::Regex::new(&format!("^\\/{RUNAWAY}$")).unwrap();
+        let runaway = format!("/{}", "a".repeat(40));
+        assert!(
+            regex.is_match(&runaway).is_err(),
+            "the pattern must hit the limit"
+        );
+        assert!(may_match(&regex, &runaway));
+        assert!(may_match(&regex, "/aab"));
+        assert!(!may_match(&regex, "/x"));
+    }
 }

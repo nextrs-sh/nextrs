@@ -300,7 +300,11 @@ sizes its heap from the container limit.
   also trimmed each time an isolate is replaced (after a crash, a stall
   or a heap-limit termination): the thread of the isolate that ended
   leaves the memory it freed in its arena. Not after a bootstrap that
-  failed. Without reclamation (the default), replacements do not trim.
+  failed. Without reclamation (the default), replacements do not trim, so
+  a server that replaces isolates (stalls, crashes, heap limits) keeps more
+  resident memory: it rises with the first replacements and then levels
+  off. Enable a reclamation option or profile if that matters for your
+  deployment.
 
 None of these is a process memory limit: they reduce what the process
 holds, and the kernel still enforces the container's limit.
