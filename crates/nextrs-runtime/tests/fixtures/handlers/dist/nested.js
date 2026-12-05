@@ -11,6 +11,40 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 exports.handler = async (req, res) => {
   const state = globalThis.__nested;
   const url = new URL(req.url, "http://localhost");
+  // /upload?fail=0|1: an internal POST whose streamed body ends after two
+  // chunks, or whose source fails after the first (a client gone
+  // mid-upload while Next forwards its Server Action). The test's dispatch
+  // records what arrived.
+  if (url.pathname === "/upload") {
+    const fail = url.searchParams.get("fail") === "1";
+    let sent = false;
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode("hello "));
+          return;
+        }
+        await sleep(50);
+        if (fail) {
+          controller.error(new Error("source failed"));
+        } else {
+          controller.enqueue(new TextEncoder().encode("world"));
+          controller.close();
+        }
+      },
+    });
+    let outcome;
+    try {
+      const reply = await fetch("http://localhost/sink", { method: "POST", body, duplex: "half", next: { internal: 1 } });
+      outcome = `status=${reply.status}`;
+      await reply.text();
+    } catch (error) {
+      outcome = `error=${error.name}`;
+    }
+    res.end(outcome);
+    return;
+  }
   if (url.pathname === "/report") {
     res.end(JSON.stringify({ maxParents: state.maxParents, maxChildren: state.maxChildren }));
     return;

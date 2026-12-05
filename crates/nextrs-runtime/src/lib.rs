@@ -59,7 +59,8 @@ pub use crate::cache::CacheConfig;
 pub use crate::clock::CacheClock;
 pub use crate::external::{ExternalSnapshot, REFUSABLE_MIN as EXTERNAL_REFUSABLE_MIN};
 pub use crate::internal::{
-    InternalBody, InternalDispatch, InternalRequest, InternalResponse, MAX_INTERNAL_REQUESTS,
+    InternalBody, InternalDispatch, InternalRequest, InternalResponse, InternalUpload,
+    MAX_INTERNAL_REQUESTS,
 };
 pub use crate::memory::{
     Cgroup, CgroupMemory, CgroupVersion, HEAP_BUDGET_BASE_RESERVE, HEAP_BUDGET_ISOLATE_RESERVE,

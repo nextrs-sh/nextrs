@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use futures_util::StreamExt;
 use nextrs_runtime::{
-    Executor, InternalDispatch, InternalRequest, InternalResponse, Limits, MemoryAdmission,
-    MemoryProbe, MemoryReading, RenderRequest, ResponseEvent,
+    Executor, InternalBody, InternalDispatch, InternalRequest, InternalResponse, Limits,
+    MemoryAdmission, MemoryProbe, MemoryReading, RenderRequest, ResponseEvent,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -519,4 +519,87 @@ async fn private_origin_is_served_in_process() {
     .await;
     assert_eq!(other.status, 502, "{}", other.text());
     assert!(other.text().starts_with("failed:"), "{}", other.text());
+}
+
+/// Hands every internal request's body to its own reader task, as the HTTP
+/// layer hands it to the request it starts (which keeps reading even if the
+/// fetch that sent it is given up), and records how the body ended:
+/// `complete:<bytes>` or `abandoned:<bytes>` (it failed).
+#[derive(Default)]
+struct Sink(Arc<Mutex<Vec<String>>>);
+
+impl InternalDispatch for Sink {
+    fn dispatch(
+        &self,
+        internal: InternalRequest,
+    ) -> Pin<Box<dyn Future<Output = InternalResponse> + Send + 'static>> {
+        let record = self.0.clone();
+        let reader = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut outcome = "complete";
+            if let InternalBody::Stream(mut upload) = internal.body {
+                while let Some(chunk) = upload.next().await {
+                    match chunk {
+                        Ok(chunk) => seen.extend_from_slice(&chunk),
+                        Err(_) => {
+                            outcome = "abandoned";
+                            break;
+                        }
+                    }
+                }
+            }
+            record
+                .lock()
+                .unwrap()
+                .push(format!("{outcome}:{}", String::from_utf8_lossy(&seen)));
+        });
+        Box::pin(async move {
+            let _ = reader.await;
+            InternalResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: futures_util::stream::once(async { Ok(bytes::Bytes::from_static(b"sunk")) })
+                    .boxed(),
+            }
+        })
+    }
+}
+
+/// A streamed body Next sends to its own server (a forwarded Server Action
+/// re-POSTs the client's upload) reaches the in-process handler complete
+/// only when JavaScript ended it. If its source fails mid-upload, the
+/// handler sees a failed body, never a truncated one that looks whole (the
+/// guarantee outbound uploads already had).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_internal_upload_never_arrives_complete() {
+    let executor = executor(limits(1, 4));
+    let sink = Arc::new(Sink::default());
+    executor.set_internal_dispatch(sink.clone());
+    for fail in ["0", "1", "0", "1"] {
+        let reply = collect(&executor, get(&format!("/upload?fail={fail}"), &[])).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+    }
+    // The readers of abandoned bodies finish after their fetches failed.
+    assert!(
+        eventually(Duration::from_secs(5), async || sink
+            .0
+            .lock()
+            .unwrap()
+            .len()
+            == 4)
+        .await,
+        "{:?}",
+        sink.0.lock().unwrap()
+    );
+    let seen = sink.0.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            "complete:hello world",
+            "abandoned:hello ",
+            "complete:hello world",
+            "abandoned:hello "
+        ],
+        "{seen:?}"
+    );
 }

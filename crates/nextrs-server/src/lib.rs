@@ -408,13 +408,13 @@ impl nextrs_runtime::InternalDispatch for SelfDispatch {
             let body = match request.body {
                 nextrs_runtime::InternalBody::Empty => Body::empty(),
                 nextrs_runtime::InternalBody::Bytes(bytes) => Body::from(bytes),
-                nextrs_runtime::InternalBody::Stream(rx) => {
-                    Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
-                        rx.recv()
-                            .await
-                            .map(|chunk| (Ok::<_, std::io::Error>(chunk), rx))
-                    }))
-                }
+                // A body JavaScript abandoned ends with an error, which the
+                // handler reading it sees as a failed upload.
+                nextrs_runtime::InternalBody::Stream(upload) => Body::from_stream(
+                    futures_util::stream::unfold(upload, |mut upload| async move {
+                        upload.next().await.map(|chunk| (chunk, upload))
+                    }),
+                ),
             };
             let mut builder = builder.extension(SelfDispatched);
             if request.revalidation {

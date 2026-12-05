@@ -48,7 +48,36 @@ pub enum InternalBody {
     Empty,
     Bytes(Bytes),
     /// Chunks written by JavaScript as it reads the upload.
-    Stream(mpsc::Receiver<Bytes>),
+    Stream(InternalUpload),
+}
+
+/// A request body JavaScript streams to an in-process request (a forwarded
+/// Server Action re-POSTs the client's body this way). As for an outbound
+/// upload, a body JavaScript abandoned (the fetch aborted, or its source
+/// failed: the client went away mid-upload) ends with an error, never as
+/// if complete, so the handler that reads it fails instead of acting on a
+/// truncated request.
+pub struct InternalUpload {
+    upload: crate::net::Upload,
+    failed: bool,
+}
+
+impl InternalUpload {
+    /// The next chunk; `None` once JavaScript ended the body; one error if
+    /// it abandoned it (then `None`).
+    pub async fn next(&mut self) -> Option<std::io::Result<Bytes>> {
+        if self.failed {
+            return None;
+        }
+        match self.upload.next().await {
+            Ok(Some(chunk)) => Some(Ok(chunk)),
+            Ok(None) => None,
+            Err(abandoned) => {
+                self.failed = true;
+                Some(Err(std::io::Error::other(abandoned)))
+            }
+        }
+    }
 }
 
 pub struct InternalResponse {
@@ -160,9 +189,12 @@ impl InternalRoute {
             body: match body {
                 OutBody::None => InternalBody::Empty,
                 OutBody::Bytes(bytes) => InternalBody::Bytes(bytes),
-                // Served in-process by the HTTP layer: no wire on which an
-                // abandoned upload could complete a truncated request.
-                OutBody::Stream(upload) => InternalBody::Stream(upload.chunks),
+                // Served in-process by the HTTP layer; an abandoned upload
+                // still fails the request's body (`InternalUpload`).
+                OutBody::Stream(upload) => InternalBody::Stream(InternalUpload {
+                    upload,
+                    failed: false,
+                }),
             },
         };
         let (head_tx, head) = oneshot::channel();
