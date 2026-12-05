@@ -45,6 +45,13 @@ of rc.2 and later are also in [`release/`](release/README.md).
   isolate's bootstrap. An isolate that never loads them keeps about
   260 KiB less V8 heap; the first load costs about 1–2 ms, once per
   isolate. The modules behave as before.
+- With memory reclamation enabled (`--memory-reclaim-idle`,
+  `--memory-pressure-reclaim`, or `--profile balanced` / `low-memory`),
+  the native allocator also returns its free memory to the system after
+  each isolate replacement (not after a failed bootstrap). An isolate's
+  thread leaves what it freed in glibc's arena when it exits. Without
+  reclamation (the default) nothing changes. Count:
+  `nextrs_executor_allocator_trims_after_replacement_total`.
 
 ## 0.1.0-rc.4
 

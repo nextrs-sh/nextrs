@@ -53,6 +53,9 @@ pub(crate) struct Counters {
     pub memory_reclaims: [AtomicU64; 2],
     pub memory_reclaim_micros: AtomicU64,
     pub memory_reclaim_heap_released: AtomicU64,
+    /// Native allocator trims after an isolate replacement
+    /// (`Limits::trim_after_replacement`).
+    pub allocator_trims_after_replacement: AtomicU64,
     /// Outbound fetches started (including ones the policy refused).
     pub fetch_requests: AtomicU64,
     /// Fetches currently held by an isolate (not yet closed).
@@ -471,6 +474,9 @@ pub struct MetricsSnapshot {
     pub memory_reclaims_pressure: u64,
     pub memory_reclaim_seconds_total: f64,
     pub memory_reclaim_heap_released_bytes: u64,
+    /// Native allocator trims after an isolate replacement (only with
+    /// `Limits::trim_after_replacement`; never after a failed bootstrap).
+    pub allocator_trims_after_replacement: u64,
     pub fetch: FetchSnapshot,
     pub sockets: SocketSnapshot,
     pub upstream: UpstreamSnapshot,
@@ -651,6 +657,7 @@ impl MetricsSnapshot {
             memory_reclaims_pressure: get(&counters.memory_reclaims[1]),
             memory_reclaim_seconds_total: get(&counters.memory_reclaim_micros) as f64 / 1e6,
             memory_reclaim_heap_released_bytes: get(&counters.memory_reclaim_heap_released),
+            allocator_trims_after_replacement: get(&counters.allocator_trims_after_replacement),
             fetch: FetchSnapshot {
                 requests: get(&counters.fetch_requests),
                 in_flight: get(&counters.fetch_in_flight),
@@ -1011,6 +1018,13 @@ impl MetricsSnapshot {
              # TYPE nextrs_executor_memory_reclaim_heap_released_bytes_total counter\n\
              nextrs_executor_memory_reclaim_heap_released_bytes_total {}",
             self.memory_reclaim_seconds_total, self.memory_reclaim_heap_released_bytes
+        );
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_executor_allocator_trims_after_replacement_total Native allocator trims after an isolate was replaced (only with memory reclamation enabled).\n\
+             # TYPE nextrs_executor_allocator_trims_after_replacement_total counter\n\
+             nextrs_executor_allocator_trims_after_replacement_total {}",
+            self.allocator_trims_after_replacement
         );
         out
     }

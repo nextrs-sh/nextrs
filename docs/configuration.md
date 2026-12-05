@@ -287,6 +287,11 @@ sizes its heap from the container limit.
   machine, not of the container). Measure before using it: a cap does not by
   itself lower retained memory. Compare it with `--memory-reclaim-idle`,
   whose trim returns the arenas' free memory to the system.
+- With either reclamation enabled (by flag or profile), the allocator is
+  also trimmed each time an isolate is replaced (after a crash, a stall
+  or a heap-limit termination): the thread of the isolate that ended
+  leaves the memory it freed in its arena. Not after a bootstrap that
+  failed. Without reclamation (the default), replacements do not trim.
 
 None of these is a process memory limit: they reduce what the process
 holds, and the kernel still enforces the container's limit.
@@ -307,6 +312,7 @@ full of live data, not garbage), the next one waits twice as long, up to
 `nextrs_memory_reclaim_last_anon_{before,after_gc,after}_bytes` (before
 the reclamation, after its V8 collections, after the allocator trim),
 `nextrs_memory_reclaim_pressure_backoffs_total`,
+`nextrs_executor_allocator_trims_after_replacement_total`,
 `nextrs_cgroup_memory_{limit,working_set}_bytes`.
 
 ### Resource controls (experimental, opt-in)

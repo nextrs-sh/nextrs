@@ -676,3 +676,99 @@ async fn shutdown_terminates_requests_that_outlive_the_grace_period() {
             .all(|(_, n)| *n == 0)
     );
 }
+
+fn allocator_trims(executor: &Executor) -> u64 {
+    executor.metrics().allocator_trims_after_replacement
+}
+
+/// Fails the only isolate with an uncaught exception and waits for its
+/// replacement to serve.
+async fn replace_once(executor: &Executor) {
+    collect(executor, request("faults.js", &[("x-mode", "uncaught")])).await;
+    assert!(
+        eventually(Duration::from_secs(5), async || executor
+            .metrics()
+            .executors[0]
+            .restarts
+            == 1
+            && executor.metrics().ready_executors() == 1)
+        .await,
+        "isolate not replaced: {:?}",
+        executor.metrics().executors
+    );
+    assert_eq!(
+        collect(executor, request("faults.js", &[])).await.text(),
+        "ok"
+    );
+}
+
+/// Without `trim_after_replacement` (the default) the supervisor does not
+/// trim the allocator when it replaces an isolate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_does_not_trim_the_allocator_by_default() {
+    let executor = executor(small_limits());
+    assert!(!executor.limits().trim_after_replacement);
+    replace_once(&executor).await;
+    assert_eq!(allocator_trims(&executor), 0);
+}
+
+/// With `trim_after_replacement`, one trim per replacement, after the
+/// failed isolate's thread was joined and before the replacement starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_trims_the_allocator_when_configured() {
+    let executor = executor(Limits {
+        trim_after_replacement: true,
+        ..small_limits()
+    });
+    replace_once(&executor).await;
+    assert_eq!(allocator_trims(&executor), 1);
+    assert_eq!(failures(&executor, FailureReason::Uncaught), 1);
+}
+
+/// A failed bootstrap is never followed by a trim, even when configured:
+/// only the runtime failure that preceded the bootstrap failures trims.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_bootstrap_does_not_trim_the_allocator() {
+    let boot_until = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        + Duration::from_secs(3);
+    let mut config = config(Limits {
+        trim_after_replacement: true,
+        ..small_limits()
+    });
+    config.bootstrap = Some(fixture().join("dist/expiring-bootstrap.js"));
+    config.env.insert(
+        "NEXTRS_TEST_BOOT_UNTIL_MS".into(),
+        boot_until.as_millis().to_string(),
+    );
+    let executor = Executor::start(config).expect("the first bootstrap is before its deadline");
+    assert_eq!(
+        collect(&executor, request("faults.js", &[])).await.text(),
+        "ok"
+    );
+    // Replacements bootstrapped after the deadline throw.
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        <= boot_until
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    collect(&executor, request("faults.js", &[("x-mode", "uncaught")])).await;
+    assert!(
+        eventually(Duration::from_secs(10), async || failures(
+            &executor,
+            FailureReason::Bootstrap
+        ) >= 2)
+        .await,
+        "no repeated bootstrap failure: {:?}",
+        executor.metrics().executors
+    );
+    assert_eq!(failures(&executor, FailureReason::Uncaught), 1);
+    assert_eq!(
+        allocator_trims(&executor),
+        1,
+        "trimmed after a failed bootstrap"
+    );
+}

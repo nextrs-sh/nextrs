@@ -1772,15 +1772,16 @@ fn supervise(
         }
         // The failed isolate's thread has exited (joined above): what it
         // freed sits in its allocator arena, which glibc keeps resident and
-        // hands to the next thread that needs an arena. Give the free pages
-        // back now, once per replacement, off the request path (issue #82).
-        // Not after a failed bootstrap, which frees little and can repeat
-        // at the backoff's pace; the trim's time counts towards the backoff.
+        // hands to the next thread that needs an arena. When configured
+        // (`trim_after_replacement`), give the free pages back now, once per
+        // replacement, off the request path (issue #82). The trim's time
+        // counts towards the backoff.
         let mut trimmed = Duration::ZERO;
-        if reason != FailureReason::Bootstrap {
+        if trims_after_failure(&limits, reason) {
             let trim = Instant::now();
             let released = crate::memory::release_free_memory();
             trimmed = trim.elapsed();
+            metrics::add(&inner.counters.allocator_trims_after_replacement, 1);
             tracing::debug!(
                 target: "nextrs::executor",
                 slot,
@@ -1815,6 +1816,14 @@ fn supervise(
         }
         inner.record_restart(slot);
     }
+}
+
+/// Whether the supervisor trims the native allocator after an isolate
+/// failed for `reason`: only when configured (`trim_after_replacement`), and
+/// never after a failed bootstrap, which frees little and can repeat at the
+/// backoff's pace.
+fn trims_after_failure(limits: &crate::Limits, reason: FailureReason) -> bool {
+    limits.trim_after_replacement && reason != FailureReason::Bootstrap
 }
 
 /// Waits for the isolate's bootstrap under its own deadline
@@ -2011,5 +2020,31 @@ fn classify(
         (None, Some(Err(error))) => Some((FailureReason::Uncaught, error)),
         (None, _) if inner.is_shutting_down() => None,
         (None, _) => Some((FailureReason::UnexpectedExit, "the event loop ended".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_allocator_is_trimmed_after_a_replacement_only_when_configured() {
+        let off = crate::Limits::default();
+        assert!(!off.trim_after_replacement, "trimming is opt-in");
+        let on = crate::Limits {
+            trim_after_replacement: true,
+            ..crate::Limits::default()
+        };
+        for reason in FailureReason::ALL {
+            assert!(
+                !trims_after_failure(&off, reason),
+                "{reason:?} with trim off"
+            );
+            assert_eq!(
+                trims_after_failure(&on, reason),
+                reason != FailureReason::Bootstrap,
+                "{reason:?} with trim on"
+            );
+        }
     }
 }

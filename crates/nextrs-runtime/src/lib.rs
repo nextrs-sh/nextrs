@@ -293,6 +293,14 @@ pub struct Limits {
     /// young generation V8 already sized larger is kept. Through V8's
     /// supported `ResourceConstraints`, no V8 flags. `None`: V8's sizing.
     pub young_semi_space_floor_bytes: Option<usize>,
+    /// Return the native allocator's free memory to the system
+    /// ([`release_free_memory`], glibc's `malloc_trim`) after a failed
+    /// isolate's thread has been joined, before the restart backoff. The
+    /// exited thread's arena keeps what it freed resident otherwise.
+    /// Skipped after a bootstrap failure. Off by default: the CLI turns it
+    /// on together with idle or pressure memory reclamation. No effect off
+    /// glibc.
+    pub trim_after_replacement: bool,
 }
 
 impl Default for Limits {
@@ -314,6 +322,7 @@ impl Default for Limits {
             memory_admission: None,
             external_memory_limit_bytes: None,
             young_semi_space_floor_bytes: None,
+            trim_after_replacement: false,
         }
     }
 }
