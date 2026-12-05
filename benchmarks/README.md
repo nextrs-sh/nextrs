@@ -94,6 +94,7 @@ equivalent before it is measured.
 | [`slow_clients.py`](slow_clients.py) | Memory with paused clients |
 | [`soak.mjs`](soak.mjs), [`soak-matrix.sh`](soak-matrix.sh), [`proxy-soak.sh`](proxy-soak.sh), [`soak_summary.py`](soak_summary.py) | Sustained mixed traffic with injected isolate stalls and restarts; RSS, swap and V8 heap after full GC |
 | [`recovery.mjs`](recovery.mjs) | Recovery time after an isolate failure |
+| [`replacement_retention.mjs`](replacement_retention.mjs) | Native memory across isolate replacements (#82): RSS, PSS and (with `--scope`) cgroup memory per replacement, whether it levels off, allocator and reclamation variants side by side, thread/fd/socket counts, and probe latency right after each replacement |
 
 
 ## Adding a result
