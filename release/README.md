@@ -532,14 +532,26 @@ NextRS does not claim compatibility with every Next.js application.
 14. **The edge runtime is unsupported.** Edge-runtime middleware and edge
     Server Actions are refused at startup; edge runtime routes answer
     `501`. Use `proxy.ts` and the Node.js runtime.
-15. **Custom cache handlers** (from 0.1.0-rc.4) must be CommonJS; their
-    state is per isolate, and clients that need TCP sockets (Redis,
-    database drivers) fail when they connect.
+15. **Custom cache handlers** (CommonJS, or ES modules from 0.1.0-rc.5):
+    their state is per isolate. Clients that need TCP sockets (Redis,
+    database drivers) connect only to destinations `--net-allow
+    tcp://host:port` allows.
 16. **Memory after isolate replacements.** Each replaced isolate (a stall
-    past `--js-stall-timeout`, or its heap limit) leaves freed memory in
-    the native allocator: resident memory rises with the first
-    replacements, then levels off. `--memory-reclaim-idle` returns it once
-    the server is idle; `--malloc-arena-max 2` reduces it.
+    past `--js-stall-timeout`, a crash, or its heap limit) leaves the
+    memory its thread freed in the native allocator. By default it is
+    kept: resident memory rises with the first replacements, then levels
+    off. With a reclamation option or profile (`--memory-reclaim-idle`,
+    `--memory-pressure-reclaim`, `--profile balanced` or `low-memory`) the
+    allocator is also trimmed after each replacement (from 0.1.0-rc.5),
+    and `--memory-reclaim-idle` returns the rest once the server is idle.
+17. **Idle V8 memory after load.** An isolate that only ran route handlers
+    (API routes, database queries) may keep the heap it grew under load
+    for about 100 seconds after the load stops, until V8's own fallback
+    collects it; isolates that rendered pages shrink within seconds.
+    `--memory-reclaim-idle` collects every isolate at the configured time.
+18. **Native addons are not supported**, and `node:crypto` lacks
+    asymmetric operations (`crypto.publicEncrypt`, asymmetric
+    `KeyObject`s) and ciphers other than AES-GCM.
 
 ## 19. Reporting security issues
 
