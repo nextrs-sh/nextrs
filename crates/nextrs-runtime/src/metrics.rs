@@ -568,9 +568,14 @@ pub struct ExecutorSnapshot {
     pub generation: u64,
     pub state: &'static str,
     pub active: usize,
-    /// V8 heap in use, heap reserved, and memory held outside the heap by
-    /// JavaScript objects (ArrayBuffers), sampled at most once a second
-    /// while the isolate runs. 0 while the slot restarts.
+    /// V8 heap in use, heap committed (V8's `total_heap_size`: the pages
+    /// its spaces hold, with live data, garbage and free space, both
+    /// young-generation semispaces included; not the address space it
+    /// reserves, which is larger and mostly not resident), and memory held
+    /// outside the heap by JavaScript objects (ArrayBuffers). Sampled at
+    /// most once a second while the isolate runs, and after every full GC,
+    /// including the collections V8 runs on an idle isolate. 0 while the
+    /// slot restarts.
     pub heap_used_bytes: usize,
     pub heap_total_bytes: usize,
     pub external_bytes: usize,
@@ -877,12 +882,12 @@ impl MetricsSnapshot {
         for (name, help, value) in [
             (
                 "nextrs_executor_heap_used_bytes",
-                "V8 heap in use per isolate slot.",
+                "V8 heap in use per isolate slot (live data and the garbage not yet collected).",
                 (|e: &ExecutorSnapshot| e.heap_used_bytes) as fn(&ExecutorSnapshot) -> usize,
             ),
             (
                 "nextrs_executor_heap_total_bytes",
-                "V8 heap reserved per isolate slot.",
+                "V8 heap committed per isolate slot: the pages committed to its spaces, including free space and both young-generation semispaces (not reserved address space, not resident memory).",
                 |e: &ExecutorSnapshot| e.heap_total_bytes,
             ),
             (

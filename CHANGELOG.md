@@ -25,6 +25,14 @@ of rc.2 and later are also in [`release/`](release/README.md).
   from `--port` and `--host`, as `next start` sets them, so Next's default
   `metadataBase` names the server's port instead of `3000`. Server Action
   redirects to that origin are served in-process.
+- **Per-isolate V8 heap metrics on an idle isolate:** the heap figures
+  were sampled only while the isolate ran event-loop turns, so after V8
+  had shrunk an idle isolate's heap the metrics kept the figure from under
+  load. They are now also recorded after every full GC.
+  `nextrs_executor_heap_total_bytes` is described as the heap
+  *committed* (V8's `total_heap_size`, including free space and both
+  young-generation semispaces), not *reserved*; its name and value are
+  unchanged.
 
 ### Changed
 
@@ -32,6 +40,11 @@ of rc.2 and later are also in [`release/`](release/README.md).
   `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
   not-found page. `next start` sets the same status and header but then
   answers `500`; the difference is documented.
+- `node:net`, `node:tls`, `node:dns` and `node:assert` are compiled on
+  their first `require` or `import` in each isolate instead of at every
+  isolate's bootstrap. An isolate that never loads them keeps about
+  260 KiB less V8 heap; the first load costs about 1–2 ms, once per
+  isolate. The modules behave as before.
 
 ## 0.1.0-rc.4
 

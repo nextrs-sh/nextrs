@@ -15,13 +15,17 @@
 "use strict";
 
 ((globalThis) => {
-  const internal = globalThis.__nextrsInternal;
-  const { core, ops, unsupported, registerBuiltin, nodeError, partialModule, AsyncLocalStorage } = internal;
+  // Compiled on first use (02_node.js lazyBuiltin) as a function of the
+  // runtime internals, which are no longer reachable from globalThis then.
+  const internal = nextrsInternal;
+  const { core, ops, unsupported, registerBuiltin, nodeError, partialModule } = internal;
   const { Duplex } = internal.stream;
   const { Buffer } = internal;
 
-  // Captured at bootstrap, outside any request: the empty frame.
-  const inRootContext = AsyncLocalStorage.snapshot();
+  // Captured at bootstrap, outside any request: the empty frame. Passed in
+  // by 02_node.js rather than taken from AsyncLocalStorage.snapshot() here,
+  // which user code may have replaced by the time this script runs.
+  const inRootContext = nextrsRootContext;
 
   // --- errors -----------------------------------------------------------
   // libuv's errno values, which Node reports as `error.errno`.

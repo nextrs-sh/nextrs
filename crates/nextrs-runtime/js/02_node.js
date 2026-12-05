@@ -2701,11 +2701,94 @@
   // node:tty: no stream of the runtime is a terminal (process.stdout and
   // stderr say isTTY: false); logging libraries ask before using colors.
   BUILTINS.set("tty", () => partialModule("tty", { isatty: () => false }));
-  // Later bootstrap scripts (02_net.js) register their modules here.
+  // Later bootstrap scripts (02_net.js) register their modules here. A
+  // lazily compiled script replaces its placeholder (below): the name is
+  // already listed, and builtinModules keeps its identity.
   internal.registerBuiltin = (name, factory) => {
+    const known = BUILTINS.has(name);
     BUILTINS.set(name, factory);
-    Module.builtinModules = [...BUILTINS.keys()].sort();
+    if (!known) Module.builtinModules = [...BUILTINS.keys()].sort();
   };
+
+  // Optional built-ins: their scripts (worker.rs LAZY_SCRIPTS) are compiled
+  // in an isolate on the first load of one of their modules, not at every
+  // bootstrap. Loading goes through loadBuiltin's cache as before, so
+  // require(), import and the node: facades see one module object. Each
+  // script runs once, in the async context of the bootstrap: 02_net.js
+  // captures that (empty) frame for its socket pumps, which must never
+  // hold the store of the request that happened to load it first.
+  //
+  // These scripts run after user code, which may have patched any global or
+  // prototype by then, and they receive the runtime internals. So nothing on
+  // the path that hands the internals over may be user-replaceable: the
+  // context switch and the call are direct (no Function.prototype.apply),
+  // the compile result is read by index (no array iterator), the run state
+  // is a null-prototype record (no Set.prototype), and the constructors the
+  // scripts use while they are evaluated are the bootstrap's, passed in as
+  // parameters that shadow the globals of the same name. `internal` itself
+  // has a null prototype (00_globals.js).
+  const getAsyncContext = core.getAsyncContext;
+  const setAsyncContext = core.setAsyncContext;
+  const bootstrapFrame = getAsyncContext();
+  // The root runner 02_net.js gives its socket pumps: the bootstrap's frame.
+  const inRootContext = internal.AsyncLocalStorage.snapshot();
+  const LAZY_PARAMS = ["nextrsInternal", "nextrsRootContext", "Object", "Symbol", "Set", "RegExp", "Error", "FinalizationRegistry"];
+  const BootstrapObject = Object;
+  const BootstrapSymbol = Symbol;
+  const BootstrapSet = Set;
+  const BootstrapRegExp = RegExp;
+  const BootstrapError = Error;
+  const BootstrapFinalizationRegistry = FinalizationRegistry;
+  // file -> true once evaluated, or the error its evaluation threw: a script
+  // runs at most once per isolate, and a failed one keeps failing the same
+  // way instead of being re-run over its partial registrations.
+  const lazyScripts = { __proto__: null };
+  function runLazyScript(file) {
+    const state = lazyScripts[file];
+    if (state === true) return;
+    if (state !== undefined) throw state;
+    const compiled = core.compileFunction(ops.op_nextrs_lazy_script_source(file), `ext:nextrs/${file}`, undefined, LAZY_PARAMS);
+    const fn = compiled[0];
+    const error = compiled[1];
+    if (error) throw error.thrown;
+    const previous = getAsyncContext();
+    setAsyncContext(bootstrapFrame);
+    try {
+      fn(
+        internal,
+        inRootContext,
+        BootstrapObject,
+        BootstrapSymbol,
+        BootstrapSet,
+        BootstrapRegExp,
+        BootstrapError,
+        BootstrapFinalizationRegistry,
+      );
+      lazyScripts[file] = true;
+    } catch (thrown) {
+      lazyScripts[file] = thrown;
+      throw thrown;
+    } finally {
+      setAsyncContext(previous);
+    }
+  }
+  function lazyBuiltin(names, files) {
+    const last = files[files.length - 1];
+    for (const name of names) {
+      const placeholder = () => {
+        for (let i = 0; i < files.length; i++) runLazyScript(files[i]);
+        const factory = BUILTINS.get(name);
+        if (factory === placeholder) throw new Error(`internal: ${last} did not register node:${name}`);
+        return factory();
+      };
+      BUILTINS.set(name, placeholder);
+    }
+  }
+  // tls and dns build on net's socket and address helpers (internal.net).
+  lazyBuiltin(["net"], ["02_net.js"]);
+  lazyBuiltin(["tls"], ["02_net.js", "02_tls.js"]);
+  lazyBuiltin(["dns", "dns/promises"], ["02_net.js", "02_dns.js"]);
+  lazyBuiltin(["assert", "assert/strict"], ["02_assert.js"]);
   Module.builtinModules = [...BUILTINS.keys()].sort();
 
   internal.Module = Module;

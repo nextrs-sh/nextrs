@@ -552,7 +552,11 @@
     core.reportUnhandledException(error);
   });
 
+  // Null prototype: a script compiled after user code has run (the lazily
+  // loaded built-ins, 02_node.js) reads and adds properties here, and an
+  // accessor on a patched Object.prototype must never receive this object.
   globalThis.__nextrsInternal = {
+    __proto__: null,
     core,
     ops,
     boot,

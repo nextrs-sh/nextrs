@@ -47,17 +47,22 @@ const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../js/node-shapes.js"),
     ),
     ("ext:nextrs/02_node.js", include_str!("../js/02_node.js")),
-    ("ext:nextrs/02_net.js", include_str!("../js/02_net.js")),
-    ("ext:nextrs/02_tls.js", include_str!("../js/02_tls.js")),
-    ("ext:nextrs/02_dns.js", include_str!("../js/02_dns.js")),
-    (
-        "ext:nextrs/02_assert.js",
-        include_str!("../js/02_assert.js"),
-    ),
     (
         "ext:nextrs/03_server.js",
         include_str!("../js/03_server.js"),
     ),
+];
+
+/// Bootstrap scripts of optional built-ins, compiled in an isolate only
+/// when its code first loads one of their modules (02_node.js
+/// `lazyBuiltin`): most applications never open a socket or use
+/// `node:assert`, and every isolate would otherwise hold their compiled
+/// code and objects. Same specifiers as when they ran at bootstrap.
+pub(crate) const LAZY_SCRIPTS: &[(&str, &str)] = &[
+    ("02_net.js", include_str!("../js/02_net.js")),
+    ("02_tls.js", include_str!("../js/02_tls.js")),
+    ("02_dns.js", include_str!("../js/02_dns.js")),
+    ("02_assert.js", include_str!("../js/02_assert.js")),
 ];
 
 pub(crate) fn spawn(
@@ -383,7 +388,8 @@ fn reclaim(runtime: &mut JsRuntime, worker: &WorkerShared, request: ReclaimReque
     }
 }
 
-/// V8 GC epilogue for full collections: records the heap still in use.
+/// V8 GC epilogue for full collections: records the heap still in use, and
+/// the heap statistics as they are after the collection.
 unsafe extern "C" fn after_full_gc(
     isolate: v8::UnsafeRawIsolatePtr,
     _type: v8::GCType,
@@ -400,7 +406,12 @@ unsafe extern "C" fn after_full_gc(
             v8::Isolate::from_raw_isolate_ptr(isolate),
         )
     };
-    worker.record_full_gc(isolate.get_heap_statistics().used_heap_size());
+    let stats = isolate.get_heap_statistics();
+    worker.record_full_gc(stats.used_heap_size());
+    // Also the committed and external figures: an idle isolate runs no
+    // event-loop turns to sample them, but V8 still collects it (memory
+    // reducer, low-memory notifications) and gives committed pages back.
+    worker.record_heap(&stats);
 }
 
 /// `run_event_loop`, sampling V8 heap statistics at most once per
