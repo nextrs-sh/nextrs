@@ -189,3 +189,64 @@ async fn a_young_generation_floor_keeps_the_heap_limit() {
         assert!(!whoami(&executor).await.is_empty());
     }
 }
+
+/// Child: a full GC at the end of a request, on an isolate that then runs
+/// no further turns. The heap figures must be the ones after that GC, not
+/// the last sample taken while the garbage was alive. Prints `CASE {json}`.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_heap_figures_after_a_full_gc() {
+    if !is_child("heap-after-gc") {
+        return;
+    }
+    assert!(nextrs_runtime::set_v8_flags(&["--expose-gc".to_owned()]).is_empty());
+    let executor = executor(limits(1));
+    let mut baseline = request("heap-gc.js", &[]);
+    baseline.url = "/heap-gc?baseline".to_owned();
+    let out = collect(&executor, baseline).await;
+    assert_eq!(out.status, 200, "{}", out.text());
+    assert!(eventually(Duration::from_secs(5), async || executor.is_idle()).await);
+    let baseline = executor.metrics().executors[0].heap_used_after_gc_bytes;
+    let out = collect(&executor, request("heap-gc.js", &[])).await;
+    assert_eq!(out.status, 200, "{}", out.text());
+    assert!(eventually(Duration::from_secs(5), async || executor.is_idle()).await);
+    let e = executor.metrics().executors[0].clone();
+    println!(
+        "CASE {}",
+        serde_json::json!({
+            "baseline": baseline,
+            "used": e.heap_used_bytes,
+            "after_gc": e.heap_used_after_gc_bytes,
+            "total": e.heap_total_bytes,
+            "full_gcs": e.full_gcs,
+        })
+    );
+}
+
+/// The full-GC epilogue records the heap figures, so an isolate that is
+/// collected while idle (V8's memory reducer, a low-memory notification)
+/// reports the heap it has after the collection.
+#[test]
+fn heap_figures_follow_a_full_gc_without_another_turn() {
+    let out = run_in_child("child_heap_figures_after_a_full_gc", "heap-after-gc", &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = stdout
+        .lines()
+        .find_map(|l| l.split_once("CASE ").map(|(_, case)| case))
+        .unwrap_or_else(|| panic!("no CASE line: {stdout}"));
+    let case: serde_json::Value = serde_json::from_str(line).unwrap();
+    let used = case["used"].as_u64().unwrap();
+    let after_gc = case["after_gc"].as_u64().unwrap();
+    let baseline = case["baseline"].as_u64().unwrap();
+    assert!(case["full_gcs"].as_u64().unwrap() >= 2, "{case}");
+    // 48 MiB of garbage were alive at the last event-loop sample; the
+    // figures must be the post-GC ones (a later small allocation may add a
+    // little). Only the comparison with the baseline tells the two apart:
+    // without the epilogue's record, `used` is the sample with the garbage.
+    assert!(used < after_gc + 8 * 1024 * 1024, "{case}");
+    assert!(used < baseline + 16 * 1024 * 1024, "{case}");
+}
