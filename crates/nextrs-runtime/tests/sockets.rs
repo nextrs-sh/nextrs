@@ -917,3 +917,106 @@ async fn dns_failures_have_node_error_shape() {
     );
     assert_eq!(metrics.open, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Optional built-ins compiled on first use (lazy-builtins.js)
+// ---------------------------------------------------------------------------
+
+/// One case of lazy-builtins.js, on a fresh isolate: its loads are the
+/// isolate's first loads of net, tls, dns and assert.
+async fn run_lazy(servers: &Servers, case: &str) -> Value {
+    let executor = start(Some(servers.network(8)));
+    let mut request = request("lazy-builtins.js", &[]);
+    request.url = format!("/lazy-builtins?case={case}");
+    request.headers = servers.headers();
+    let out = collect(&executor, request).await;
+    assert_eq!(out.status, 200, "{case}: {}", out.text());
+    let value: Value =
+        serde_json::from_slice(&out.body).unwrap_or_else(|_| panic!("{case}: {}", out.text()));
+    assert!(value.get("error").is_none(), "{case}: {value}");
+    value
+}
+
+/// node:net compiled for the first time inside a request's
+/// AsyncLocalStorage store: the socket's callbacks still run outside any
+/// request store, as when net was compiled at bootstrap.
+#[tokio::test(flavor = "multi_thread")]
+async fn net_first_loaded_inside_a_request_does_not_capture_its_store() {
+    let servers = Servers::start().await;
+    let out = run_lazy(&servers, "contextFirstLoad").await;
+    assert_eq!(out["insideStore"], "r1", "{out}");
+    assert_eq!(out["inConnect"], Value::Null, "{out}");
+    assert_eq!(out["inData"], Value::Null, "{out}");
+    assert_eq!(out["afterAwaitData"], "r1", "{out}");
+}
+
+/// Listed as built-ins before their first load; one module object however
+/// they are reached (require with and without `node:`, import); tls built
+/// on net's Socket; builtinModules keeps its identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn lazily_compiled_built_ins_keep_their_identity() {
+    let servers = Servers::start().await;
+    let out = run_lazy(&servers, "identity").await;
+    for key in [
+        "listedBefore",
+        "sameList",
+        "listUnchanged",
+        "netSame",
+        "importSame",
+        "tlsOnNet",
+        "dnsPromisesSame",
+        "assertStrictSame",
+    ] {
+        assert_eq!(out[key], true, "{key}: {out}");
+    }
+    assert_eq!(out["isIP"], json!([4, 6, 0]), "{out}");
+    assert_eq!(out["assertThrows"], "ERR_ASSERTION", "{out}");
+}
+
+/// An ES module import as the first load; dns brings net's helpers in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lazily_compiled_built_in_can_be_imported_first() {
+    let servers = Servers::start().await;
+    let out = run_lazy(&servers, "importFirst").await;
+    assert_eq!(out["lookup"], "function", "{out}");
+    assert_eq!(out["promisesSame"], true, "{out}");
+    assert_eq!(out["netIsIP"], 6, "{out}");
+    assert_eq!(out["assertOk"], "function", "{out}");
+    assert_eq!(out["tlsSame"], true, "{out}");
+}
+
+/// A first load compiles and evaluates the module's script in the request
+/// that makes it: bounded well below a request's budget (debug builds
+/// included); a second load is a cache hit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_load_of_a_lazy_built_in_is_cheap() {
+    let servers = Servers::start().await;
+    let out = run_lazy(&servers, "firstUse").await;
+    println!("first-use ms: {out}");
+    for key in ["net", "tls", "dns", "assert"] {
+        let ms = out[key].as_f64().unwrap_or(f64::MAX);
+        assert!(ms < 500.0, "{key}: {out}");
+    }
+    assert!(out["again"].as_f64().unwrap_or(f64::MAX) < 5.0, "{out}");
+}
+
+/// The first loads happen after user code has patched everything on the
+/// loader's path (Function.prototype.call/apply, the array iterator with a
+/// forged compile result, Object.prototype accessors, Set.prototype,
+/// AsyncLocalStorage.snapshot, Symbol, FinalizationRegistry): no patch sees
+/// the runtime internals, the scripts use the bootstrap's constructors, and
+/// the socket pumps still run outside the request's store.
+#[tokio::test(flavor = "multi_thread")]
+async fn tampered_globals_do_not_reach_the_internals_of_a_lazy_built_in() {
+    let servers = Servers::start().await;
+    let out = run_lazy(&servers, "tamper").await;
+    assert_eq!(out["seen"], json!([]), "{out}");
+    assert_eq!(out["fakeRegistry"], false, "{out}");
+    assert_eq!(out["internalGlobal"], "undefined", "{out}");
+    assert_eq!(out["internalParam"], "undefined", "{out}");
+    assert_eq!(out["tlsOnNet"], true, "{out}");
+    assert_eq!(out["dnsLookup"], "function", "{out}");
+    assert_eq!(out["assertCode"], "ERR_ASSERTION", "{out}");
+    assert_eq!(out["inConnect"], Value::Null, "{out}");
+    assert_eq!(out["inData"], Value::Null, "{out}");
+}

@@ -47,17 +47,22 @@ const SCRIPTS: &[(&str, &str)] = &[
         include_str!("../js/node-shapes.js"),
     ),
     ("ext:nextrs/02_node.js", include_str!("../js/02_node.js")),
-    ("ext:nextrs/02_net.js", include_str!("../js/02_net.js")),
-    ("ext:nextrs/02_tls.js", include_str!("../js/02_tls.js")),
-    ("ext:nextrs/02_dns.js", include_str!("../js/02_dns.js")),
-    (
-        "ext:nextrs/02_assert.js",
-        include_str!("../js/02_assert.js"),
-    ),
     (
         "ext:nextrs/03_server.js",
         include_str!("../js/03_server.js"),
     ),
+];
+
+/// Bootstrap scripts of optional built-ins, compiled in an isolate only
+/// when its code first loads one of their modules (02_node.js
+/// `lazyBuiltin`): most applications never open a socket or use
+/// `node:assert`, and every isolate would otherwise hold their compiled
+/// code and objects. Same specifiers as when they ran at bootstrap.
+pub(crate) const LAZY_SCRIPTS: &[(&str, &str)] = &[
+    ("02_net.js", include_str!("../js/02_net.js")),
+    ("02_tls.js", include_str!("../js/02_tls.js")),
+    ("02_dns.js", include_str!("../js/02_dns.js")),
+    ("02_assert.js", include_str!("../js/02_assert.js")),
 ];
 
 pub(crate) fn spawn(
