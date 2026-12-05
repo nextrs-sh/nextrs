@@ -938,6 +938,25 @@ impl MemorySettings {
     }
 }
 
+impl MemorySettings {
+    /// When the memory reclaimer runs (`--memory-reclaim-idle`,
+    /// `--memory-pressure-reclaim`, or the profile's values).
+    fn reclaim_policy(&self) -> ReclaimPolicy {
+        ReclaimPolicy {
+            idle_after: self.reclaim_idle,
+            pressure_percent: self.pressure_percent,
+            ..ReclaimPolicy::default()
+        }
+    }
+}
+
+/// Trims the native allocator after an isolate replacement only when memory
+/// reclamation is enabled (idle or pressure, by flag or profile): the same
+/// opt-in as the reclaimer's own trims. Off under the default profile.
+fn apply_reclamation(limits: &mut Limits, memory: &MemorySettings) {
+    limits.trim_after_replacement = memory.reclaim_policy().is_enabled();
+}
+
 /// Applies `--js-heap-limit` (or the profile's) to the executor's limits.
 /// `auto` budgets the container's memory over the whole isolate pool
 /// ([`nextrs_runtime::heap_budget`]); a number is a per-isolate limit, as
@@ -1296,6 +1315,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         ExecutorConfig::new(info.project_dir.clone(), info.dist_dir.clone());
                     config.limits = limits.executor_limits();
                     apply_heap_limit(&mut config.limits, &memory);
+                    apply_reclamation(&mut config.limits, &memory);
                     resources.apply(&mut config.limits)?;
                     config.build_route_cache = info.route_cache_files();
                     if let Some(root) = &info.workspace_root {
@@ -1508,11 +1528,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let compression_cache = Arc::new(nextrs_server::CompressionCache::with_capacity(
                 memory.compression_cache_mib.saturating_mul(1024 * 1024),
             ));
-            let reclaim_policy = ReclaimPolicy {
-                idle_after: memory.reclaim_idle,
-                pressure_percent: memory.pressure_percent,
-                ..ReclaimPolicy::default()
-            };
+            let reclaim_policy = memory.reclaim_policy();
             if reclaim_policy.is_enabled() {
                 tracing::info!(
                     profile = ?limits.profile,
@@ -2031,6 +2047,46 @@ mod tests {
                 }
                 _ => unreachable!("parsed a start command"),
             }
+        }
+
+        /// The allocator trim after an isolate replacement follows memory
+        /// reclamation: on with idle or pressure reclamation (flag or
+        /// profile), off without it, including under the default profile.
+        #[test]
+        fn the_trim_after_a_replacement_follows_memory_reclamation() {
+            let trims = |args: &[&str]| {
+                let mut argv = vec!["nextrs", "start", "."];
+                argv.extend_from_slice(args);
+                let Command::Start { limits: args, .. } =
+                    Cli::try_parse_from(argv).unwrap().command
+                else {
+                    unreachable!("parsed a start command")
+                };
+                let mut l = Limits::default();
+                super::super::apply_reclamation(&mut l, &args.memory().unwrap());
+                l.trim_after_replacement
+            };
+            assert!(!trims(&[]));
+            assert!(!trims(&["--profile", "performance"]));
+            assert!(trims(&["--profile", "balanced"]));
+            assert!(trims(&["--profile", "low-memory"]));
+            assert!(trims(&["--memory-reclaim-idle", "30"]));
+            assert!(trims(&["--memory-pressure-reclaim", "90"]));
+            assert!(!trims(&["--memory-reclaim-idle", "0"]));
+            assert!(!trims(&[
+                "--profile",
+                "balanced",
+                "--memory-reclaim-idle",
+                "0",
+                "--memory-pressure-reclaim",
+                "0"
+            ]));
+            assert!(trims(&[
+                "--profile",
+                "balanced",
+                "--memory-reclaim-idle",
+                "0"
+            ]));
         }
 
         #[test]
