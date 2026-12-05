@@ -75,13 +75,13 @@ Download the archive and its checksum from the GitHub release, verify the
 checksum, and put the binary on your `PATH`:
 
 ```bash
-V=0.1.0-rc.4
+V=0.1.0-rc.5
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c nextrs-v$V-linux-x86_64.tar.gz.sha256
 tar -xzf nextrs-v$V-linux-x86_64.tar.gz
 sudo install -m 0755 nextrs-v$V-linux-x86_64/nextrs /usr/local/bin/nextrs
-nextrs --version        # nextrs 0.1.0-rc.4
+nextrs --version        # nextrs 0.1.0-rc.5
 ```
 
 The archive contains:
@@ -101,7 +101,7 @@ The archive contains:
 Next.js application as a development dependency:
 
 ```bash
-npm install -D @nextrs/cli@0.1.0-rc.4      # or: pnpm add -D @nextrs/cli@0.1.0-rc.4
+npm install -D @nextrs/cli@0.1.0-rc.5      # or: pnpm add -D @nextrs/cli@0.1.0-rc.5
 npx next build                              # Node.js builds the application
 npx nextrs start . --js-runtime embedded-v8
 ```
@@ -552,7 +552,7 @@ through GitHub's private vulnerability reporting on the repository
 Verify the download against the published checksum:
 
 ```bash
-sha256sum -c nextrs-v0.1.0-rc.4-linux-x86_64.tar.gz.sha256
+sha256sum -c nextrs-v0.1.0-rc.5-linux-x86_64.tar.gz.sha256
 ```
 
 `BUILD-INFO.json` records the commit, compiler and profile the binary was
@@ -560,7 +560,7 @@ built from, and the binary's own SHA-256. To build the same source
 yourself:
 
 ```bash
-git checkout v0.1.0-rc.4
+git checkout v0.1.0-rc.5
 cargo +1.98.0 build --locked --profile dist -p nextrs-cli
 ```
 

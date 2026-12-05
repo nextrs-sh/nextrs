@@ -66,7 +66,7 @@ compiler: every channel delivers the same precompiled binary.
 Add NextRS as a development dependency of the application:
 
 ```bash
-npm install --save-dev @nextrs/cli@0.1.0-rc.4
+npm install --save-dev @nextrs/cli@0.1.0-rc.5
 npx next build
 npx nextrs start . --js-runtime embedded-v8
 ```
@@ -106,7 +106,7 @@ process, see [Running in production](deployment.md#running-in-production).
 ## Install with pnpm
 
 ```bash
-pnpm add -D @nextrs/cli@0.1.0-rc.4
+pnpm add -D @nextrs/cli@0.1.0-rc.5
 pnpm exec next build
 pnpm exec nextrs start . --js-runtime embedded-v8
 ```
@@ -119,8 +119,8 @@ they are allowed. NextRS has none, so nothing needs to be allowed.
 In an application that has already run `next build`:
 
 ```bash
-npx --yes @nextrs/cli@0.1.0-rc.4 start . --js-runtime embedded-v8
-pnpm --package=@nextrs/cli@0.1.0-rc.4 dlx nextrs start . --js-runtime embedded-v8
+npx --yes @nextrs/cli@0.1.0-rc.5 start . --js-runtime embedded-v8
+pnpm --package=@nextrs/cli@0.1.0-rc.5 dlx nextrs start . --js-runtime embedded-v8
 ```
 
 ## Install the standalone binary
@@ -129,7 +129,7 @@ Without npm, download the archive from GitHub Releases, verify it and put
 the binary on your `PATH`:
 
 ```bash
-V=0.1.0-rc.4
+V=0.1.0-rc.5
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c nextrs-v$V-linux-x86_64.tar.gz.sha256
