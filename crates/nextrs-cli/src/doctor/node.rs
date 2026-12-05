@@ -283,10 +283,12 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
             Level::Unknown,
             n,
             "Node.js API usage not fully analyzed",
-            "NextRS provides a narrow Node.js layer: http, https, net, dns, child_process, \
-             worker_threads, vm, zlib streams and native addons are unavailable, and node:crypto \
-             is partial. Doctor does not analyze which built-in modules or APIs the server code \
-             calls; unsupported calls throw NextRSUnsupportedError at runtime.",
+            "NextRS provides a narrow Node.js layer: http and https (use fetch), zlib streams, \
+             child_process, worker threads and native addons are unavailable; net and tls offer \
+             outbound clients only (with --net-allow tcp://host:port), dns offers lookup only, vm \
+             runs scripts in a new context, and node:crypto is partial. Doctor does not analyze \
+             which built-in modules or APIs the server code calls; unsupported calls throw \
+             NextRSUnsupportedError at runtime.",
         )
         .support(Support::Unknown)
         .suggest(
