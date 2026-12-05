@@ -220,26 +220,40 @@ async fn a_failing_isolate_does_not_take_the_pool_down() {
                     .render(request("faults.js", &[("x-mode", mode), ("x-id", &id)]))
                     .await
                 {
-                    Ok(stream) => (mode, drain(stream).await),
+                    Ok(stream) => (mode, Some(drain(stream).await)),
+                    // Every isolate the request was sent to had died before
+                    // taking it (`render` tries each isolate once more after
+                    // a failed hand-over): never delivered, a retry-safe 503
+                    // (`executor-unavailable`) at the HTTP layer.
+                    Err(RenderError::Unavailable) => (mode, None),
                     Err(error) => panic!("refused: {error}"),
                 }
             })
         })
         .collect();
-    // Every request completes one of three ways; none hangs (each task
+    // Every request completes one of four ways; none hangs (each task
     // is awaited). A request still in a failing isolate's inbox was never
     // delivered: the HTTP layer answers it with a retry-safe 503, and
-    // with a 502 if JavaScript had received it.
-    let (mut ok, mut failed_delivered, mut failed_undelivered) = (0, 0, 0);
+    // with a 502 if JavaScript had received it. A request whose isolates
+    // all died before taking it, more failures than there are isolates in
+    // its short life (a replacement can take an `uncaught` request and die
+    // within milliseconds), is refused as unavailable: also never
+    // delivered, also a retry-safe 503. Seen under CPU contention (#76:
+    // 4 runs in 80 with 12 busy loops on 6 cores).
+    let (mut ok, mut failed_delivered, mut failed_undelivered, mut unavailable) = (0, 0, 0, 0);
     for task in traffic {
         let (mode, response) = task.await.unwrap();
         if mode != "whoami" {
+            if response.is_none() {
+                unavailable += 1;
+            }
             continue;
         }
-        match (response.ended, response.delivered) {
-            (true, _) => ok += 1,
-            (false, true) => failed_delivered += 1,
-            (false, false) => failed_undelivered += 1,
+        match response.map(|r| (r.ended, r.delivered)) {
+            Some((true, _)) => ok += 1,
+            Some((false, true)) => failed_delivered += 1,
+            Some((false, false)) => failed_undelivered += 1,
+            None => unavailable += 1,
         }
     }
     assert!(
@@ -268,15 +282,30 @@ async fn a_failing_isolate_does_not_take_the_pool_down() {
         restarts, uncaught,
         "an unexplained replacement: {metrics:?}"
     );
-    // Each failure took down at most the requests its isolate held.
-    let failed = failed_delivered + failed_undelivered;
+    // Refused as unavailable only after more isolate failures than
+    // isolates, and exactly as the pool counted them.
+    assert_eq!(
+        metrics.rejected_unavailable, unavailable as u64,
+        "{metrics:?}"
+    );
+    assert!(
+        unavailable == 0 || restarts > 2,
+        "{unavailable} unavailable with only {restarts} isolate failures"
+    );
+    // Each failure took down at most the requests its isolate held (or had
+    // been chosen for: a refused request held a slot on each dead isolate).
+    let whoami_unavailable = 195 - ok - failed_delivered - failed_undelivered;
+    let failed = failed_delivered + failed_undelivered + whoami_unavailable;
     assert!(
         failed <= restarts as usize * PER_ISOLATE,
         "{failed} failed ({failed_delivered} in JavaScript, {failed_undelivered} \
-         before delivery) for {restarts} isolate failures of at most {PER_ISOLATE} \
-         requests each; {ok} succeeded"
+         before delivery, {whoami_unavailable} unavailable) for {restarts} isolate \
+         failures of at most {PER_ISOLATE} requests each; {ok} succeeded"
     );
-    assert_eq!(ok + failed, 195, "every whoami request completed one way");
+    eprintln!(
+        "{ok} ok, {failed_delivered} failed in JavaScript, {failed_undelivered} before \
+         delivery, {unavailable} unavailable; {restarts} isolate failures"
+    );
     // The pool serves again. Not "the next request succeeds": an
     // `uncaught` request throws from a timer after it answered, and under
     // load a ready isolate can accept a request before that timer runs and
