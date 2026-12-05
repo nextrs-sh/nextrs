@@ -170,9 +170,11 @@ Use the official toolchain, unchanged.
   `packages/next-adapter` of the repository, writes build metadata through
   the Next.js Deployment Adapter API. Without it, NextRS reads Next's
   internal manifests, and `nextrs inspect` says which source it used.
-- **Node APIs.** Code that needs Node's network modules (`net`, `tls`,
-  `http` servers), `child_process`, native addons or `zlib` streams cannot
-  run inside NextRS (§18).
+- **Node APIs.** Code that needs `http` or `https` (servers or clients;
+  use `fetch`), listening sockets, `child_process`, native addons or `zlib`
+  streams cannot run inside NextRS (§18). Outbound TCP and TLS clients
+  (`node:net`, `node:tls`) work for the destinations `--net-allow
+  tcp://host:port` names (§7).
 
 ## 5. Running NextRS
 
@@ -206,13 +208,14 @@ nextrs start . --js-runtime embedded-v8 --js-env DATABASE_API_URL --js-env AUTH_
 
 ## 7. Outbound network allowlist
 
-**`fetch` from application code may reach only the destinations you
-allow.**
+**`fetch` and TCP sockets from application code may reach only the
+destinations you allow.**
 
 ```bash
 --net-allow https://api.example.com      # one origin
 --net-allow '*.example.com'              # a domain and its subdomains (https)
 --net-allow http://10.0.0.5:8080         # plain HTTP must be explicit
+--net-allow tcp://db.internal:5432       # a TCP socket (node:net, node:tls): database, Redis
 --net-allow-addr 10.0.0.0/8              # private addresses an allowed host may resolve to
 ```
 
@@ -222,7 +225,9 @@ allow.**
 | Loopback, private and link-local addresses | Refused unless listed with `--net-allow-addr`, even for an allowed host name (SSRF protection) |
 | A refused fetch | Rejects in JavaScript, and the log names the host |
 | Private certificate authorities | Add with `--net-ca-file ca.pem` (as `NODE_EXTRA_CA_CERTS` does for `next start`) |
-| Limits | `--net-timeout`, `--net-body-timeout`, `--net-max-response` |
+| TCP sockets | Only `tcp://host:port` rules allow them; a fetch rule never allows a socket, nor a `tcp` rule a fetch |
+| TLS on sockets | Certificates are always verified; an application that turns verification off is refused unless the destination is listed with `--net-tls-insecure` |
+| Limits | `--net-timeout`, `--net-body-timeout`, `--net-max-response`; sockets: `--net-max-sockets`, `--net-connect-timeout` |
 
 ## 8. Reverse proxies and forwarded headers
 
@@ -486,10 +491,13 @@ NextRS does not claim compatibility with every Next.js application.
 
 ## 18. Known limitations
 
-1. **Node.js APIs are a subset.** Node's network modules, `child_process`,
-   worker threads, native addons and `zlib` streams are unavailable.
-   - Many database drivers do not work.
-   - Call such services over HTTP.
+1. **Node.js APIs are a subset.** `http` and `https`, listening sockets,
+   UDP, `child_process`, worker threads, native addons and `zlib` streams
+   are unavailable; `dns` offers `lookup` only.
+   - Database and Redis clients that use outbound `node:net`/`node:tls`
+     work under `--net-allow tcp://host:port` (from 0.1.0-rc.5).
+   - Drivers that need `dns.resolve*` (`mongodb+srv`), listening sockets
+     or native addons do not work.
 2. **Web Crypto is partial.** `deriveKey`, `wrapKey`, `unwrapKey` and some
    algorithms throw an explicit error.
 3. **Timers are about 1 ms later than Node's.** This comes from Tokio's

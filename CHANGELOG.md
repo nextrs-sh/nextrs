@@ -28,7 +28,8 @@ default. The edge runtime stays unsupported.
   operator lists the destination with `--net-tls-insecure`. Limits:
   `--net-max-sockets` (64 per isolate) and `--net-connect-timeout` (10 s).
   The four modules are compiled on their first `require` or `import` in
-  each isolate. Metrics: `nextrs_socket_*`, `nextrs_dns_lookups_total`.
+  each isolate. Metrics: `nextrs_socket_*`, `nextrs_sockets_open`,
+  `nextrs_dns_lookups_total`.
   No listening servers, UDP or `dns.resolve*`
   ([outbound network](docs/configuration.md#outbound-network)).
 - **ES modules** (experimental): packages whose server code is ES modules,
@@ -145,6 +146,11 @@ default. The edge runtime stays unsupported.
   `Content-Length` is honoured (a streamed body is sent with it instead of
   chunked) and a `Host` header is accepted and not sent, as by Node's
   `fetch` (the AWS SDK's `FetchHttpHandler` failed).
+- **`Vary` on interceptable paths:** when an interception rewrite's
+  pattern could not be evaluated (regex backtracking limit), the response
+  left `Next-Url` out of `Vary`; it now includes it.
+- **`nextrs doctor`'s Node.js note** (`NEXTRS-DOC-307`) no longer lists
+  `net`, `dns` and `vm` among the unavailable modules.
 - **`node:vm`:** an exception thrown while the sandbox was copied in was
   lost; it now reaches the caller.
 
@@ -161,6 +167,11 @@ default. The edge runtime stays unsupported.
   is inside the project or workspace root; without `*.nft.json` traces,
   a handler with local modules stops `nextrs start`. A workspace root of
   `/`, or one without a `package.json` or lockfile, grants nothing.
+- **Abandoned uploads to the application itself:** a streamed body Next
+  sends to its own server (a forwarded Server Action re-POSTs the
+  client's upload) ended as if complete when its source failed, so the
+  forwarded request could read a truncated body as whole. It now ends
+  with an error, as outbound uploads already did.
 - **`node:vm` memory safety:** an isolate replaced or stopped while
   `node:vm` contexts were alive could crash the process (a use-after-free
   during the isolate's teardown).
