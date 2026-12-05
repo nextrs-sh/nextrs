@@ -274,7 +274,7 @@ jobs:
           cargo test -p nextrs-server --test resource_e2e -- --ignored
           cargo test -p nextrs-server --test routing_errors --test rsc_public_redirect -- --ignored
           cargo test -p nextrs-server --test prerender_budget --test prerender_store
-          cargo test -p nextrs-runtime --test nested
+          cargo test -p nextrs-runtime --test nested --test memory
       - name: HTTP comparison against next start, resource controls on
         env:
           NEXTRS_BIN: ${{ github.workspace }}/scripts/nextrs-with-args.sh
