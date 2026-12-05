@@ -217,6 +217,14 @@ timeout.
 | `--memory-pressure-reclaim` | `0` (off) | Percentage of the container's memory limit at which the same happens under load (at most every 10 s) |
 | `--malloc-arena-max` | `0` (glibc default) | glibc malloc arenas; `MALLOC_ARENA_MAX` in the environment wins |
 
+A request that waits, on a slow database, an upstream API or a lock held
+elsewhere, is not a stall: while it awaits, its isolate returns to the
+event loop and serves other requests, and only `--request-timeout` ends it
+(`504`). `--js-stall-timeout` is for JavaScript that keeps the isolate's
+thread busy without yielding. Raising the stall limit does not help a slow
+database; raising the request timeout, or a timeout in the database
+client, does.
+
 ## Memory
 
 Two budgets apply and they are different things:
@@ -270,8 +278,9 @@ sizes its heap from the container limit.
   changed while it runs (Kubernetes in-place resize) keeps its heaps'
   sizes until restarted; pressure reclamation reads the current limit.
 - `--memory-reclaim-idle SECONDS`: after load, V8 shrinks its heaps on its
-  own within a minute or two, but glibc keeps freed native memory in its
-  arenas. After this many quiet seconds, each isolate runs a full,
+  own, but not always promptly (see [Memory per
+  isolate](#memory-per-isolate)), and glibc keeps freed native memory in
+  its arenas. After this many quiet seconds, each isolate runs a full,
   compacting collection and the allocator's free pages are released
   (`malloc_trim`). Quiet means at most about one request per 3 s (at
   least 3 in the window), so health checks and load-balancer probes do not
@@ -314,6 +323,37 @@ the reclamation, after its V8 collections, after the allocator trim),
 `nextrs_memory_reclaim_pressure_backoffs_total`,
 `nextrs_executor_allocator_trims_after_replacement_total`,
 `nextrs_cgroup_memory_{limit,working_set}_bytes`.
+
+### Memory per isolate
+
+Each isolate has its own V8 heap, so V8 memory grows with `--isolates`.
+Under concurrent load an isolate's heap holds more than its live data:
+
+- **The young generation.** Without a heap limit (the default
+  `performance` profile), V8 sizes each heap from the machine's memory, not
+  the container's. On a host with several GiB, the young generation (two
+  semi-spaces) grows to tens of MiB per isolate within the first seconds
+  of load and stays committed whatever the live data.
+- **The old generation** fills towards a limit V8 sets at a multiple of
+  the data that survived the last full collection, then is collected.
+- **Libraries loaded per isolate** add their live heap to every isolate
+  that loads them (an ORM's query engine, for example); routes that do not
+  load them pay nothing.
+
+`nextrs_executor_heap_total_bytes` is this committed memory, and
+`nextrs_executor_heap_used_after_gc_bytes` the live data. To bound it, use
+`--js-heap-limit auto` or `--profile balanced` (the young generation then
+follows each isolate's share of the container's memory), or fewer isolates.
+
+After load, V8 releases the committed memory by itself, but when depends on
+the isolate. An isolate that rendered pages usually shrinks a few seconds
+after the load stops. An isolate that only ran route handlers (API
+routes, database queries) may keep its heap until V8's fallback, about
+100 seconds after its last full collection. `--memory-reclaim-idle` (on in
+the `balanced` and `low-memory` profiles) collects every isolate at the
+configured time instead, and also returns the native allocator's free
+memory; it is recommended for API-heavy applications whose idle memory
+matters.
 
 ### Resource controls (experimental, opt-in)
 
