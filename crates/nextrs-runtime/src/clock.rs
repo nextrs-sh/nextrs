@@ -79,6 +79,18 @@ impl CacheClock {
         }
     }
 
+    /// This clock, or, if it reads earlier than `ms` (Unix milliseconds)
+    /// now, the same clock moved forward to read `ms` now: a persisted
+    /// cache's timeline continued (cache.rs).
+    pub(crate) fn not_before_ms(self, ms: u64) -> Self {
+        let now = self.now_ms();
+        if now >= ms {
+            self
+        } else {
+            self.shifted_ms((ms - now) as i64)
+        }
+    }
+
     /// Now, as Unix time.
     pub fn now(&self) -> Duration {
         self.at(Instant::now())
@@ -188,12 +200,12 @@ mod tests {
         assert_eq!(first, c.at(later));
     }
 
-    /// What a step does to the clock the store and isolates read: nothing.
-    /// The old per-isolate origin, taken from the wall clock at boot, moved
-    /// with a step, so isolates started on either side of it disagreed by
-    /// its size (the negative control).
+    /// The old per-isolate origin, taken from the wall clock at boot, moves
+    /// with a step: isolates started on either side of it disagree by its
+    /// size. (The integration tests in tests/cache.rs check that the cache
+    /// clock does not.)
     #[test]
-    fn a_wall_clock_step_moves_an_origin_taken_at_boot_but_not_the_clock() {
+    fn a_wall_clock_step_moves_an_origin_taken_at_boot() {
         for step in [HOUR, Duration::ZERO] {
             let wall_at_anchor = Duration::from_secs(1_800_000_000);
             // The old scheme: each isolate's origin from the wall clock
@@ -204,10 +216,16 @@ mod tests {
             let origin_b = origin_of_monotonic(|| wall_at_anchor + step + boot_b, || boot_b);
             assert_eq!(origin_b - origin_a, step, "old scheme, step {step:?}");
         }
-        // The cache clock, anchored once, is unchanged by the step: it
-        // never reads the wall clock again.
-        let c = CacheClock::process();
-        assert_eq!(c, CacheClock::process());
+    }
+
+    #[test]
+    fn a_clock_is_moved_forward_only() {
+        let c = clock(Duration::from_secs(1_800_000_000), Instant::now());
+        let now = c.now_ms();
+        assert_eq!(c.not_before_ms(now - 5_000), c);
+        let moved = c.not_before_ms(now + 3_600_000);
+        let apart = moved.now_ms() as i64 - c.now_ms() as i64 - 3_600_000;
+        assert!(apart.abs() <= 5, "{apart}");
     }
 
     #[test]

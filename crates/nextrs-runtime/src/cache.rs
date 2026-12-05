@@ -249,6 +249,19 @@ struct Disk {
     entries: PathBuf,
     tmp: PathBuf,
     tags_file: PathBuf,
+    /// The store's clock reading when the tags were last persisted: the
+    /// high-water mark a later process continues from (see `open`).
+    clock_file: PathBuf,
+}
+
+/// A persisted cache whose stamps are further ahead of the wall clock than
+/// this is not continued from (a clock set years ahead and corrected): its
+/// stamps are judged on the wall clock, as before (#58 review M1).
+const MAX_PERSISTED_AHEAD_MS: u64 = 7 * 24 * 3600 * 1000;
+
+#[derive(Serialize, Deserialize)]
+struct ClockMark {
+    now_ms: u64,
 }
 
 pub(crate) struct CacheStore {
@@ -472,6 +485,7 @@ impl CacheStore {
                     entries: ns.join("entries"),
                     tmp: ns.join("tmp"),
                     tags_file: ns.join("tags.json"),
+                    clock_file: ns.join("clock.json"),
                 };
                 for dir in [&ns, &disk.entries, &disk.tmp] {
                     private_dir(dir).map_err(fail)?;
@@ -534,7 +548,43 @@ impl CacheStore {
         // receives the whole manifest.
         state.tags_version = 1;
         state.tag_log_base = 1;
-        let clock = config.clock.unwrap_or_else(CacheClock::process);
+        // A persisted store keeps one timeline across processes. Its stamps
+        // were made on a predecessor's clock, which after a wall-clock step
+        // back during that process's life ran ahead of the wall clock: had
+        // this process's clock started behind them, an already expired tag
+        // would look expired only in the future, and entries written now
+        // would look older than revalidations made before the restart. So
+        // the clock starts no earlier than the newest persisted event
+        // (entry writes, stale marks, and the reading persisted with the
+        // tags, which covers immediate expiries).
+        let mut clock = config.clock.unwrap_or_else(CacheClock::process);
+        if let Some(disk) = &disk {
+            let persisted = fs::read(&disk.clock_file)
+                .ok()
+                .and_then(|text| serde_json::from_slice::<ClockMark>(&text).ok())
+                .map_or(0, |mark| mark.now_ms);
+            let newest = state
+                .entries
+                .values()
+                .map(|e| e.last_modified)
+                .chain(state.tags.values().filter_map(|t| t.stale))
+                .fold(persisted, u64::max);
+            let ahead = newest.saturating_sub(clock.now_ms());
+            if ahead > MAX_PERSISTED_AHEAD_MS {
+                tracing::warn!(
+                    target: "nextrs::cache",
+                    ahead_s = ahead / 1000,
+                    "the persisted cache's times are far ahead of the clock; not continuing from them"
+                );
+            } else if ahead > 0 {
+                tracing::info!(
+                    target: "nextrs::cache",
+                    ahead_ms = ahead,
+                    "the persisted cache's times are ahead of the clock (a clock step back): continuing from them"
+                );
+                clock = clock.not_before_ms(newest);
+            }
+        }
         let store = Self {
             clock,
             state: Mutex::new(state),
@@ -955,7 +1005,14 @@ impl CacheStore {
             return;
         };
         let _serial = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(error) = write_atomic(&disk.tmp, &disk.tags_file, &contents) {
+        // Read after the revalidations the contents hold: never behind them.
+        let mark = serde_json::to_vec(&ClockMark {
+            now_ms: self.now_ms(),
+        })
+        .expect("clock mark serializes");
+        if let Err(error) = write_atomic(&disk.tmp, &disk.tags_file, &contents)
+            .and_then(|()| write_atomic(&disk.tmp, &disk.clock_file, &mark))
+        {
             metrics::add(&self.counters.cache_io_errors, 1);
             tracing::warn!(target: "nextrs::cache", %error, "cannot persist cache tags");
         }
@@ -1578,6 +1635,48 @@ mod tests {
         let reopened = store(Some(dir.clone()), "v1-ns", 1 << 20, 1 << 22);
         assert_eq!(get(&reopened, "k", &[]).unwrap(), in_memory);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn store_with_clock(dir: &Path, clock: CacheClock) -> CacheStore {
+        CacheStore::open(
+            CacheConfig {
+                dir: Some(dir.to_path_buf()),
+                clock: Some(clock),
+                ..CacheConfig::default()
+            },
+            "ns",
+            Arc::new(Counters::default()),
+        )
+        .unwrap()
+    }
+
+    /// A store reopened after its writer's clock ran ahead of the wall
+    /// clock continues from its newest persisted time (an hour here), but
+    /// not from one implausibly far ahead (30 days), which stays judged on
+    /// the wall clock as before.
+    #[test]
+    fn a_reopened_store_continues_its_timeline_within_bounds() {
+        for (ahead_ms, continued) in [(3_600_000_u64, true), (30 * 24 * 3_600_000, false)] {
+            let dir = temp_dir(&format!("timeline-{ahead_ms}"));
+            let wall = CacheClock::process();
+            let written = {
+                let s = store_with_clock(&dir, wall.shifted_ms(ahead_ms as i64));
+                // The revalidation is stamped at this time or later.
+                let before = s.now_ms();
+                if let Some(contents) = s.revalidate(&["t".into()], None, false) {
+                    s.persist_tags(contents);
+                }
+                before
+            };
+            let reopened = store_with_clock(&dir, wall);
+            assert_eq!(
+                reopened.now_ms() >= written,
+                continued,
+                "{ahead_ms} ms ahead: now {} vs written {written}",
+                reopened.now_ms()
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     /// What the server checks before serving a prerendered page: a

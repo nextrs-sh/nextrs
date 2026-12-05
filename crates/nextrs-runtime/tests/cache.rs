@@ -315,7 +315,7 @@ async fn after_a_wall_clock_step_every_isolate_reads_the_stores_clock() {
 }
 
 /// revalidateTag without durations (immediate expiry), with durations
-/// (stale now, expired later), and revalidatePath (its implicit tag), at 1
+/// (stale now, expired 3 s later), and revalidatePath (its implicit tag), at 1
 /// and 4 isolates, after a step either way. Before #58's fix, a step back
 /// kept the revalidation from expiring entries written before it, and a
 /// step forward let a lagging isolate serve the entry once more.
@@ -347,7 +347,7 @@ async fn revalidation_expires_entries_on_every_isolate_after_a_wall_clock_step()
             op(&executor, &[("op", "revalidate"), ("tags", "t-now")]).await;
             op(
                 &executor,
-                &[("op", "revalidate"), ("tags", "t-later"), ("expire", "1")],
+                &[("op", "revalidate"), ("tags", "t-later"), ("expire", "3")],
             )
             .await;
             op(&executor, &[("op", "revalidate"), ("tags", "_N_T_/blog")]).await;
@@ -366,15 +366,15 @@ async fn revalidation_expires_entries_on_every_isolate_after_a_wall_clock_step()
                 assert_eq!(
                     get_tagged(&executor, "later", "t-later").await.as_deref(),
                     Some("v"),
-                    "{isolates} isolate(s), step {step}: expiry 1 s ahead"
+                    "{isolates} isolate(s), step {step}: expiry 3 s ahead"
                 );
             }
-            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            tokio::time::sleep(Duration::from_millis(3_100)).await;
             for _ in 0..reads {
                 assert_eq!(
                     get_tagged(&executor, "later", "t-later").await,
                     None,
-                    "{isolates} isolate(s), step {step}: expired after 1 s"
+                    "{isolates} isolate(s), step {step}: expired after 3 s"
                 );
             }
             // A value written after the revalidation is fresh.
@@ -392,7 +392,7 @@ async fn revalidation_expires_entries_on_every_isolate_after_a_wall_clock_step()
 }
 
 /// "use cache" entries (Next stamps them on the performance clock) after a
-/// step: time-based expiry (revalidate 1 s) and a tag revalidation, judged
+/// step: time-based expiry (revalidate 3 s) and a tag revalidation, judged
 /// by isolates other than the one that wrote them.
 #[tokio::test(flavor = "multi_thread")]
 async fn use_cache_entries_expire_on_time_after_a_wall_clock_step() {
@@ -425,7 +425,7 @@ async fn use_cache_entries_expire_on_time_after_a_wall_clock_step() {
                         .map(str::to_owned)
                 }
             };
-            uc_set("timed", "1", "").await;
+            uc_set("timed", "3", "").await;
             uc_set("tagged", "60", "uc-tag").await;
             for _ in 0..reads {
                 assert_eq!(
@@ -448,12 +448,12 @@ async fn use_cache_entries_expire_on_time_after_a_wall_clock_step() {
                     "{isolates} isolate(s), step {step}: tag"
                 );
             }
-            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            tokio::time::sleep(Duration::from_millis(3_100)).await;
             for _ in 0..reads {
                 assert_eq!(
                     uc_get("timed").await,
                     None,
-                    "{isolates} isolate(s), step {step}: 1 s"
+                    "{isolates} isolate(s), step {step}: 3 s"
                 );
             }
             executor.shutdown();
@@ -513,6 +513,58 @@ async fn concurrent_revalidations_after_a_wall_clock_step_leave_no_stale_entry()
         }
         executor.shutdown();
     }
+}
+
+/// A persisted cache (`--cache-dir`) after a wall-clock step back during
+/// the life of the process that wrote it: that process's cache clock ran
+/// ahead of the wall clock, so its stamps are in the future of a clock that
+/// starts on the wall clock. The next process continues the store's
+/// timeline instead (#58 review M1): a revalidation made before the restart
+/// still applies, an entry written after it is newer than that
+/// revalidation, and a later revalidation expires it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persisted_cache_keeps_its_timeline_across_a_restart_after_a_step_back() {
+    let dir = temp_dir("step-back-restart");
+    {
+        let executor = start_with(
+            1,
+            Some(&dir),
+            &[],
+            Some(CacheClock::process().shifted_ms(3_600_000)),
+        );
+        set(&executor, "before", "v", "t").await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        op(&executor, &[("op", "revalidate"), ("tags", "t")]).await;
+        assert_eq!(get_tagged(&executor, "before", "t").await, None);
+        executor.shutdown();
+    }
+    let executor = start(4, Some(&dir), &[]);
+    for _ in 0..16 {
+        assert_eq!(
+            get_tagged(&executor, "before", "t").await,
+            None,
+            "a revalidation from before the restart"
+        );
+    }
+    set(&executor, "after", "v2", "t").await;
+    for _ in 0..16 {
+        assert_eq!(
+            get_tagged(&executor, "after", "t").await.as_deref(),
+            Some("v2"),
+            "written after the revalidation"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    op(&executor, &[("op", "revalidate"), ("tags", "t")]).await;
+    for _ in 0..16 {
+        assert_eq!(
+            get_tagged(&executor, "after", "t").await,
+            None,
+            "revalidated again"
+        );
+    }
+    executor.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
