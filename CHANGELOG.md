@@ -6,7 +6,88 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
-## Unreleased
+## 0.1.0-rc.5
+
+Notes: [`release/v0.1.0-rc.5-release-notes.md`](release/v0.1.0-rc.5-release-notes.md).
+"Compatibility Expansion II and Runtime Hardening". An experimental
+prerelease, like every version so far. No `nextrs start` option default
+changed: the new capabilities are opt-in (`--net-allow tcp://…`,
+`--load-env`, `--allow-traced-files`), and memory reclamation stays off by
+default. The edge runtime stays unsupported.
+
+### Added
+
+- **Outbound TCP and TLS client sockets** (experimental): `node:net`,
+  `node:tls` (direct and STARTTLS), `dns.lookup` and `node:assert`, for
+  database and Redis clients. A socket reaches only a destination that a
+  new rule form, `--net-allow tcp://host:port`, names (a fetch rule never
+  allows a socket, nor a `tcp` rule a fetch), with `fetch`'s address
+  checks. Certificates are always
+  verified (against the built-in roots, `--net-ca-file` or the
+  connection's `ca`); `rejectUnauthorized: false` is refused unless the
+  operator lists the destination with `--net-tls-insecure`. Limits:
+  `--net-max-sockets` (64 per isolate) and `--net-connect-timeout` (10 s).
+  The four modules are compiled on their first `require` or `import` in
+  each isolate. Metrics: `nextrs_socket_*`, `nextrs_dns_lookups_total`.
+  No listening servers, UDP or `dns.resolve*`
+  ([outbound network](docs/configuration.md#outbound-network)).
+- **ES modules** (experimental): packages whose server code is ES modules,
+  `import()` and static imports from `node_modules`, `node:` built-ins as
+  ES modules, and `require()` of ES modules (without top-level `await`, as
+  in Node 22.12+), resolved as Node.js 22 resolves them. Only files the
+  read policy allows load; `data:`, `http(s):` and `.wasm` imports and
+  native addons are refused. Custom cache handlers may be ES modules.
+- **`next/og` images at request time** (experimental): a dynamic
+  `opengraph-image`, `icon` or a route handler returning `ImageResponse`
+  renders with `@vercel/og`'s WebAssembly renderer, with the same status,
+  headers and PNG bytes as `next start` without `sharp`. `nextrs start`
+  and `nextrs doctor` name these routes (`NEXTRS-DOC-225`); a font read
+  from the project needs `--allow-traced-files`.
+- **`--load-env`** (off by default): loads the project's
+  `.env.production.local`, `.env.local`, `.env.production` and `.env` as
+  `next start` does (same precedence and `$NAME` expansion). Values passed
+  with `--js-env` win; values are never logged. `nextrs doctor
+  --load-env` checks the files. Without it, `nextrs start` names the
+  `.env` files whose variables are not passed (names only).
+- **`--allow-traced-files`** (off by default): JavaScript may read the
+  single project data files (fonts, images, documents, data) the build's
+  output file traces list; never directories, dotfiles, env files,
+  private keys, code or configuration formats.
+- **More of Node's built-ins:** `diagnostics_channel` (channels, stores,
+  tracing channels, per isolate), `node:constants` and `os.constants`,
+  `os.hostname()`, `os.release()`, `os.homedir()` and `os.cpus()` (host
+  values), `fs.write`/`writeSync`/`fsync`/`fsyncSync` on standard output
+  and error (pino's default destination), and
+  `worker_threads.markAsUncloneable` (undici). mysql2, redis, ioredis and
+  undici no longer fail while loading.
+- **`nextrs doctor`** warns about intercepting routes outside the proxy
+  matcher whose intercepted pages it covers (`NEXTRS-DOC-224`).
+
+### Changed
+
+- Methods other than `GET` and `HEAD` on `public/` files answer `405` with
+  `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
+  not-found page. `next start` sets the same status and header but then
+  answers `500`; the difference is documented.
+- With memory reclamation enabled (`--memory-reclaim-idle`,
+  `--memory-pressure-reclaim`, or `--profile balanced` / `low-memory`),
+  the native allocator also returns its free memory to the system after
+  each isolate replacement (not after a failed bootstrap). An isolate's
+  thread leaves what it freed in glibc's arena when it exits. Without
+  reclamation (the default) nothing changes. Count:
+  `nextrs_executor_allocator_trims_after_replacement_total`.
+- **A Node.js module NextRS does not implement has Node's shape:** its
+  functions and classes exist and throw `ERR_NEXTRS_UNSUPPORTED` when
+  called, its constants have Node's values, and other names are
+  `undefined` (before, every name read as a throwing function).
+- **`require()` resolves as Node 22 does:** package `imports` (`#…`)
+  resolve, `.cjs` is no longer probed, a missing `exports` target is
+  `MODULE_NOT_FOUND`, and bare `test` and `sqlite` resolve as packages.
+- **Memory admission at `critical`:** when the running requests have all
+  ended their responses and only finish post-response work (`waitUntil`,
+  `after()`), a new request waits in the queue (bounded by `--max-queued`
+  and `--queue-timeout`) instead of being refused (#78).
+- An edge-runtime route's `501` names the edge runtime (#80).
 
 ### Fixed
 
@@ -54,25 +135,47 @@ of rc.2 and later are also in [`release/`](release/README.md).
   *committed* (V8's `total_heap_size`, including free space and both
   young-generation semispaces), not *reserved*; its name and value are
   unchanged.
+- **Content-Type of static files** is `next start`'s (its `send`
+  package's); PDF, MP4, CSV, `.webmanifest` and many other types were
+  served as `application/octet-stream`.
+- **`next.config` `headers()` and proxy response headers** now override
+  Content-Type, Cache-Control, ETag, Last-Modified and Accept-Ranges on
+  static files, as in `next start`; they were silently dropped.
+- **`fetch` with `Content-Length` or `Host`:** an explicit
+  `Content-Length` is honoured (a streamed body is sent with it instead of
+  chunked) and a `Host` header is accepted and not sent, as by Node's
+  `fetch` (the AWS SDK's `FetchHttpHandler` failed).
+- **`node:vm`:** an exception thrown while the sandbox was copied in was
+  lost; it now reaches the caller.
 
-### Changed
+### Security
 
-- Methods other than `GET` and `HEAD` on `public/` files answer `405` with
-  `Allow: GET, HEAD` (as `/_next/static` files already did) instead of the
-  not-found page. `next start` sets the same status and header but then
-  answers `500`; the difference is documented.
-- `node:net`, `node:tls`, `node:dns` and `node:assert` are compiled on
-  their first `require` or `import` in each isolate instead of at every
-  isolate's bootstrap. An isolate that never loads them keeps about
-  260 KiB less V8 heap; the first load costs about 1–2 ms, once per
-  isolate. The modules behave as before.
-- With memory reclamation enabled (`--memory-reclaim-idle`,
-  `--memory-pressure-reclaim`, or `--profile balanced` / `low-memory`),
-  the native allocator also returns its free memory to the system after
-  each isolate replacement (not after a failed bootstrap). An isolate's
-  thread leaves what it freed in glibc's arena when it exits. Without
-  reclamation (the default) nothing changes. Count:
-  `nextrs_executor_allocator_trims_after_replacement_total`.
+- **Routing fails closed:** a request for which a proxy matcher, a
+  `has`/`missing` condition or a `next.config` rule cannot be evaluated
+  (regex backtracking limit) is answered `500` without running the route
+  (nor the proxy, for rules before it). `next start` keeps evaluating; the difference is documented
+  ([security](docs/security.md#proxies-are-not-authorization)).
+- **Narrower file grants for custom cache handlers:** a handler's local
+  module is readable only when a literal relative `require` or `import`
+  reaches it, the build's output file traces list it, and its real path
+  is inside the project or workspace root; without `*.nft.json` traces,
+  a handler with local modules stops `nextrs start`. A workspace root of
+  `/`, or one without a `package.json` or lockfile, grants nothing.
+- **`node:vm` memory safety:** an isolate replaced or stopped while
+  `node:vm` contexts were alive could crash the process (a use-after-free
+  during the isolate's teardown).
+- **Abandoned streamed uploads:** a streamed `fetch` body whose source
+  failed or whose fetch was aborted could reach the upstream as a whole
+  request; the connection is now dropped instead.
+
+### Tests and CI
+
+- `benchmarks/replacement_retention.mjs` measures the memory each isolate
+  replacement leaves behind, side by side for several configurations (#82).
+- CI compares NextRS with `next start` on real services: postgres.js,
+  pg, drizzle-orm, Prisma 7, mongodb and mysql2 (TLS) on PostgreSQL, MySQL
+  and MongoDB; node-redis, ioredis and Redis cache handlers; and `next/og`
+  images, byte for byte.
 
 ## 0.1.0-rc.4
 
