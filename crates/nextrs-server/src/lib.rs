@@ -2309,10 +2309,6 @@ impl AppState {
     }
 }
 
-/// base-server's `interceptionRoutePatterns`: the source regexes of the
-/// `beforeFiles` rewrites whose first condition is the `Next-URL` header
-/// (`isInterceptionRouteRewrite`). A regex Rust cannot compile is skipped
-/// with a warning: its path then never varies on `Next-URL` here.
 /// Whether an interception rewrite's source may match `path`. A pattern
 /// `fancy-regex` cannot finish (its backtracking limit) counts as a match:
 /// the response then varies on `Next-Url`, so a shared cache cannot hand
@@ -2323,6 +2319,10 @@ fn may_match(regex: &fancy_regex::Regex, path: &str) -> bool {
     regex.is_match(path).unwrap_or(true)
 }
 
+/// base-server's `interceptionRoutePatterns`: the source regexes of the
+/// `beforeFiles` rewrites whose first condition is the `Next-URL` header
+/// (`isInterceptionRouteRewrite`). A regex Rust cannot compile is skipped
+/// with a warning: its path then never varies on `Next-URL` here.
 fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_regex::Regex> {
     routing
         .before_files

@@ -591,14 +591,17 @@ async fn an_abandoned_internal_upload_never_arrives_complete() {
         "{:?}",
         sink.0.lock().unwrap()
     );
-    let seen = sink.0.lock().unwrap().clone();
+    // Each reader records when its body ends: the order across requests is
+    // not part of the guarantee.
+    let mut seen = sink.0.lock().unwrap().clone();
+    seen.sort();
     assert_eq!(
         seen,
         [
-            "complete:hello world",
+            "abandoned:hello ",
             "abandoned:hello ",
             "complete:hello world",
-            "abandoned:hello "
+            "complete:hello world"
         ],
         "{seen:?}"
     );
