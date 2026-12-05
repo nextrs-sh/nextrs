@@ -651,6 +651,17 @@ async fn a_pages_edge_api_route_is_an_edge_route() {
         "assets": [],
         "env": {}
     });
+    // An App Router edge function spelled like a Pages page is the App
+    // route's, not the page's (Next keys both routers in one map).
+    json["functions"]["/api/user/[id]"] = serde_json::json!({
+        "files": [],
+        "name": "app/api/user/[id]",
+        "page": "/api/user/[id]",
+        "matchers": [],
+        "wasm": [],
+        "assets": [],
+        "env": {}
+    });
     std::fs::write(&manifest, serde_json::to_vec(&json).unwrap()).unwrap();
 
     let info = nextrs_adapter::inspect(&dir).unwrap();
