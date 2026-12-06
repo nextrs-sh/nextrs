@@ -151,6 +151,15 @@ default. The edge runtime stays unsupported.
   left `Next-Url` out of `Vary`; it now includes it.
 - **`nextrs doctor`'s Node.js note** (`NEXTRS-DOC-307`) no longer lists
   `net`, `dns` and `vm` among the unavailable modules.
+- **Keep-alive after a request body left unread:** a response that left
+  before the request body was read to its end (a route that ignores the
+  body, an isolate that failed while reading it, a response streamed before
+  the body ended) could omit `Connection: close` although the server then
+  closed the connection, so a keep-alive client reusing it lost its next
+  request (`EPIPE` or `ECONNRESET`). Such a response now always says
+  `Connection: close`. A body read to its end keeps the connection
+  reusable as before; a small body a route ignores now also closes the
+  connection (one reconnect, where it was sometimes kept).
 - **`node:vm`:** an exception thrown while the sandbox was copied in was
   lost; it now reaches the caller.
 
