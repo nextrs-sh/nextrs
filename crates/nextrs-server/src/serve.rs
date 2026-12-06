@@ -9,6 +9,8 @@
 //!   Its response is dropped, which cancels the request in JavaScript and
 //!   releases the response budget. Response backpressure would otherwise
 //!   let such a client hold a request open forever;
+//! * a response that leaves the request body unread says
+//!   `Connection: close`, since hyper may close such a connection after it;
 //! * graceful shutdown: stop accepting, let in-flight requests finish for
 //!   up to `shutdown_grace`, then close what remains.
 //!
@@ -19,10 +21,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -151,7 +155,9 @@ async fn serve_connection(
         let mut app = app.clone();
         let timer = metrics.start();
         async move {
-            let response = app.call(request).await?;
+            let (request, read) = track_body(request);
+            let mut response = app.call(request).await?;
+            close_if_unread(&read, &mut response);
             Ok::<_, std::convert::Infallible>(timer.respond(response))
         }
     });
@@ -174,6 +180,103 @@ async fn serve_connection(
     };
     if let Err(error) = result {
         tracing::debug!(%peer, %error, "connection ended with an error");
+    }
+}
+
+/// Whether a request's body has been read to its end (`None` for a request
+/// without one), and whether the request was HTTP/1.0.
+///
+/// hyper reuses a connection only if it read the request body to its end
+/// (by its own read-ahead, or a drain when the body is dropped), and it
+/// decides what the response head says (`Connection: close` or not) when
+/// it writes that head. A body still unread then (a handler that ignored
+/// it, an isolate that failed while reading it, a response that started
+/// before the body ended) makes hyper close the connection after a
+/// response that may not have announced it. A keep-alive client that
+/// reuses the connection in that moment loses its next request (EPIPE,
+/// ECONNRESET). Saying `Connection: close` whenever the body is unread when
+/// the response leaves makes the head match what happens to the
+/// connection. It can also close a connection hyper would have kept (a
+/// small body it had already read ahead): one extra reconnect, never a lost
+/// request.
+struct BodyRead {
+    read: Option<Arc<AtomicBool>>,
+    http10: bool,
+}
+
+fn track_body(request: hyper::Request<Incoming>) -> (hyper::Request<axum::body::Body>, BodyRead) {
+    let http10 = request.version() <= hyper::Version::HTTP_10;
+    if http_body::Body::is_end_stream(request.body()) {
+        let request = request.map(axum::body::Body::new);
+        return (request, BodyRead { read: None, http10 });
+    }
+    let read = Arc::new(AtomicBool::new(false));
+    let request = request.map(|inner| {
+        axum::body::Body::new(ReadToEnd {
+            inner,
+            read: read.clone(),
+        })
+    });
+    let read = BodyRead {
+        read: Some(read),
+        http10,
+    };
+    (request, read)
+}
+
+fn close_if_unread(body: &BodyRead, response: &mut axum::response::Response) {
+    let unread = body
+        .read
+        .as_ref()
+        .is_some_and(|read| !read.load(Ordering::Acquire));
+    if !unread {
+        return;
+    }
+    response.headers_mut().insert(
+        hyper::header::CONNECTION,
+        hyper::header::HeaderValue::from_static("close"),
+    );
+    // hyper appends `keep-alive` to an HTTP/1.1 response for an HTTP/1.0
+    // keep-alive request; an HTTP/1.0 response makes it close instead (as
+    // `dynamic::frame_for` does).
+    if body.http10 {
+        *response.version_mut() = hyper::Version::HTTP_10;
+    }
+}
+
+/// A request body that records reaching its end: the last data frame of a
+/// body whose length is known, its trailers, or the end of a chunked one.
+struct ReadToEnd {
+    inner: Incoming,
+    read: Arc<AtomicBool>,
+}
+
+impl http_body::Body for ReadToEnd {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, hyper::Error>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        let ended = match &polled {
+            Poll::Ready(None) => true,
+            Poll::Ready(Some(Ok(frame))) => frame.is_trailers() || self.inner.is_end_stream(),
+            _ => false,
+        };
+        if ended {
+            self.read.store(true, Ordering::Release);
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
     }
 }
 
