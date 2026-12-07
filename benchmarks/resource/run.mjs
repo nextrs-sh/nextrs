@@ -15,6 +15,7 @@
 //        [--workload full|memory|continuous|load-idle-cycles|envelope|soak|faults-*] [--soak-minutes N]
 //        [--only LABEL,...] [--first-round N] [--recovery 10,30,60,120,300] [--save-logs]
 //        [--allow-config LABEL=PATTERN --allow-reason TEXT] [--no-gate-reason TEXT] [--dry-run] --out ABS
+//        [--order alternate|random] [--seed N] [--preflight "PREFLIGHT ARGS"]
 //   node benchmarks/resource/summarize.mjs DIR
 //   node benchmarks/resource/run.mjs teardown
 //
@@ -31,7 +32,12 @@
 // Each (variant, config, round) gets a fresh container. A sampler in the
 // probe container reads the container's cgroup and its main process from
 // outside once a second (sampler.mjs), so sampling adds nothing to the
-// measured CPU or memory. Rounds alternate the variant order. A run that
+// measured CPU or memory. Rounds alternate the variant order, or shuffle
+// it with `--order random` (seeded by `--seed`, recorded). With
+// `--preflight`, preflight.sh runs before every round (OUT is the output
+// directory; the quoted arguments are passed on): a round that fails it is
+// not run and is recorded as discarded (`round-N.discarded.json`, with the
+// preflight output), to be rerun with --first-round. A run that
 // fails (OOM kill, readiness timeout, failed requests) is recorded with its
 // reason, never dropped. Raw data per run: `*.samples.jsonl` (every
 // 1-second sample), `*.loadgen.jsonl` (every load generator result,
@@ -40,6 +46,7 @@
 // `profile` refuses to start without a passing correctness gate (`gate`)
 // that covers every variant with the same runtime, args, env and image ID;
 // `--no-gate-reason` overrides it for non-decisive runs (recorded).
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -443,7 +450,8 @@ function planProfile(v, w, rounds, first) {
   const lines = [`# ${w.name} (${w.kind}): ${w.description}`, ""];
   let seconds = 0;
   for (let round = first; round < first + rounds; round++) {
-    const order = round % 2 ? v.plan : [...v.plan].reverse();
+    const order = H.roundOrder(v.plan, round, opts);
+    lines.push(`# round ${round}: ${order.map((p) => p.variant.label).join(", ")}${opts.preflight ? " (after preflight.sh)" : ""}`);
     for (const config of v.configs) {
       for (const p of order) {
         const x = p.variant;
@@ -515,7 +523,7 @@ async function profile() {
   const gateFile = opts.gate && opts.gate !== true ? resolve(opts.gate) : null;
   writeFileSync(join(out, `meta-${new Date().toISOString().replace(/[:.]/g, "")}.json`), JSON.stringify({
     command: argv.join(" "), commit: L.gitCommit(), started: new Date().toISOString(), host: L.hostInfo(), node: process.versions.node,
-    variants: v.variants, configs: v.configs, rounds, workload: v.workload.name, workloadKind: v.workload.kind, app: v.app,
+    variants: v.variants, configs: v.configs, rounds, order: opts.order ?? "alternate", seed: H.num(opts.seed, 1), preflight: opts.preflight ?? null, workload: v.workload.name, workloadKind: v.workload.kind, app: v.app,
     phases: v.workload.phases ?? v.workload.cases, recoveryMarks: RECOVERY_MARKS,
     excluded: v.plan.flatMap((p) => p.excluded.map((e) => ({ label: p.variant.label, ...e }))),
     allowed: v.plan.flatMap((p) => p.run.filter((r) => r.lifted).map((r) => ({ label: p.variant.label, config: r.config, pattern: r.lifted, reason: opts["allow-reason"] }))),
@@ -524,12 +532,34 @@ async function profile() {
     images,
   }, null, 1));
   if (fw) return runFaults({ w: fw, plan: v.plan, opts, rounds, first, out });
+  const discarded = [];
   for (let round = first; round < first + rounds; round++) {
-    const order = round % 2 ? v.plan : [...v.plan].reverse();
+    if (opts.preflight && !preflightPasses(round, out)) {
+      discarded.push(round);
+      continue;
+    }
+    const order = H.roundOrder(v.plan, round, opts);
+    writeFileSync(join(out, `round-${round}.order.json`), JSON.stringify({ round, order: order.map((p) => p.variant.label), mode: opts.order ?? "alternate", seed: H.num(opts.seed, 1) }));
     for (const config of v.configs) {
       for (const p of order) if (p.run.some((r) => r.config === config)) await one(p.variant, config, round, v.workload, out);
     }
   }
+  if (discarded.length) log(`discarded rounds (preflight failed): ${discarded.join(", ")}; rerun them with --first-round`);
+}
+
+/** Runs preflight.sh before a round; records and reports a failure. */
+function preflightPasses(round, out) {
+  const args = String(opts.preflight === true ? "" : opts.preflight).split(" ").filter(Boolean);
+  const r = spawnSync("bash", [join(import.meta.dirname, "preflight.sh"), ...args, "--record", join(out, `round-${round}.host.json`)], {
+    encoding: "utf8",
+    env: { ...process.env, OUT: out },
+  });
+  const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  writeFileSync(join(out, `round-${round}.preflight.txt`), text);
+  if (r.status === 0) return true;
+  writeFileSync(join(out, `round-${round}.discarded.json`), JSON.stringify({ round, reason: "preflight failed", failures: text.split("\n").filter((l) => l.startsWith("FAIL")) }, null, 1));
+  log(`round ${round}: preflight failed, round not run (round-${round}.preflight.txt)`);
+  return false;
 }
 
 function teardown() {

@@ -2,6 +2,7 @@
 // option parsing, variants and configurations, the workloads, the probe
 // and its sampler, NextRS metrics, the load generator, and the
 // correctness gate. Importing this module runs nothing.
+import { shuffled } from "./stats.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as L from "../series1/lib.mjs";
@@ -43,6 +44,19 @@ export function pairs(values, what) {
     m.set(p.slice(0, at), p.slice(at + 1));
   }
   return m;
+}
+
+/**
+ * The variant order of one round. `alternate` (the default): as listed in
+ * odd rounds, reversed in even ones. `random`: shuffled per round from
+ * `--seed` (default 1), so the order is not predictable from the round
+ * number and a rerun with the same seed repeats it.
+ */
+export function roundOrder(plan, round, opts) {
+  const order = opts.order ?? "alternate";
+  if (order === "random") return shuffled(plan, num(opts.seed, 1) * 100003 + round);
+  if (order !== "alternate") throw new Error(`--order ${order}: alternate or random`);
+  return round % 2 ? plan : [...plan].reverse();
 }
 
 export const list = (v, d) => String(v ?? d).split(",").filter(Boolean);
