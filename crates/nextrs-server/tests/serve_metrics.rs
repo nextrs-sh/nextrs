@@ -112,3 +112,55 @@ async fn requests_are_counted_by_what_answered_them() {
     assert_eq!(json["stages"]["served"]["static"], 1);
     assert_eq!(json["stages"]["routing_seconds"]["count"], 4);
 }
+
+async fn scrape(sources: nextrs_server::MetricsSources) -> String {
+    let response = nextrs_server::metrics_app(sources)
+        .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+/// The process and container figures: the address space is always there,
+/// and every metric family appears once, whether memory reclamation (which
+/// exports the container's limit and working set itself) is on or off.
+#[tokio::test]
+async fn process_and_container_figures_appear_once() {
+    for reclaim in [None, Some(Arc::new(nextrs_server::ReclaimStats::default()))] {
+        let with_reclaim = reclaim.is_some();
+        let text = scrape(nextrs_server::MetricsSources {
+            executor: None,
+            images: None,
+            compression: None,
+            http: HttpMetrics::new(),
+            ready_min_isolates: 0,
+            reclaim,
+            native_buffers: None,
+            prerender: None,
+        })
+        .await;
+        let mut families: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# TYPE "))
+            .map(|l| l.split(' ').next().unwrap())
+            .collect();
+        let count = families.len();
+        families.sort_unstable();
+        families.dedup();
+        assert_eq!(families.len(), count, "reclaim {with_reclaim}:\n{text}");
+        if cfg!(target_os = "linux") {
+            assert!(sample(&text, "nextrs_process_virtual_memory_bytes") > 0.0);
+        }
+        // Where the process sees its memory cgroup, the working set is
+        // exported exactly once, by one of the two.
+        let working_set = text
+            .lines()
+            .filter(|l| l.starts_with("nextrs_cgroup_memory_working_set_bytes "))
+            .count();
+        if with_reclaim || text.contains("nextrs_cgroup_memory_usage_bytes ") {
+            assert_eq!(working_set, 1, "reclaim {with_reclaim}:\n{text}");
+        }
+    }
+}

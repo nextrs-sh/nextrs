@@ -170,6 +170,114 @@ pub(crate) const FETCH_BUCKETS: [f64; 12] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
 ];
 
+/// V8 heap spaces reported per isolate, by V8's own names
+/// (`ToString(AllocationSpace)` in V8's `globals.h`). A space V8 reports
+/// under another name is added to `other`, so the label set stays fixed.
+pub const HEAP_SPACES: [&str; 14] = [
+    "read_only_space",
+    "new_space",
+    "old_space",
+    "code_space",
+    "shared_space",
+    "trusted_space",
+    "shared_trusted_space",
+    "new_large_object_space",
+    "large_object_space",
+    "code_large_object_space",
+    "shared_large_object_space",
+    "shared_trusted_large_object_space",
+    "trusted_large_object_space",
+    "other",
+];
+
+/// The index of a V8 heap space name in [`HEAP_SPACES`] (`other` if V8
+/// reports a space this list does not know).
+pub(crate) fn heap_space_index(name: &[u8]) -> usize {
+    HEAP_SPACES
+        .iter()
+        .position(|space| space.as_bytes() == name)
+        .unwrap_or(HEAP_SPACES.len() - 1)
+}
+
+/// Young-generation spaces; the old generation is every other space but
+/// the read-only space, which all isolates of a process share.
+const YOUNG_SPACES: [&str; 2] = ["new_space", "new_large_object_space"];
+const SHARED_READ_ONLY_SPACE: &str = "read_only_space";
+
+/// Kinds of V8 collections timed: young-generation (scavenges, and minor
+/// mark-sweeps where V8 uses them) and full (mark-sweep-compact).
+pub const GC_KINDS: [&str; 2] = ["young", "full"];
+pub(crate) const GC_YOUNG: usize = 0;
+pub(crate) const GC_FULL: usize = 1;
+
+/// Upper bounds (seconds) of the GC pause histogram buckets.
+pub(crate) const GC_PAUSE_BUCKETS: [f64; 11] = [
+    0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0,
+];
+
+/// GC pauses of all isolates of the process, by kind: a histogram (counts
+/// per bucket, one more for pauses above the last bound), their total in
+/// nanoseconds, and their count. Process-wide, like V8's own statistics:
+/// they outlive an isolate's replacement.
+struct GcPauses {
+    buckets: [AtomicU64; GC_PAUSE_BUCKETS.len() + 1],
+    nanos: AtomicU64,
+    count: AtomicU64,
+}
+
+static GC_PAUSES: [GcPauses; GC_KINDS.len()] = [const {
+    GcPauses {
+        buckets: [const { AtomicU64::new(0) }; GC_PAUSE_BUCKETS.len() + 1],
+        nanos: AtomicU64::new(0),
+        count: AtomicU64::new(0),
+    }
+}; GC_KINDS.len()];
+
+/// Records one GC pause of `kind` ([`GC_KINDS`] index).
+pub(crate) fn observe_gc_pause(kind: usize, nanos: u64) {
+    let Some(pauses) = GC_PAUSES.get(kind) else {
+        return;
+    };
+    let seconds = nanos as f64 / 1e9;
+    let bucket = GC_PAUSE_BUCKETS
+        .iter()
+        .position(|bound| seconds <= *bound)
+        .unwrap_or(GC_PAUSE_BUCKETS.len());
+    add(&pauses.buckets[bucket], 1);
+    add(&pauses.nanos, nanos);
+    add(&pauses.count, 1);
+}
+
+/// The GC pause histogram of one collection kind, all isolates.
+#[derive(Debug, Clone, Serialize)]
+pub struct GcPauseSnapshot {
+    pub kind: &'static str,
+    /// Cumulative counts per upper bound (seconds), as Prometheus buckets.
+    pub buckets: Vec<(f64, u64)>,
+    pub seconds_sum: f64,
+    pub count: u64,
+}
+
+fn gc_pause_snapshots() -> Vec<GcPauseSnapshot> {
+    GC_KINDS
+        .iter()
+        .zip(&GC_PAUSES)
+        .map(|(kind, pauses)| GcPauseSnapshot {
+            kind,
+            buckets: GC_PAUSE_BUCKETS
+                .iter()
+                .zip(&pauses.buckets)
+                .scan(0, |total, (bound, counter)| {
+                    *total += get(counter);
+                    Some((*bound, *total))
+                })
+                .collect(),
+            seconds_sum: get(&pauses.nanos) as f64 / 1e9,
+            count: get(&pauses.count),
+        })
+        .collect()
+}
+
 pub(crate) fn add(counter: &AtomicU64, value: u64) {
     counter.fetch_add(value, Ordering::Relaxed);
 }
@@ -488,6 +596,8 @@ pub struct MetricsSnapshot {
     pub external_memory: Option<crate::ExternalSnapshot>,
     /// Memory outside the V8 heaps (for soaks; not in the Prometheus text).
     pub memory: MemorySnapshot,
+    /// GC pauses of all isolates, by kind.
+    pub gc_pauses: Vec<GcPauseSnapshot>,
     pub executors: Vec<ExecutorSnapshot>,
 }
 
@@ -605,6 +715,57 @@ pub struct ExecutorSnapshot {
     pub near_heap_limit_declined: u64,
     /// The latest heap-limit termination of this slot, if any.
     pub last_heap_limit: Option<HeapLimitEpisode>,
+    /// Committed heap pages that are backed by physical memory (V8's
+    /// `total_physical_size`), sampled with the heap figures.
+    pub heap_physical_bytes: usize,
+    /// Memory V8 allocated with malloc for this isolate outside its heap
+    /// (compiler and parser zones and other internal structures), now and
+    /// at its highest.
+    pub malloced_bytes: usize,
+    pub malloced_peak_bytes: usize,
+    /// Committed and used bytes per V8 heap space, in [`HEAP_SPACES`]
+    /// order, sampled with the heap figures. Empty while the slot restarts.
+    pub heap_spaces: Vec<HeapSpaceSnapshot>,
+    /// Collections of the current isolate by kind ([`GC_KINDS`]).
+    pub gc: Vec<GcSnapshot>,
+}
+
+/// One V8 heap space of one isolate.
+#[derive(Debug, Clone, Serialize)]
+pub struct HeapSpaceSnapshot {
+    pub space: &'static str,
+    /// Pages committed to the space (V8's `space_size`).
+    pub committed_bytes: usize,
+    /// Of those, bytes holding objects, live or not yet collected.
+    pub used_bytes: usize,
+}
+
+/// One kind of V8 collection of one isolate: how many ran, and their
+/// pauses (main-thread time from V8's GC prologue to its epilogue, the
+/// atomic part of the collection; incremental and concurrent marking work
+/// is not included).
+#[derive(Debug, Clone, Serialize)]
+pub struct GcSnapshot {
+    pub kind: &'static str,
+    pub count: u64,
+    pub pause_seconds_total: f64,
+    pub pause_max_seconds: f64,
+}
+
+impl ExecutorSnapshot {
+    /// Committed and used bytes of the young generation (`young == true`)
+    /// or the old generation (every other space but the shared read-only
+    /// one).
+    pub fn generation(&self, young: bool) -> (usize, usize) {
+        self.heap_spaces
+            .iter()
+            .filter(|s| {
+                s.space != SHARED_READ_ONLY_SPACE && YOUNG_SPACES.contains(&s.space) == young
+            })
+            .fold((0, 0), |(committed, used), s| {
+                (committed + s.committed_bytes, used + s.used_bytes)
+            })
+    }
 }
 
 /// One heap-limit termination (RE-4E): how often V8 called the callback
@@ -726,6 +887,7 @@ impl MetricsSnapshot {
                 crypto_keys: crate::webcrypto::live_keys(),
                 malloc: MallocSnapshot::current(),
             },
+            gc_pauses: gc_pause_snapshots(),
             executors: Vec::new(),
         }
     }
@@ -736,6 +898,158 @@ impl MetricsSnapshot {
 
     pub fn ready_executors(&self) -> usize {
         self.executors.iter().filter(|e| e.state == "ready").count()
+    }
+
+    /// The report-only V8 memory and collection figures (RC6): per heap
+    /// space and generation, physical and malloc'd memory, collections and
+    /// their pauses, near-heap-limit calls. Labels: the slot, and fixed
+    /// space, generation and kind names.
+    fn write_v8_memory(&self, out: &mut String) {
+        for (name, help, used) in [
+            (
+                "nextrs_executor_heap_space_committed_bytes",
+                "V8 heap committed per isolate slot and heap space.",
+                false,
+            ),
+            (
+                "nextrs_executor_heap_space_used_bytes",
+                "V8 heap in use (live and not yet collected) per isolate slot and heap space.",
+                true,
+            ),
+        ] {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
+            for e in &self.executors {
+                for s in &e.heap_spaces {
+                    let value = if used {
+                        s.used_bytes
+                    } else {
+                        s.committed_bytes
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{name}{{slot=\"{}\",space=\"{}\"}} {value}",
+                        e.slot, s.space
+                    );
+                }
+            }
+        }
+        for (name, help, used) in [
+            (
+                "nextrs_executor_heap_generation_committed_bytes",
+                "V8 heap committed per isolate slot, young generation and old generation (the shared read-only space excluded).",
+                false,
+            ),
+            (
+                "nextrs_executor_heap_generation_used_bytes",
+                "V8 heap in use per isolate slot, young generation and old generation (the shared read-only space excluded).",
+                true,
+            ),
+        ] {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
+            for e in self.executors.iter().filter(|e| !e.heap_spaces.is_empty()) {
+                for (generation, young) in [("young", true), ("old", false)] {
+                    let (committed, in_use) = e.generation(young);
+                    let value = if used { in_use } else { committed };
+                    let _ = writeln!(
+                        out,
+                        "{name}{{slot=\"{}\",generation=\"{generation}\"}} {value}",
+                        e.slot
+                    );
+                }
+            }
+        }
+        for (name, help, value) in [
+            (
+                "nextrs_executor_heap_physical_bytes",
+                "V8 heap committed and backed by physical memory, per isolate slot (V8's accounting).",
+                (|e: &ExecutorSnapshot| e.heap_physical_bytes) as fn(&ExecutorSnapshot) -> usize,
+            ),
+            (
+                "nextrs_executor_v8_malloced_bytes",
+                "Memory V8 allocated with malloc outside the heap (compiler and parser zones), per isolate slot.",
+                |e: &ExecutorSnapshot| e.malloced_bytes,
+            ),
+            (
+                "nextrs_executor_v8_malloced_peak_bytes",
+                "Highest memory V8 allocated with malloc outside the heap, per isolate slot.",
+                |e: &ExecutorSnapshot| e.malloced_peak_bytes,
+            ),
+        ] {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge");
+            for e in &self.executors {
+                let _ = writeln!(out, "{name}{{slot=\"{}\"}} {}", e.slot, value(e));
+            }
+        }
+        for (name, kind, help, value) in [
+            (
+                "nextrs_executor_gc_total",
+                "counter",
+                "V8 collections per isolate slot and kind (young, full), this isolate generation.",
+                (|gc: &GcSnapshot| gc.count.to_string()) as fn(&GcSnapshot) -> String,
+            ),
+            (
+                "nextrs_executor_gc_pause_seconds_total",
+                "counter",
+                "Main-thread pause time of V8 collections per isolate slot and kind, this isolate generation.",
+                |gc: &GcSnapshot| format!("{:.6}", gc.pause_seconds_total),
+            ),
+            (
+                "nextrs_executor_gc_pause_max_seconds",
+                "gauge",
+                "Longest V8 collection pause per isolate slot and kind, this isolate generation.",
+                |gc: &GcSnapshot| format!("{:.6}", gc.pause_max_seconds),
+            ),
+        ] {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+            for e in &self.executors {
+                for gc in &e.gc {
+                    let _ = writeln!(
+                        out,
+                        "{name}{{slot=\"{}\",kind=\"{}\"}} {}",
+                        e.slot,
+                        gc.kind,
+                        value(gc)
+                    );
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_v8_gc_pause_seconds Main-thread pauses of V8 collections, all isolates, by kind.\n# TYPE nextrs_v8_gc_pause_seconds histogram"
+        );
+        for h in &self.gc_pauses {
+            for (bound, count) in &h.buckets {
+                let _ = writeln!(
+                    out,
+                    "nextrs_v8_gc_pause_seconds_bucket{{kind=\"{}\",le=\"{bound}\"}} {count}",
+                    h.kind
+                );
+            }
+            let _ = writeln!(
+                out,
+                "nextrs_v8_gc_pause_seconds_bucket{{kind=\"{0}\",le=\"+Inf\"}} {1}\n\
+                 nextrs_v8_gc_pause_seconds_sum{{kind=\"{0}\"}} {2:.6}\n\
+                 nextrs_v8_gc_pause_seconds_count{{kind=\"{0}\"}} {1}",
+                h.kind, h.count, h.seconds_sum
+            );
+        }
+        for (name, help, value) in [
+            (
+                "nextrs_executor_near_heap_limit_calls_total",
+                "V8 near-heap-limit callback calls per slot, over the life of the slot.",
+                (|e: &ExecutorSnapshot| e.near_heap_limit_calls) as fn(&ExecutorSnapshot) -> u64,
+            ),
+            (
+                "nextrs_executor_near_heap_limit_declined_total",
+                "Near-heap-limit calls declined per slot (a refused ArrayBuffer allocation with the heap not full).",
+                |e: &ExecutorSnapshot| e.near_heap_limit_declined,
+            ),
+        ] {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} counter");
+            for e in &self.executors {
+                let _ = writeln!(out, "{name}{{slot=\"{}\"}} {}", e.slot, value(e));
+            }
+        }
     }
 
     /// Prometheus text exposition format (version 0.0.4).
@@ -918,6 +1232,7 @@ impl MetricsSnapshot {
                 let _ = writeln!(out, "{name}{{slot=\"{}\"}} {}", e.slot, value(e));
             }
         }
+        self.write_v8_memory(&mut out);
         let _ = writeln!(
             out,
             "# HELP nextrs_executor_restarts_total Isolate restarts per slot.\n# TYPE nextrs_executor_restarts_total counter"
