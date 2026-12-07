@@ -216,20 +216,18 @@ pub(crate) const GC_PAUSE_BUCKETS: [f64; 11] = [
 ];
 
 /// GC pauses of all isolates of the process, by kind: a histogram (counts
-/// per bucket, one more for pauses above the last bound), their total in
-/// nanoseconds, and their count. Process-wide, like V8's own statistics:
+/// per bucket, one more for pauses above the last bound; their total is
+/// the count) and the pauses' total in nanoseconds. Process-wide, like V8's own statistics:
 /// they outlive an isolate's replacement.
 struct GcPauses {
     buckets: [AtomicU64; GC_PAUSE_BUCKETS.len() + 1],
     nanos: AtomicU64,
-    count: AtomicU64,
 }
 
 static GC_PAUSES: [GcPauses; GC_KINDS.len()] = [const {
     GcPauses {
         buckets: [const { AtomicU64::new(0) }; GC_PAUSE_BUCKETS.len() + 1],
         nanos: AtomicU64::new(0),
-        count: AtomicU64::new(0),
     }
 }; GC_KINDS.len()];
 
@@ -245,7 +243,6 @@ pub(crate) fn observe_gc_pause(kind: usize, nanos: u64) {
         .unwrap_or(GC_PAUSE_BUCKETS.len());
     add(&pauses.buckets[bucket], 1);
     add(&pauses.nanos, nanos);
-    add(&pauses.count, 1);
 }
 
 /// The GC pause histogram of one collection kind, all isolates.
@@ -262,18 +259,24 @@ fn gc_pause_snapshots() -> Vec<GcPauseSnapshot> {
     GC_KINDS
         .iter()
         .zip(&GC_PAUSES)
-        .map(|(kind, pauses)| GcPauseSnapshot {
-            kind,
-            buckets: GC_PAUSE_BUCKETS
-                .iter()
-                .zip(&pauses.buckets)
-                .scan(0, |total, (bound, counter)| {
-                    *total += get(counter);
-                    Some((*bound, *total))
-                })
-                .collect(),
-            seconds_sum: get(&pauses.nanos) as f64 / 1e9,
-            count: get(&pauses.count),
+        .map(|(kind, pauses)| {
+            // One read of every bucket, the overflow one included: the
+            // count is their total, so +Inf is never below a finite bucket
+            // while collections are recorded concurrently.
+            let counts: Vec<u64> = pauses.buckets.iter().map(get).collect();
+            GcPauseSnapshot {
+                kind,
+                buckets: GC_PAUSE_BUCKETS
+                    .iter()
+                    .zip(&counts)
+                    .scan(0, |total, (bound, count)| {
+                        *total += count;
+                        Some((*bound, *total))
+                    })
+                    .collect(),
+                seconds_sum: get(&pauses.nanos) as f64 / 1e9,
+                count: counts.iter().sum(),
+            }
         })
         .collect()
 }

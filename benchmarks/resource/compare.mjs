@@ -72,7 +72,12 @@ for (const run of runs.filter((r) => r.label === baseline || r.label === candida
   if (why) continue;
   const cell = `${key(run)}#${run.round}`;
   const entry = byCell.get(cell) ?? {};
-  entry[run.label === baseline ? "base" : "cand"] = run;
+  const side = run.label === baseline ? "base" : "cand";
+  if (entry[side]) {
+    ledger.push({ label: run.label, config: key(run), round: run.round, status: "duplicate", reason: "a second run of this variant in this cell and round; the first is used" });
+    continue;
+  }
+  entry[side] = run;
   byCell.set(cell, entry);
 }
 for (const [cell, e] of byCell) {
@@ -81,7 +86,10 @@ for (const [cell, e] of byCell) {
     ledger.push({ label: present.label, config: key(present), round: present.round, status: "unpaired", reason: `no valid ${e.base ? candidate : baseline} run in this round` });
   }
 }
-const pairsByConfig = new Map();
+// Every configuration either variant ran in gets a table, so one without
+// valid pairs reports INSUFFICIENT instead of disappearing.
+const configs = new Set(ledger.map((l) => l.config));
+const pairsByConfig = new Map([...configs].map((c) => [c, []]));
 for (const e of byCell.values()) {
   if (!e.base || !e.cand) continue;
   const list = pairsByConfig.get(key(e.base)) ?? [];
@@ -94,6 +102,12 @@ const num = (x) => (x == null ? "–" : x.toFixed(x >= 100 ? 0 : 2));
 const results = [];
 const lines = [`# ${candidate} vs ${baseline}`, "", `Source: ${file}. Paired bootstrap: ${resamples} resamples, seed ${seed}, 95 % interval; gates need ${minPairs} pairs.`, ""];
 let failed = false;
+for (const label of [baseline, candidate]) {
+  if (!runs.some((r) => r.label === label)) {
+    lines.push(`**No run is labelled \`${label}\`** (labels: ${[...new Set(runs.map((r) => r.label))].join(", ")}).`, "");
+    failed = true;
+  }
+}
 for (const [config, pairs] of [...pairsByConfig].sort()) {
   lines.push(`## ${config} (${pairs.length} pairs)`, "", "| Metric | Baseline median | Candidate median | Change (median) | 95 % CI | Baseline spread | Gate | Verdict |", "|---|---|---|---|---|---|---|---|");
   for (const spec of metrics) {

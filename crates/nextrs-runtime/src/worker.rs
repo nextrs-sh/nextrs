@@ -246,17 +246,19 @@ fn run(
         // released below only after the callback is removed; if this thread
         // unwinds first, the reference leaks instead of dangling.
         let gc_data = Arc::into_raw(worker.clone()) as *mut c_void;
-        runtime.v8_isolate().add_gc_epilogue_callback(
-            after_full_gc,
-            gc_data,
-            v8::GCType::kGCTypeMarkSweepCompact,
-        );
+        // V8 calls epilogues in the order they were added: the pause ends
+        // (gc_finished) before after_full_gc samples the heap.
         runtime
             .v8_isolate()
             .add_gc_prologue_callback(gc_started, gc_data, TIMED_GCS);
         runtime
             .v8_isolate()
             .add_gc_epilogue_callback(gc_finished, gc_data, TIMED_GCS);
+        runtime.v8_isolate().add_gc_epilogue_callback(
+            after_full_gc,
+            gc_data,
+            v8::GCType::kGCTypeMarkSweepCompact,
+        );
         worker.register_cpu_clock();
         worker.beat();
         let result = drive(&mut runtime, &worker).await;
@@ -444,8 +446,9 @@ fn gc_kind(gc_type: v8::GCType) -> usize {
     }
 }
 
-/// V8 GC prologue for the timed collections: notes when it started. Two
-/// atomic stores; nothing is allocated and no V8 API is called.
+/// V8 GC prologue for the timed collections: notes when it started (one
+/// clock read and one relaxed store; nothing is allocated and no V8 API is
+/// called).
 unsafe extern "C" fn gc_started(
     _isolate: v8::UnsafeRawIsolatePtr,
     gc_type: v8::GCType,
@@ -459,7 +462,8 @@ unsafe extern "C" fn gc_started(
 }
 
 /// V8 GC epilogue for the timed collections: counts the collection and
-/// records its pause.
+/// records its pause (one clock read and a few relaxed atomic updates, the
+/// histogram's included; no allocation, no V8 call).
 unsafe extern "C" fn gc_finished(
     _isolate: v8::UnsafeRawIsolatePtr,
     gc_type: v8::GCType,

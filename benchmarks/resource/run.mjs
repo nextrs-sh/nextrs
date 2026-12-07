@@ -15,7 +15,7 @@
 //        [--workload full|memory|continuous|load-idle-cycles|envelope|soak|faults-*] [--soak-minutes N]
 //        [--only LABEL,...] [--first-round N] [--recovery 10,30,60,120,300] [--save-logs]
 //        [--allow-config LABEL=PATTERN --allow-reason TEXT] [--no-gate-reason TEXT] [--dry-run] --out ABS
-//        [--order alternate|random] [--seed N] [--preflight "PREFLIGHT ARGS"]
+//        [--order alternate|random] [--seed N] [--preflight "PREFLIGHT ARGS"] [--settle SECONDS]
 //   node benchmarks/resource/summarize.mjs DIR
 //   node benchmarks/resource/run.mjs teardown
 //
@@ -547,13 +547,25 @@ async function profile() {
   if (discarded.length) log(`discarded rounds (preflight failed): ${discarded.join(", ")}; rerun them with --first-round`);
 }
 
-/** Runs preflight.sh before a round; records and reports a failure. */
+/**
+ * Runs preflight.sh before a round; records and reports a failure. The
+ * previous round's own load lingers in the load average and pressure
+ * figures, so the check is retried every 30 s for up to --settle seconds
+ * (default 600) before the round counts as failed.
+ */
 function preflightPasses(round, out) {
   const args = String(opts.preflight === true ? "" : opts.preflight).split(" ").filter(Boolean);
-  const r = spawnSync("bash", [join(import.meta.dirname, "preflight.sh"), ...args, "--record", join(out, `round-${round}.host.json`)], {
-    encoding: "utf8",
-    env: { ...process.env, OUT: out },
-  });
+  const settle = H.num(opts.settle, 600);
+  const started = Date.now();
+  let r;
+  for (;;) {
+    r = spawnSync("bash", [join(import.meta.dirname, "preflight.sh"), ...args, "--record", join(out, `round-${round}.host.json`)], {
+      encoding: "utf8",
+      env: { ...process.env, OUT: out },
+    });
+    if (r.status === 0 || Date.now() - started >= settle * 1000) break;
+    spawnSync("sleep", ["30"]);
+  }
   const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   writeFileSync(join(out, `round-${round}.preflight.txt`), text);
   if (r.status === 0) return true;

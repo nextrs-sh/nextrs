@@ -123,7 +123,8 @@ if [ -n "${OUT:-}" ]; then
   disk_model=$(lsblk -sndo MODEL "$src" 2>/dev/null | sed '/^ *$/d' | tail -1 | sed 's/ *$//')
   case "$rota" in
     0) pass storage "$src non-rotational${disk_model:+ ($disk_model)}" ;;
-    "") warn storage "cannot tell whether $src is rotational" ;;
+    "") [ "$ROTATIONAL" = warn ] && warn storage "cannot tell whether $src is rotational (allowed: diagnostic only)" \
+          || fail storage "cannot tell whether $src is rotational (ZFS, NFS, overlay?): check it by hand; --allow-rotational to proceed" ;;
     *) [ "$ROTATIONAL" = warn ] && warn storage "$src is rotational${disk_model:+ ($disk_model)} (allowed: diagnostic only)" \
          || fail storage "$src is rotational${disk_model:+ ($disk_model)} (need SSD/NVMe; --allow-rotational for diagnostic runs)" ;;
   esac
