@@ -253,7 +253,7 @@ pub(crate) struct WorkerShared {
     /// When the first granted call asked for termination (ms since
     /// `epoch`, 0: never), for the time to unwind and replace.
     near_limit_terminated_ms: AtomicU64,
-    /// Report-only V8 figures (RC6), sampled with the heap totals: the
+    /// Report-only V8 figures, sampled with the heap totals: the
     /// committed heap backed by physical memory, V8's malloc'd memory now
     /// and at its peak, and committed and used bytes per heap space
     /// (`HEAP_SPACES` order).

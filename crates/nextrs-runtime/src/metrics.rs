@@ -903,7 +903,7 @@ impl MetricsSnapshot {
         self.executors.iter().filter(|e| e.state == "ready").count()
     }
 
-    /// The report-only V8 memory and collection figures (RC6): per heap
+    /// The report-only V8 memory and collection figures: per heap
     /// space and generation, physical and malloc'd memory, collections and
     /// their pauses, near-heap-limit calls. Labels: the slot, and fixed
     /// space, generation and kind names.
