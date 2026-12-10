@@ -55,3 +55,6 @@ core.[0-9]*
 .env.*
 !.env.example
 *.pid
+
+# Marker files a supervision test creates and removes (left behind only by an aborted run).
+crates/nextrs-runtime/tests/fixtures/handlers/dist/boot-fail-marker-*

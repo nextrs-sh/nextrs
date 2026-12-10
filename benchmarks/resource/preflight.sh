@@ -17,6 +17,9 @@
 #   --max-load N       highest 1-minute load average to pass (default 0.5).
 #   --min-free-gib N   free disk under $OUT (default 20).
 #   --min-avail-gib N  MemAvailable to pass (default 8).
+#   --min-cores N      physical cores (distinct package/core pairs) to pass (default 0: not checked).
+#   --min-mem-gib N    MemTotal in GiB to pass (default 0: not checked). A machine with 16 GiB
+#                      installed reports about 15.5 GiB: pass 15 for a 16 GiB floor.
 #   --max-io-psi N     highest I/O pressure, `some` avg60 in percent (default 1.0; `full` must be
 #                      below a tenth of it). CPU pressure must stay below the same bound.
 #   --allow-rotational a rotational disk under $OUT is a WARN, not a FAIL (diagnostic runs only).
@@ -35,6 +38,8 @@ BINS=""
 MAX_LOAD=0.5
 MIN_FREE=20
 MIN_AVAIL=8
+MIN_CORES=0
+MIN_MEM=0
 MAX_IO_PSI=1.0
 ROTATIONAL=fail
 ENGINE=docker
@@ -47,6 +52,8 @@ while [ $# -gt 0 ]; do
     --max-load) MAX_LOAD=$2; shift ;;
     --min-free-gib) MIN_FREE=$2; shift ;;
     --min-avail-gib) MIN_AVAIL=$2; shift ;;
+    --min-cores) MIN_CORES=$2; shift ;;
+    --min-mem-gib) MIN_MEM=$2; shift ;;
     --max-io-psi) MAX_IO_PSI=$2; shift ;;
     --allow-rotational) ROTATIONAL=warn ;;
     --engine) ENGINE=$2; shift ;;
@@ -103,6 +110,19 @@ else fail psi-cpu "cpu some avg60=$cpu_some (need < $MAX_IO_PSI)"; fi
 avail_gib=$(awk '/^MemAvailable/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo 2>/dev/null)
 awk -v a="${avail_gib:-0}" -v m="$MIN_AVAIL" 'BEGIN { exit !(a >= m) }' && pass memory "MemAvailable ${avail_gib} GiB" \
   || fail memory "MemAvailable ${avail_gib:-?} GiB (need $MIN_AVAIL)"
+
+# Host capacity: physical cores and installed memory. Off unless a floor is given. A core is a
+# distinct set of SMT siblings (core_cpus_list, or thread_siblings_list on older kernels): core
+# ids can repeat across dies of one package. Offline CPUs have no topology directory. Unreadable
+# topology counts nothing (cores=0, recorded as 0).
+cores=$(for c in /sys/devices/system/cpu/cpu[0-9]*/topology; do
+  cat "$c/core_cpus_list" 2>/dev/null || cat "$c/thread_siblings_list" 2>/dev/null; done | sort -u | grep -c .)
+total_gib=$(awk '/^MemTotal/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo 2>/dev/null)
+if [ "$MIN_CORES" != 0 ] || [ "$MIN_MEM" != 0 ]; then
+  if [ "${cores:-0}" -ge "$MIN_CORES" ] && awk -v t="${total_gib:-0}" -v m="$MIN_MEM" 'BEGIN { exit !(t >= m) }'; then
+    pass capacity "$cores physical cores, MemTotal ${total_gib} GiB"
+  else fail capacity "$cores physical cores, MemTotal ${total_gib:-?} GiB (need >= $MIN_CORES cores, >= $MIN_MEM GiB)"; fi
+fi
 
 # Host contention.
 load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 99)
@@ -213,6 +233,7 @@ if [ -n "$RECORD" ]; then
   "cpu_model": "$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -1)",
   "cpus_online": $(nproc --all),
   "cpus_available": $(nproc),
+  "physical_cores": ${cores:-0},
   "smt": "$(rd /sys/devices/system/cpu/smt/control)",
   "frequency_boost": "$boost",
   "governors": "$(echo "$govs" | sed 's/^ //')",
