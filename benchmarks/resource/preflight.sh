@@ -111,10 +111,12 @@ avail_gib=$(awk '/^MemAvailable/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo 
 awk -v a="${avail_gib:-0}" -v m="$MIN_AVAIL" 'BEGIN { exit !(a >= m) }' && pass memory "MemAvailable ${avail_gib} GiB" \
   || fail memory "MemAvailable ${avail_gib:-?} GiB (need $MIN_AVAIL)"
 
-# Host capacity: physical cores (SMT siblings share a core id) and installed memory. Off unless
-# a floor is given.
+# Host capacity: physical cores and installed memory. Off unless a floor is given. A core is a
+# distinct set of SMT siblings (core_cpus_list, or thread_siblings_list on older kernels): core
+# ids can repeat across dies of one package. Offline CPUs have no topology directory. Unreadable
+# topology counts nothing (cores=0, recorded as 0).
 cores=$(for c in /sys/devices/system/cpu/cpu[0-9]*/topology; do
-  echo "$(cat "$c/physical_package_id" 2>/dev/null):$(cat "$c/core_id" 2>/dev/null)"; done | sort -u | grep -c .)
+  cat "$c/core_cpus_list" 2>/dev/null || cat "$c/thread_siblings_list" 2>/dev/null; done | sort -u | grep -c .)
 total_gib=$(awk '/^MemTotal/ { printf "%.1f", $2 / 1048576 }' /proc/meminfo 2>/dev/null)
 if [ "$MIN_CORES" != 0 ] || [ "$MIN_MEM" != 0 ]; then
   if [ "${cores:-0}" -ge "$MIN_CORES" ] && awk -v t="${total_gib:-0}" -v m="$MIN_MEM" 'BEGIN { exit !(t >= m) }'; then
