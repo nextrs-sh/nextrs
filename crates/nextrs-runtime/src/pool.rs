@@ -43,7 +43,10 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::admission::{CommitmentId, Decision, Gate, Ticket};
 use crate::cache::CacheStore;
 use crate::metrics::CacheSnapshot;
-use crate::metrics::{self, AdmissionSnapshot, Counters, ExecutorSnapshot, MetricsSnapshot};
+use crate::metrics::{
+    self, AdmissionSnapshot, Counters, ExecutorSnapshot, GC_KINDS, GcSnapshot, HEAP_SPACES,
+    HeapSpaceSnapshot, MetricsSnapshot,
+};
 use crate::net::NetClient;
 use crate::response::{self, ResponseSender};
 use crate::{ExecutorConfig, ExecutorError, RenderError, RenderRequest, ResponseStream, worker};
@@ -193,6 +196,18 @@ fn state_name(state: u8) -> &'static str {
     }
 }
 
+/// One kind of V8 collection of one isolate: when the current one started
+/// (ns since the worker's epoch, plus one; 0: none), how many finished,
+/// and their total and longest pause (ns). Written only by the isolate
+/// thread, from V8's GC callbacks.
+#[derive(Default)]
+struct GcClock {
+    started_ns: AtomicU64,
+    count: AtomicU64,
+    pause_ns: AtomicU64,
+    max_pause_ns: AtomicU64,
+}
+
 /// One running isolate, shared between its thread, its supervisor, the
 /// dispatcher and the ops.
 pub(crate) struct WorkerShared {
@@ -238,6 +253,17 @@ pub(crate) struct WorkerShared {
     /// When the first granted call asked for termination (ms since
     /// `epoch`, 0: never), for the time to unwind and replace.
     near_limit_terminated_ms: AtomicU64,
+    /// Report-only V8 figures, sampled with the heap totals: the
+    /// committed heap backed by physical memory, V8's malloc'd memory now
+    /// and at its peak, and committed and used bytes per heap space
+    /// (`HEAP_SPACES` order).
+    heap_physical: AtomicUsize,
+    malloced: AtomicUsize,
+    malloced_peak: AtomicUsize,
+    spaces: [[AtomicUsize; 2]; HEAP_SPACES.len()],
+    /// Collections by kind (`GC_KINDS`), timed from V8's GC prologue to
+    /// its epilogue on the isolate thread.
+    gc: [GcClock; GC_KINDS.len()],
     pub isolate: OnceLock<v8::IsolateHandle>,
     termination: Mutex<Option<Termination>>,
     stop: Notify,
@@ -275,6 +301,11 @@ impl WorkerShared {
             near_limit_last_bytes: AtomicUsize::new(0),
             near_limit_first_bytes: AtomicUsize::new(0),
             near_limit_terminated_ms: AtomicU64::new(0),
+            heap_physical: AtomicUsize::new(0),
+            malloced: AtomicUsize::new(0),
+            malloced_peak: AtomicUsize::new(0),
+            spaces: std::array::from_fn(|_| [AtomicUsize::new(0), AtomicUsize::new(0)]),
+            gc: std::array::from_fn(|_| GcClock::default()),
             isolate: OnceLock::new(),
             termination: Mutex::new(None),
             stop: Notify::new(),
@@ -362,6 +393,50 @@ impl WorkerShared {
             .store(stats.external_memory(), Ordering::Relaxed);
         self.heap_limit
             .store(stats.heap_size_limit(), Ordering::Relaxed);
+        self.heap_physical
+            .store(stats.total_physical_size(), Ordering::Relaxed);
+        self.malloced
+            .store(stats.malloced_memory(), Ordering::Relaxed);
+        self.malloced_peak
+            .store(stats.peak_malloced_memory(), Ordering::Relaxed);
+    }
+
+    /// Committed and used bytes per heap space (`HEAP_SPACES` order),
+    /// sampled by the isolate thread with `record_heap`.
+    pub fn record_heap_spaces(&self, spaces: &[[usize; 2]; HEAP_SPACES.len()]) {
+        for (stored, sampled) in self.spaces.iter().zip(spaces) {
+            stored[0].store(sampled[0], Ordering::Relaxed);
+            stored[1].store(sampled[1], Ordering::Relaxed);
+        }
+    }
+
+    /// V8's GC prologue for a collection of `kind` (`GC_KINDS` index), on
+    /// the isolate thread.
+    pub fn gc_started(&self, kind: usize) {
+        if let Some(clock) = self.gc.get(kind) {
+            // +1: 0 means "no collection started".
+            let now = self.epoch.elapsed().as_nanos() as u64 + 1;
+            clock.started_ns.store(now, Ordering::Relaxed);
+        }
+    }
+
+    /// V8's GC epilogue for a collection of `kind`: counts it and records
+    /// its pause, here and in the process-wide histogram.
+    pub fn gc_finished(&self, kind: usize) {
+        let Some(clock) = self.gc.get(kind) else {
+            return;
+        };
+        let started = clock.started_ns.swap(0, Ordering::Relaxed);
+        if started == 0 {
+            // Registered between a prologue and its epilogue: not timed.
+            return;
+        }
+        let now = self.epoch.elapsed().as_nanos() as u64 + 1;
+        let pause = now.saturating_sub(started);
+        clock.count.fetch_add(1, Ordering::Relaxed);
+        clock.pause_ns.fetch_add(pause, Ordering::Relaxed);
+        clock.max_pause_ns.fetch_max(pause, Ordering::Relaxed);
+        crate::metrics::observe_gc_pause(kind, pause);
     }
 
     /// V8's near-heap-limit callback, on the isolate thread: `current` is
@@ -1242,6 +1317,37 @@ impl PoolInner {
                     near_heap_limit_declined: history.near_limit_declined
                         + worker.map_or(0, |w| w.near_limit_declined.load(Ordering::Relaxed)),
                     last_heap_limit: history.last_heap_limit,
+                    heap_physical_bytes: worker
+                        .map_or(0, |w| w.heap_physical.load(Ordering::Relaxed)),
+                    malloced_bytes: worker.map_or(0, |w| w.malloced.load(Ordering::Relaxed)),
+                    malloced_peak_bytes: worker
+                        .map_or(0, |w| w.malloced_peak.load(Ordering::Relaxed)),
+                    heap_spaces: worker.map_or_else(Vec::new, |w| {
+                        HEAP_SPACES
+                            .iter()
+                            .zip(&w.spaces)
+                            .map(|(space, [committed, used])| HeapSpaceSnapshot {
+                                space,
+                                committed_bytes: committed.load(Ordering::Relaxed),
+                                used_bytes: used.load(Ordering::Relaxed),
+                            })
+                            .collect()
+                    }),
+                    gc: worker.map_or_else(Vec::new, |w| {
+                        GC_KINDS
+                            .iter()
+                            .zip(&w.gc)
+                            .map(|(kind, clock)| GcSnapshot {
+                                kind,
+                                count: clock.count.load(Ordering::Relaxed),
+                                pause_seconds_total: clock.pause_ns.load(Ordering::Relaxed) as f64
+                                    / 1e9,
+                                pause_max_seconds: clock.max_pause_ns.load(Ordering::Relaxed)
+                                    as f64
+                                    / 1e9,
+                            })
+                            .collect()
+                    }),
                 }
             })
             .collect();

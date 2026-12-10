@@ -251,6 +251,129 @@ fn heap_figures_follow_a_full_gc_without_another_turn() {
     assert!(used < baseline + 16 * 1024 * 1024, "{case}");
 }
 
+/// Report-only V8 figures: heap spaces and generations, physical and
+/// malloc'd memory, collections and their pauses. They must be present
+/// and consistent, have a fixed label set, and only grow where they count.
+#[tokio::test(flavor = "multi_thread")]
+async fn v8_memory_and_collection_figures_are_reported() {
+    use nextrs_runtime::{GC_KINDS, HEAP_SPACES};
+    let isolates = 2;
+    let executor = executor(limits(isolates));
+    for _ in 0..2 {
+        let out = collect(&executor, request("heap-churn.js", &[])).await;
+        assert_eq!(out.status, 200, "{}", out.text());
+    }
+    assert!(eventually(Duration::from_secs(5), async || executor.is_idle()).await);
+    // A full collection in every isolate (low-memory notification).
+    assert_eq!(
+        executor.reclaim_memory(ReclaimLevel::Idle).await.isolates,
+        isolates
+    );
+    let first = executor.metrics();
+    let young: u64 = first.executors.iter().map(|e| e.gc[0].count).sum();
+    assert!(young > 0, "no young-generation collection was counted");
+    for e in &first.executors {
+        let names: Vec<&str> = e.heap_spaces.iter().map(|s| s.space).collect();
+        assert_eq!(names, HEAP_SPACES, "slot {}", e.slot);
+        for s in &e.heap_spaces {
+            assert!(s.used_bytes <= s.committed_bytes, "slot {}: {s:?}", e.slot);
+        }
+        let space = |name: &str| e.heap_spaces.iter().find(|s| s.space == name).unwrap();
+        // After a low-memory collection V8 gives the young generation's
+        // pages back (new_space commits nothing); the old generation stays.
+        assert!(space("old_space").committed_bytes > 0, "{e:?}");
+        assert_eq!(
+            space("other").committed_bytes,
+            0,
+            "an unknown V8 space: {e:?}"
+        );
+        let (old_committed, old_used) = e.generation(false);
+        assert!(old_committed > 0 && old_used > 0, "{e:?}");
+        assert!(e.heap_physical_bytes > 0, "{e:?}");
+        assert!(e.malloced_peak_bytes > 0, "{e:?}");
+        assert!(e.malloced_peak_bytes >= e.malloced_bytes, "{e:?}");
+        let kinds: Vec<&str> = e.gc.iter().map(|g| g.kind).collect();
+        assert_eq!(kinds, GC_KINDS);
+        let full = &e.gc[1];
+        assert!(
+            full.count >= 1,
+            "slot {}: no full collection: {full:?}",
+            e.slot
+        );
+        assert!(full.pause_seconds_total > 0.0, "{full:?}");
+        assert!(full.pause_max_seconds > 0.0, "{full:?}");
+        assert!(
+            full.pause_max_seconds <= full.pause_seconds_total,
+            "{full:?}"
+        );
+    }
+    let text = first.to_prometheus();
+    let lines = |prefix: &str| text.lines().filter(|l| l.starts_with(prefix)).count();
+    // Fixed label sets: slots × spaces, slots × generations, slots × kinds.
+    assert_eq!(
+        lines("nextrs_executor_heap_space_committed_bytes{"),
+        isolates * HEAP_SPACES.len(),
+        "{text}"
+    );
+    assert_eq!(
+        lines("nextrs_executor_heap_generation_used_bytes{"),
+        isolates * 2
+    );
+    assert_eq!(
+        lines("nextrs_executor_gc_total{"),
+        isolates * GC_KINDS.len()
+    );
+    for family in [
+        "nextrs_executor_heap_physical_bytes{slot=\"0\"}",
+        "nextrs_executor_v8_malloced_bytes{slot=\"1\"}",
+        "nextrs_executor_v8_malloced_peak_bytes{slot=\"0\"}",
+        "nextrs_executor_gc_pause_seconds_total{slot=\"0\",kind=\"full\"}",
+        "nextrs_executor_gc_pause_max_seconds{slot=\"1\",kind=\"young\"}",
+        "nextrs_v8_gc_pause_seconds_bucket{kind=\"young\",le=\"+Inf\"}",
+        "nextrs_v8_gc_pause_seconds_count{kind=\"full\"}",
+        "nextrs_executor_near_heap_limit_calls_total{slot=\"0\"} 0",
+        "nextrs_executor_near_heap_limit_declined_total{slot=\"1\"} 0",
+    ] {
+        assert!(text.contains(family), "{family} missing");
+    }
+    // The process-wide histogram counts at least this pool's collections
+    // (other tests in this process add theirs).
+    let young_histogram = first.gc_pauses.iter().find(|h| h.kind == "young").unwrap();
+    assert!(young_histogram.count >= young, "{young_histogram:?}");
+    // Cumulative buckets: non-decreasing, none above the count.
+    let counts: Vec<u64> = young_histogram.buckets.iter().map(|(_, c)| *c).collect();
+    assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
+    assert!(
+        counts.last().unwrap() <= &young_histogram.count,
+        "{counts:?}"
+    );
+    // Under allocation the young generation commits pages again; a sample
+    // is taken at most once a second, at a turn of the event loop.
+    assert!(
+        eventually(Duration::from_secs(10), async || {
+            let out = collect(&executor, request("heap-churn.js", &[])).await;
+            assert_eq!(out.status, 200, "{}", out.text());
+            executor.metrics().executors.iter().any(|e| {
+                let (young_committed, _) = e.generation(true);
+                young_committed > 0
+            })
+        })
+        .await,
+        "the young generation never showed committed pages"
+    );
+    // Counters only grow while the isolates live.
+    let second = executor.metrics();
+    for (a, b) in first.executors.iter().zip(&second.executors) {
+        assert_eq!(a.generation, b.generation);
+        for (ga, gb) in a.gc.iter().zip(&b.gc) {
+            assert!(gb.count >= ga.count, "{ga:?} -> {gb:?}");
+            assert!(gb.pause_seconds_total >= ga.pause_seconds_total);
+            assert!(gb.pause_max_seconds >= ga.pause_max_seconds);
+        }
+        assert!(b.malloced_peak_bytes >= a.malloced_peak_bytes);
+    }
+}
+
 /// Regression gate: what every isolate pays for the runtime's own
 /// bootstrap, as V8's live heap after a full collection of an isolate that
 /// has served nothing. The figure is exact for a given build (it repeats to

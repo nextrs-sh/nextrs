@@ -2121,6 +2121,7 @@ pub fn metrics_app(sources: MetricsSources) -> Router {
                 out.push_str(&http_metrics::process_prometheus(
                     text.http.uptime_seconds(),
                     malloc.as_ref(),
+                    text.reclaim.is_some(),
                 ));
                 ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
             }),

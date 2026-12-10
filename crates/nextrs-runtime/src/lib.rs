@@ -63,13 +63,14 @@ pub use crate::internal::{
     MAX_INTERNAL_REQUESTS,
 };
 pub use crate::memory::{
-    Cgroup, CgroupMemory, CgroupVersion, HEAP_BUDGET_BASE_RESERVE, HEAP_BUDGET_ISOLATE_RESERVE,
-    HEAP_BUDGET_MIN, HeapBudget, LimitKind, constrained_memory, heap_budget, physical_memory,
-    release_free_memory, set_malloc_arena_max,
+    CGROUP_EVENTS, CGROUP_STAT_ITEMS, Cgroup, CgroupMemory, CgroupStats, CgroupVersion,
+    HEAP_BUDGET_BASE_RESERVE, HEAP_BUDGET_ISOLATE_RESERVE, HEAP_BUDGET_MIN, HeapBudget, LimitKind,
+    constrained_memory, heap_budget, physical_memory, release_free_memory, set_malloc_arena_max,
 };
 pub use crate::metrics::{
-    AdmissionSnapshot, CacheSnapshot, ExecutorSnapshot, FetchSnapshot, HeapLimitEpisode,
-    MallocSnapshot, MemorySnapshot, MetricsSnapshot, UpstreamSnapshot, set_malloc_mmap_threshold,
+    AdmissionSnapshot, CacheSnapshot, ExecutorSnapshot, FetchSnapshot, GC_KINDS, GcPauseSnapshot,
+    GcSnapshot, HEAP_SPACES, HeapLimitEpisode, HeapSpaceSnapshot, MallocSnapshot, MemorySnapshot,
+    MetricsSnapshot, UpstreamSnapshot, set_malloc_mmap_threshold,
 };
 pub use crate::modules::{
     CacheHandlerFile, MAX_TRACED_GRANTS, TracedFile, TracedGrants, cache_handler_files,

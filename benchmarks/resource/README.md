@@ -209,6 +209,36 @@ when rounds differ by more than 10 %):
   memory-pressure 503; isolate restarts; heap-limit episodes);
 - the configurations a variant was excluded from, with the reason.
 
+## Comparing two variants
+
+Each round runs every variant once. `--order random --seed N` shuffles the
+order of each round (recorded in `round-N.order.json`), so that no variant
+always runs first or after the same neighbour; the default alternates it.
+`--preflight "--images '' --bins PATH,... --engine docker"` runs
+`preflight.sh` before every round, records the host (`round-N.host.json`)
+and does not run a round that fails it (`round-N.discarded.json`; rerun
+it with `--first-round`).
+
+`compare.mjs` pairs the two variants' runs of each round and
+configuration, from `summarize.mjs --json`:
+
+```bash
+node benchmarks/resource/summarize.mjs DIR --json DIR/summary.json
+node benchmarks/resource/compare.mjs DIR/summary.json --baseline base --candidate cand \
+  --metric 'peakMiB:<=-15%' --metric 'phase.steady.cpuMsPerOk:<=3%' \
+  --metric 'phase.steady.rps:>=-3%' --metric 'phase.steady.p99:<=5%' --metric idleMiB
+```
+
+Per metric it reports both medians, the median paired change with its
+95 % paired bootstrap interval (10,000 resamples, seeded), the
+baseline's spread across rounds, and the gate's verdict: `<=X%` passes
+when the interval's upper bound is at most X, `>=X%` when its lower bound
+is at least X, and fewer than five valid pairs is `INSUFFICIENT`. A run
+with failed requests (any status or body mismatch: the correctness check
+of every run), an OOM kill, an error or CPU steal is invalid; it and every
+run left without a partner are listed with the reason, never dropped
+silently. `--discarded-rounds 3,4` marks rounds whose preflight failed.
+
 ## Fault workloads
 
 `profile --workload faults-NAME` runs the fault cases below.
@@ -260,7 +290,10 @@ finds the container's cgroup under `docker/ID` (cgroupfs driver) or
 `system.slice/docker-ID.scope` (systemd driver).
 
 On Fedora, use Docker CE (not Podman's `docker` compatibility command,
-which these drivers have not been run with). Fedora's default is the
+which these drivers have not been run with). `preflight.sh --engine
+podman` checks a Podman host (cgroup v2, systemd manager, the controllers
+a rootless user has, and with `--container-check` the limits a container
+sees), but the drivers themselves still call `docker`. Fedora's default is the
 systemd driver. Before a long run, check that the probe can read the
 storefront's `memory.current` and `cpu.stat`: a one-block `soak` run
 (`--soak-minutes 6`) shows them in its samples. Under SELinux enforcing, a

@@ -246,6 +246,14 @@ fn run(
         // released below only after the callback is removed; if this thread
         // unwinds first, the reference leaks instead of dangling.
         let gc_data = Arc::into_raw(worker.clone()) as *mut c_void;
+        // V8 calls epilogues in the order they were added: the pause ends
+        // (gc_finished) before after_full_gc samples the heap.
+        runtime
+            .v8_isolate()
+            .add_gc_prologue_callback(gc_started, gc_data, TIMED_GCS);
+        runtime
+            .v8_isolate()
+            .add_gc_epilogue_callback(gc_finished, gc_data, TIMED_GCS);
         runtime.v8_isolate().add_gc_epilogue_callback(
             after_full_gc,
             gc_data,
@@ -257,6 +265,12 @@ fn run(
         runtime
             .v8_isolate()
             .remove_gc_epilogue_callback(after_full_gc, gc_data);
+        runtime
+            .v8_isolate()
+            .remove_gc_prologue_callback(gc_started, gc_data);
+        runtime
+            .v8_isolate()
+            .remove_gc_epilogue_callback(gc_finished, gc_data);
         // SAFETY: from `Arc::into_raw` above; V8 no longer holds the pointer.
         drop(unsafe { Arc::from_raw(gc_data as *const WorkerShared) });
         result
@@ -368,6 +382,7 @@ fn reclaim(runtime: &mut JsRuntime, worker: &WorkerShared, request: ReclaimReque
     worker.beat();
     let stats = isolate.get_heap_statistics();
     worker.record_heap(&stats);
+    record_heap_spaces(isolate, worker);
     let done = Reclaimed {
         heap_released_bytes: u64::try_from(before.saturating_sub(stats.total_heap_size()))
             .unwrap_or(0),
@@ -412,6 +427,68 @@ unsafe extern "C" fn after_full_gc(
     // event-loop turns to sample them, but V8 still collects it (memory
     // reducer, low-memory notifications) and gives committed pages back.
     worker.record_heap(&stats);
+    record_heap_spaces(&mut isolate, worker);
+}
+
+/// Young-generation and full collections, timed for the report-only GC
+/// metrics (`WorkerShared::gc_started`/`gc_finished`).
+const TIMED_GCS: v8::GCType = v8::GCType(
+    v8::GCType::kGCTypeScavenge.0
+        | v8::GCType::kGCTypeMinorMarkSweep.0
+        | v8::GCType::kGCTypeMarkSweepCompact.0,
+);
+
+fn gc_kind(gc_type: v8::GCType) -> usize {
+    if gc_type == v8::GCType::kGCTypeMarkSweepCompact {
+        crate::metrics::GC_FULL
+    } else {
+        crate::metrics::GC_YOUNG
+    }
+}
+
+/// V8 GC prologue for the timed collections: notes when it started (one
+/// clock read and one relaxed store; nothing is allocated and no V8 API is
+/// called).
+unsafe extern "C" fn gc_started(
+    _isolate: v8::UnsafeRawIsolatePtr,
+    gc_type: v8::GCType,
+    _flags: v8::GCCallbackFlags,
+    data: *mut c_void,
+) {
+    // SAFETY: as in `after_full_gc`: the registered `Arc<WorkerShared>`
+    // reference, alive until the callback is removed.
+    let worker = unsafe { &*(data as *const WorkerShared) };
+    worker.gc_started(gc_kind(gc_type));
+}
+
+/// V8 GC epilogue for the timed collections: counts the collection and
+/// records its pause (one clock read and a few relaxed atomic updates, the
+/// histogram's included; no allocation, no V8 call).
+unsafe extern "C" fn gc_finished(
+    _isolate: v8::UnsafeRawIsolatePtr,
+    gc_type: v8::GCType,
+    _flags: v8::GCCallbackFlags,
+    data: *mut c_void,
+) {
+    // SAFETY: see `gc_started`.
+    let worker = unsafe { &*(data as *const WorkerShared) };
+    worker.gc_finished(gc_kind(gc_type));
+}
+
+/// Samples committed and used bytes per heap space for the report-only
+/// metrics (one call per space, about a dozen; at the heap-sampling
+/// points only).
+fn record_heap_spaces(isolate: &mut v8::Isolate, worker: &WorkerShared) {
+    let mut spaces = [[0usize; 2]; crate::metrics::HEAP_SPACES.len()];
+    for index in 0..isolate.number_of_heap_spaces() {
+        let Some(space) = isolate.get_heap_space_statistics(index) else {
+            continue;
+        };
+        let slot = &mut spaces[crate::metrics::heap_space_index(space.space_name().to_bytes())];
+        slot[0] = slot[0].saturating_add(space.space_size());
+        slot[1] = slot[1].saturating_add(space.space_used_size());
+    }
+    worker.record_heap_spaces(&spaces);
 }
 
 /// `run_event_loop`, sampling V8 heap statistics at most once per
@@ -425,7 +502,9 @@ async fn event_loop(
     std::future::poll_fn(|cx| {
         worker.beat_turn();
         if sampled.is_none_or(|at| at.elapsed() >= HEAP_SAMPLE) {
-            worker.record_heap(&runtime.v8_isolate().get_heap_statistics());
+            let isolate = runtime.v8_isolate();
+            worker.record_heap(&isolate.get_heap_statistics());
+            record_heap_spaces(isolate, worker);
             sampled = Some(Instant::now());
         }
         runtime.poll_event_loop(cx, PollEventLoopOptions::default())

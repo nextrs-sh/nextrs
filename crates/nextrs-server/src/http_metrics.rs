@@ -622,10 +622,24 @@ pub struct ProcessSnapshot {
     pub resident_file_bytes: u64,
     pub swap_bytes: u64,
     pub peak_resident_bytes: u64,
+    /// Virtual address space (`VmSize`): mostly reserved, not resident
+    /// (V8 and the allocators reserve far more than they commit).
+    pub virtual_bytes: u64,
     pub cpu_seconds: f64,
     pub threads: u64,
     pub open_fds: u64,
     pub uptime_seconds: f64,
+    /// This process's memory cgroup (the container, or a systemd scope
+    /// outside one), where one is visible.
+    pub cgroup: Option<nextrs_runtime::CgroupStats>,
+}
+
+/// The process's memory cgroup, located once (a process does not move
+/// between cgroups in a container; if it does, the figures are the first
+/// one's).
+fn cgroup() -> Option<&'static nextrs_runtime::Cgroup> {
+    static CGROUP: std::sync::OnceLock<Option<nextrs_runtime::Cgroup>> = std::sync::OnceLock::new();
+    CGROUP.get_or_init(nextrs_runtime::Cgroup::locate).as_ref()
 }
 
 impl ProcessSnapshot {
@@ -654,6 +668,7 @@ impl ProcessSnapshot {
             s.resident_file_bytes = kib("RssFile:") + kib("RssShmem:");
             s.swap_bytes = kib("VmSwap:");
             s.peak_resident_bytes = kib("VmHWM:");
+            s.virtual_bytes = kib("VmSize:");
             s.threads = kib("Threads:") / 1024;
         }
         if let Ok(stat) = std::fs::read_to_string("/proc/self/stat")
@@ -675,6 +690,7 @@ impl ProcessSnapshot {
         if let Ok(dir) = std::fs::read_dir("/proc/self/fd") {
             s.open_fds = dir.count() as u64;
         }
+        s.cgroup = cgroup().and_then(|c| c.read_stats());
         s
     }
 }
@@ -683,10 +699,14 @@ pub(crate) fn process_json(uptime_seconds: f64) -> serde_json::Value {
     serde_json::to_value(ProcessSnapshot::current(uptime_seconds)).unwrap_or_default()
 }
 
-/// Process and native-allocator gauges in the Prometheus text format.
+/// Process, container and native-allocator gauges in the Prometheus text
+/// format. `cgroup_basics_exported`: memory reclamation already exports
+/// the container's limit and working set under the same names (its last
+/// reading), so they are left out here.
 pub(crate) fn process_prometheus(
     uptime_seconds: f64,
     malloc: Option<&nextrs_runtime::MallocSnapshot>,
+    cgroup_basics_exported: bool,
 ) -> String {
     use std::fmt::Write;
     let p = ProcessSnapshot::current(uptime_seconds);
@@ -722,6 +742,11 @@ pub(crate) fn process_prometheus(
         "Peak resident set size.",
         p.peak_resident_bytes as f64,
     );
+    gauge(
+        "nextrs_process_virtual_memory_bytes",
+        "Virtual address space (mostly reserved, not resident).",
+        p.virtual_bytes as f64,
+    );
     gauge("nextrs_process_threads", "Threads.", p.threads as f64);
     gauge(
         "nextrs_process_open_fds",
@@ -740,6 +765,9 @@ pub(crate) fn process_prometheus(
          nextrs_process_cpu_seconds_total {}",
         p.cpu_seconds
     );
+    if let Some(cg) = &p.cgroup {
+        write_cgroup(&mut out, cg, cgroup_basics_exported);
+    }
     if let Some(m) = malloc {
         let mut gauge = |name: &str, help: &str, value: u64| {
             let _ = writeln!(
@@ -771,9 +799,144 @@ pub(crate) fn process_prometheus(
     out
 }
 
+/// The container's memory figures: report-only, label values from fixed
+/// sets (`CGROUP_STAT_ITEMS`, `CGROUP_EVENTS`, `some`/`full`).
+fn write_cgroup(out: &mut String, cg: &nextrs_runtime::CgroupStats, basics_exported: bool) {
+    use std::fmt::Write;
+    let mut gauge = |name: &str, help: &str, value: u64| {
+        let _ = writeln!(
+            out,
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+        );
+    };
+    gauge(
+        "nextrs_cgroup_memory_usage_bytes",
+        "The container's memory usage, page cache included.",
+        cg.usage_bytes,
+    );
+    if !basics_exported {
+        gauge(
+            "nextrs_cgroup_memory_working_set_bytes",
+            "The container's memory usage minus inactive page cache.",
+            cg.working_set_bytes,
+        );
+        gauge(
+            "nextrs_cgroup_memory_limit_bytes",
+            "The container's memory limit (0: none or unknown).",
+            cg.limit_bytes.unwrap_or(0),
+        );
+    }
+    if let Some(peak) = cg.peak_bytes {
+        gauge(
+            "nextrs_cgroup_memory_peak_bytes",
+            "The container's highest memory usage.",
+            peak,
+        );
+    }
+    let mut labelled = |name: &str, kind: &str, help: &str, label: &str, values: &[(&str, u64)]| {
+        if values.is_empty() {
+            return;
+        }
+        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+        for (value_label, value) in values {
+            let _ = writeln!(out, "{name}{{{label}=\"{value_label}\"}} {value}");
+        }
+    };
+    labelled(
+        "nextrs_cgroup_memory_stat_bytes",
+        "gauge",
+        "The container's memory by type (memory.stat).",
+        "item",
+        &cg.stat,
+    );
+    labelled(
+        "nextrs_cgroup_memory_events_total",
+        "counter",
+        "The container's memory events (memory.events): throttling above memory.high, hits of memory.max, OOMs and OOM kills.",
+        "event",
+        &cg.events,
+    );
+    if !cg.pressure_stall_micros.is_empty() {
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_cgroup_memory_pressure_stall_seconds_total Time some (or all) of the container's tasks were stalled on memory (memory.pressure).\n\
+             # TYPE nextrs_cgroup_memory_pressure_stall_seconds_total counter"
+        );
+        for (kind, micros) in &cg.pressure_stall_micros {
+            let _ = writeln!(
+                out,
+                "nextrs_cgroup_memory_pressure_stall_seconds_total{{kind=\"{kind}\"}} {:.6}",
+                *micros as f64 / 1e6
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_figures_are_exported_once() {
+        let cg = nextrs_runtime::CgroupStats {
+            limit_bytes: Some(512),
+            usage_bytes: 400,
+            working_set_bytes: 300,
+            peak_bytes: Some(450),
+            stat: vec![("anon", 250), ("inactive_file", 100)],
+            events: vec![("high", 2), ("oom_kill", 0)],
+            pressure_stall_micros: vec![("some", 1_500_000), ("full", 0)],
+        };
+        let mut alone = String::new();
+        write_cgroup(&mut alone, &cg, false);
+        for line in [
+            "nextrs_cgroup_memory_usage_bytes 400",
+            "nextrs_cgroup_memory_working_set_bytes 300",
+            "nextrs_cgroup_memory_limit_bytes 512",
+            "nextrs_cgroup_memory_peak_bytes 450",
+            "nextrs_cgroup_memory_stat_bytes{item=\"anon\"} 250",
+            "nextrs_cgroup_memory_events_total{event=\"high\"} 2",
+            "nextrs_cgroup_memory_pressure_stall_seconds_total{kind=\"some\"} 1.500000",
+        ] {
+            assert!(alone.contains(line), "{line} missing:\n{alone}");
+        }
+        // With memory reclamation on, it exports the limit and working set
+        // itself: they must not appear twice.
+        let mut with_reclaim = String::new();
+        write_cgroup(&mut with_reclaim, &cg, true);
+        assert!(!with_reclaim.contains("nextrs_cgroup_memory_working_set_bytes"));
+        assert!(!with_reclaim.contains("nextrs_cgroup_memory_limit_bytes"));
+        assert!(with_reclaim.contains("nextrs_cgroup_memory_usage_bytes 400"));
+    }
+
+    #[test]
+    fn process_figures_include_the_address_space() {
+        let text = process_prometheus(1.0, None, false);
+        let value = text
+            .lines()
+            .find_map(|l| l.strip_prefix("nextrs_process_virtual_memory_bytes "))
+            .expect("exported");
+        if cfg!(target_os = "linux") {
+            // Reserved address space is at least the resident set.
+            let rss: f64 = text
+                .lines()
+                .find_map(|l| l.strip_prefix("nextrs_process_resident_memory_bytes "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(value.parse::<f64>().unwrap() >= rss, "{text}");
+        }
+        // One HELP line per family: nothing is exported twice.
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# HELP "))
+            .map(|l| l.split(' ').next().unwrap())
+            .collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "{text}");
+    }
 
     #[test]
     fn histogram_buckets_are_cumulative() {

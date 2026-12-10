@@ -161,6 +161,112 @@ impl Cgroup {
             CgroupVersion::V1 => read_number(&self.dir.join("memory.usage_in_bytes")),
         }
     }
+
+    /// Reads the figures [`CgroupStats`] reports, for metrics: a handful of
+    /// small control files, read when asked (no polling). `None` if the
+    /// cgroup's files are gone or unreadable.
+    pub fn read_stats(&self) -> Option<CgroupStats> {
+        let memory = self.read()?;
+        let stat = std::fs::read_to_string(self.dir.join("memory.stat")).unwrap_or_default();
+        let mut stats = CgroupStats {
+            limit_bytes: memory.limit,
+            usage_bytes: memory.usage,
+            working_set_bytes: memory.working_set(),
+            ..CgroupStats::default()
+        };
+        match self.version {
+            CgroupVersion::V2 => {
+                stats.peak_bytes = read_number(&self.dir.join("memory.peak"));
+                stats.stat = CGROUP_STAT_ITEMS
+                    .iter()
+                    .filter_map(|item| Some((*item, stat_field(&stat, item)?)))
+                    .collect();
+                stats.events = std::fs::read_to_string(self.dir.join("memory.events"))
+                    .map(|text| {
+                        CGROUP_EVENTS
+                            .iter()
+                            .filter_map(|event| Some((*event, stat_field(&text, event)?)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                stats.pressure_stall_micros =
+                    std::fs::read_to_string(self.dir.join("memory.pressure"))
+                        .map(|text| parse_pressure_totals(&text))
+                        .unwrap_or_default();
+            }
+            CgroupVersion::V1 => {
+                stats.peak_bytes = read_number(&self.dir.join("memory.max_usage_in_bytes"));
+                // v1 names the hierarchical counters total_*; the v2 names
+                // are the labels.
+                stats.stat = [
+                    ("anon", "total_rss"),
+                    ("file", "total_cache"),
+                    ("shmem", "total_shmem"),
+                    ("active_file", "total_active_file"),
+                    ("inactive_file", "total_inactive_file"),
+                ]
+                .into_iter()
+                .filter_map(|(item, key)| Some((item, stat_field(&stat, key)?)))
+                .collect();
+            }
+        }
+        Some(stats)
+    }
+}
+
+/// `memory.stat` fields [`CgroupStats::stat`] reports (cgroup v2 names): a
+/// fixed set, so the metric's label values are bounded.
+pub const CGROUP_STAT_ITEMS: [&str; 7] = [
+    "anon",
+    "file",
+    "kernel",
+    "sock",
+    "shmem",
+    "active_file",
+    "inactive_file",
+];
+
+/// `memory.events` counters [`CgroupStats::events`] reports (cgroup v2).
+pub const CGROUP_EVENTS: [&str; 5] = ["low", "high", "max", "oom", "oom_kill"];
+
+/// A container's memory figures for metrics (report-only): usage, the
+/// effective limit, the working set, the peak, the main `memory.stat`
+/// items, `memory.events` counters and the memory pressure-stall time.
+/// What a cgroup version or kernel does not provide is `None` or empty
+/// (cgroup v1 has no events and no pressure file).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CgroupStats {
+    pub limit_bytes: Option<u64>,
+    pub usage_bytes: u64,
+    pub working_set_bytes: u64,
+    /// `memory.peak` (v2, Linux 5.19+) or `memory.max_usage_in_bytes` (v1).
+    pub peak_bytes: Option<u64>,
+    /// Bytes per [`CGROUP_STAT_ITEMS`] item the cgroup reports.
+    pub stat: Vec<(&'static str, u64)>,
+    /// Counts per [`CGROUP_EVENTS`] event, over the cgroup's life
+    /// (descendants included, as `memory.events` counts them).
+    pub events: Vec<(&'static str, u64)>,
+    /// `memory.pressure` `total=` for `some` and `full`: microseconds in
+    /// which some (or all) of the cgroup's tasks were stalled on memory.
+    pub pressure_stall_micros: Vec<(&'static str, u64)>,
+}
+
+/// The `total=` of the `some` and `full` lines of a pressure (PSI) file.
+pub(crate) fn parse_pressure_totals(text: &str) -> Vec<(&'static str, u64)> {
+    ["some", "full"]
+        .into_iter()
+        .filter_map(|kind| {
+            let line = text
+                .lines()
+                .find(|l| l.split_whitespace().next() == Some(kind))?;
+            let total = line
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("total="))?
+                .parse()
+                .ok()?;
+            Some((kind, total))
+        })
+        .collect()
 }
 
 /// One cgroup filesystem mount from `/proc/self/mountinfo`.
@@ -682,6 +788,116 @@ mod tests {
         let m = cg.read().unwrap();
         assert_eq!(m.limit, Some(256 * MIB));
         assert_eq!(m.inactive_file, 96);
+    }
+
+    #[test]
+    fn v2_stats_for_metrics() {
+        let root = Root::new("v2-stats");
+        root.write("sys/fs/cgroup/memory.max", "1073741824\n")
+            .write("sys/fs/cgroup/memory.current", "5000\n")
+            .write("sys/fs/cgroup/memory.peak", "7000\n")
+            .write(
+                "sys/fs/cgroup/memory.stat",
+                "anon 3000\nfile 1500\nkernel 400\nkernel_stack 64\nsock 0\nshmem 10\n\
+                 file_mapped 99\nactive_file 500\ninactive_file 1000\n",
+            )
+            .write(
+                "sys/fs/cgroup/memory.events",
+                "low 0\nhigh 3\nmax 2\noom 1\noom_kill 1\noom_group_kill 0\n",
+            )
+            .write(
+                "sys/fs/cgroup/memory.pressure",
+                "some avg10=1.50 avg60=0.20 avg300=0.05 total=123456\n\
+                 full avg10=0.00 avg60=0.00 avg300=0.00 total=789\n",
+            );
+        let stats = root
+            .locate("0::/\n", MI_V2_ROOT)
+            .unwrap()
+            .read_stats()
+            .unwrap();
+        assert_eq!(stats.limit_bytes, Some(1024 * MIB));
+        assert_eq!(stats.usage_bytes, 5000);
+        assert_eq!(stats.working_set_bytes, 4000);
+        assert_eq!(stats.peak_bytes, Some(7000));
+        // Only the fixed items, in their fixed order; kernel_stack and
+        // file_mapped are not among them.
+        assert_eq!(
+            stats.stat,
+            [
+                ("anon", 3000),
+                ("file", 1500),
+                ("kernel", 400),
+                ("sock", 0),
+                ("shmem", 10),
+                ("active_file", 500),
+                ("inactive_file", 1000)
+            ]
+        );
+        assert_eq!(
+            stats.events,
+            [
+                ("low", 0),
+                ("high", 3),
+                ("max", 2),
+                ("oom", 1),
+                ("oom_kill", 1)
+            ]
+        );
+        assert_eq!(
+            stats.pressure_stall_micros,
+            [("some", 123_456), ("full", 789)]
+        );
+    }
+
+    #[test]
+    fn v2_stats_without_the_newer_files() {
+        // A kernel before memory.peak, without PSI: those are absent, the
+        // rest is still reported.
+        let root = Root::new("v2-stats-old");
+        root.write("sys/fs/cgroup/memory.max", "max\n")
+            .write("sys/fs/cgroup/memory.current", "10\n")
+            .write("sys/fs/cgroup/memory.stat", "anon 8\n");
+        let stats = root
+            .locate("0::/\n", MI_V2_ROOT)
+            .unwrap()
+            .read_stats()
+            .unwrap();
+        assert_eq!(stats.limit_bytes, None);
+        assert_eq!(stats.peak_bytes, None);
+        assert_eq!(stats.stat, [("anon", 8)]);
+        assert!(stats.events.is_empty());
+        assert!(stats.pressure_stall_micros.is_empty());
+    }
+
+    #[test]
+    fn v1_stats_use_the_hierarchical_counters() {
+        let root = Root::new("v1-stats");
+        let dir = "sys/fs/cgroup/memory/docker/abc";
+        root.write(&format!("{dir}/memory.usage_in_bytes"), "4096\n")
+            .write(&format!("{dir}/memory.max_usage_in_bytes"), "8192\n")
+            .write(
+                &format!("{dir}/memory.stat"),
+                "rss 1\ncache 2\ntotal_rss 3000\ntotal_cache 1000\ntotal_inactive_file 96\n",
+            );
+        let cg = root.locate("12:memory:/docker/abc\n", MI_V1).unwrap();
+        let stats = cg.read_stats().unwrap();
+        assert_eq!(stats.usage_bytes, 4096);
+        assert_eq!(stats.working_set_bytes, 4000);
+        assert_eq!(stats.peak_bytes, Some(8192));
+        assert_eq!(
+            stats.stat,
+            [("anon", 3000), ("file", 1000), ("inactive_file", 96)]
+        );
+        assert!(stats.events.is_empty());
+    }
+
+    #[test]
+    fn pressure_totals_ignore_malformed_lines() {
+        assert_eq!(
+            parse_pressure_totals("some avg10=0.00 total=5\nfull total=x\n"),
+            [("some", 5)]
+        );
+        assert!(parse_pressure_totals("").is_empty());
     }
 
     #[test]
