@@ -727,34 +727,42 @@ async fn a_replacement_trims_the_allocator_when_configured() {
 
 /// A failed bootstrap is never followed by a trim, even when configured:
 /// only the runtime failure that preceded the bootstrap failures trims.
+///
+/// The bootstrap starts failing when the test creates a marker file, after
+/// the first isolate has served a request: the sequence does not depend on
+/// how long the first bootstrap takes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_bootstrap_does_not_trim_the_allocator() {
-    let boot_until = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        + Duration::from_secs(3);
+    /// Removes the marker however the test ends.
+    struct Marker(std::path::PathBuf);
+    impl Drop for Marker {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    // Inside dist/: the isolate's only read root in these tests.
+    let marker = Marker(fixture().join(format!(
+        "dist/boot-fail-marker-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    )));
+    let _ = std::fs::remove_file(&marker.0);
     let mut config = config(Limits {
         trim_after_replacement: true,
         ..small_limits()
     });
-    config.bootstrap = Some(fixture().join("dist/expiring-bootstrap.js"));
+    config.bootstrap = Some(fixture().join("dist/switchable-bootstrap.js"));
     config.env.insert(
-        "NEXTRS_TEST_BOOT_UNTIL_MS".into(),
-        boot_until.as_millis().to_string(),
+        "NEXTRS_TEST_BOOT_FAIL_MARKER".into(),
+        marker.0.to_string_lossy().into_owned(),
     );
-    let executor = Executor::start(config).expect("the first bootstrap is before its deadline");
+    let executor = Executor::start(config).expect("the first bootstrap succeeds");
     assert_eq!(
         collect(&executor, request("faults.js", &[])).await.text(),
         "ok"
     );
-    // Replacements bootstrapped after the deadline throw.
-    while std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        <= boot_until
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // From here on, every replacement's bootstrap throws.
+    std::fs::write(&marker.0, b"").expect("marker created");
     collect(&executor, request("faults.js", &[("x-mode", "uncaught")])).await;
     assert!(
         eventually(Duration::from_secs(10), async || failures(
