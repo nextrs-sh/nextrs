@@ -6,6 +6,9 @@
 This page is the full security notice. It describes what NextRS isolates,
 what it does not, and what an operator must configure.
 
+- [Threat model](#threat-model)
+- [What NextRS does not guarantee](#what-nextrs-does-not-guarantee)
+- [Deployment hardening](#deployment-hardening)
 - [Network exposure](#network-exposure)
 - [JavaScript execution and isolation](#javascript-execution-and-isolation)
 - [Outbound network policy](#outbound-network-policy)
@@ -16,6 +19,117 @@ what it does not, and what an operator must configure.
 - [Proxies are not authorization](#proxies-are-not-authorization)
 - [Metrics endpoint](#metrics-endpoint)
 - [Unsupported-feature bypass](#unsupported-feature-bypass)
+- [Supply chain](#supply-chain)
+
+## Threat model
+
+**Deployment model.** One NextRS process serves one Next.js application,
+built with `next build` by its owner. The application and its npm
+dependencies are trusted code, but they may contain ordinary
+vulnerabilities (SSRF, path traversal, prototype pollution, ReDoS) that a
+client triggers through requests. The operator controls the command line,
+the environment and the filesystem. Network traffic is untrusted.
+
+**Trust boundaries.**
+
+```text
+client ──► [reverse proxy, optional] ──► NextRS HTTP layer and router (Rust)
+                                              │
+                                              ▼
+                              V8 isolates: the application and Next.js
+                                              │ every file, network, DNS,
+                                              │ TLS, environment and cache
+                                              ▼ operation is a call into Rust
+                              capability policy (Rust) ──► host resources
+```
+
+- The HTTP layer, the router, static files, the image optimizer and the
+  caches are Rust. They enforce request limits, header handling and
+  routing before any JavaScript runs.
+- Every capability JavaScript has goes through Rust, and Rust makes the
+  decision: which files are readable, which destinations are reachable,
+  which environment variables exist. A check made only in JavaScript is
+  never the enforcement point, because code that reaches the underlying
+  operation would skip it.
+- **A V8 isolate is not a security boundary.** Isolates share one process
+  and one V8 build. They separate memory and failures, not trust.
+
+**Attackers in scope.**
+
+| Attacker | What they can do | How NextRS responds |
+|---|---|---|
+| A remote client | Any HTTP/1.1 bytes, many connections, slow sends | Rust request limits, timeouts and caps; routing that fails closed |
+| A client exploiting a vulnerable dependency through the application | Steers the URLs the app fetches, the paths it reads, the objects it builds, the regular expressions it runs | Rust capability policy: deny-by-default network, read-only filesystem limited to the build, explicit environment; CPU and heap limits per isolate |
+| A client behind a misconfigured proxy | Forges `X-Forwarded-*` or `Forwarded` headers | `--trusted-proxy` / `--strip-forwarded-headers` ([below](#reverse-proxies-and-forwarded-headers)) |
+| A hostile upstream the application talks to | Hostile responses, redirects, DNS answers, TLS peers | Redirects and every resolved address re-checked; TLS verified (only the operator can exempt a destination); response size and time limits |
+| A tampered release | Changes the NextRS binary | Checksums and npm provenance ([Supply chain](#supply-chain)) |
+
+**Out of scope.** Malicious application code (see below), applications of
+different owners in one process, a compromised host or container runtime,
+and the operator.
+
+## What NextRS does not guarantee
+
+- **No containment of malicious JavaScript.** The capability policy limits
+  what ordinary vulnerable code can reach. It does not stop code that is
+  hostile from the start, or that gains arbitrary execution: a V8 bug or a
+  runtime bug can give such code the whole process.
+- **No multi-tenant isolation.** Never serve applications of different
+  owners from one process.
+- **No hard memory limit inside the process.** Heap limits, budgets and
+  admission are best effort; the container's memory limit is the only hard
+  limit, and an out-of-memory kill ends every request.
+- **No fixes for the application's own Next.js or React version.** NextRS
+  runs the application's code: keep `next` and `react` patched.
+- **No WAF, rate limiting or authentication** of any endpoint, the
+  metrics listener included.
+- **Forwarded headers need configuration.** By default they are passed
+  through from every client, as with `next start`.
+- **V8 security fixes reach NextRS only through a NextRS release.**
+
+## Deployment hardening
+
+A checklist for running NextRS in production despite the warning above.
+
+1. **Put a reverse proxy in front** that terminates TLS, enforces request
+   timeouts and body limits (buffering request bodies, as nginx does by
+   default), limits request rate and connections per client, and
+   overwrites `X-Forwarded-Host`, `-Proto` and `-For`. Start NextRS with
+   `--trusted-proxy <proxy address>`, or with `--strip-forwarded-headers`
+   when clients connect directly.
+2. **Run the container locked down:** an unprivileged user (the example
+   image does), a read-only root filesystem, no added capabilities, no
+   privilege escalation, the runtime's default seccomp profile. With
+   Docker:
+
+   ```bash
+   docker run --read-only --cap-drop ALL --security-opt no-new-privileges \
+     --tmpfs /tmp --memory 1g -p 3000:3000 my-app
+   ```
+
+   With a read-only root, mount the directories given to `--cache-dir` and
+   `--image-cache-dir` as writable volumes (the example image's command
+   uses both), or remove those options.
+3. **Set a memory limit** on the container, and size NextRS to it:
+   `--js-heap-limit auto`, or explicit limits
+   ([Memory](configuration.md#memory)).
+4. **Restrict egress at the network layer as well.** `--net-allow` is
+   enforced in the process; a network policy or firewall that allows only
+   the same destinations still holds if the process is compromised. Block
+   the cloud metadata address (`169.254.169.254`) unless the application
+   needs it.
+5. **Grant only what the application uses:** the `--js-env` names it reads,
+   the `--net-allow` destinations it calls, `--net-allow-addr` only for the
+   private ranges it must reach.
+6. **Keep secrets out of `public/`.** Treat every file in it as one that
+   may be served.
+7. **Do not rely on the proxy (middleware) alone for authorization.** Check
+   the session in pages, route handlers and Server Actions too
+   ([below](#proxies-are-not-authorization)).
+8. **Keep `--metrics-addr` on loopback or a private network.**
+9. **Do not use `--allow-unsupported` or `--v8-flags` in production.**
+10. **Keep `next`, `react` and NextRS updated**, and watch the advisories
+    of all three.
 
 ## Network exposure
 
@@ -259,3 +373,10 @@ start` serves it; see [compatibility](compatibility.md).) A build with a proxy
 started without the executor answers `501` for every request the proxy
 matches, rather than skipping the proxy.
 
+## Supply chain
+
+- Release archives and the npm package carry the same binary, with a
+  SHA-256 checksum in both ([installation](installation.md)); the npm
+  package is published with provenance.
+- Rust dependencies are locked (`Cargo.lock`) and checked against the
+  RustSec advisory database on every change.
