@@ -287,8 +287,8 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
     if let Some(info) = info {
         let isr = info.prerenders.iter().any(|p| p.revalidate.is_some());
         let actions = info.server_actions.count > 0;
-        let isolates = runtime.isolates.unwrap_or(1).max(1);
-        if runtime.no_shared_cache && executor && (isr || actions) && isolates > 1 {
+        let isolates = args.limits.isolates.max(1);
+        if args.cache.no_shared_cache && executor && (isr || actions) && isolates > 1 {
             // The refusal nextrs start applies.
             out.push(
                 Finding::new(
@@ -303,7 +303,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
                 .suggest("Drop --no-shared-cache, or use --isolates 1.")
                 .docs(DOCS_CACHE),
             );
-        } else if runtime.no_shared_cache && executor && isr {
+        } else if args.cache.no_shared_cache && executor && isr {
             out.push(
                 Finding::new(
                     "NEXTRS-DOC-403",
@@ -318,7 +318,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
             );
         }
         // nextrs start reads --cache-dir only for the embedded executor.
-        if let Some(dir) = runtime.cache_dir.as_ref().filter(|_| executor) {
+        if let Some(dir) = args.cache.cache_dir.as_ref().filter(|_| executor) {
             let mut config = nextrs_runtime::ExecutorConfig::new(
                 info.project_dir.clone(),
                 info.dist_dir.clone(),
@@ -332,7 +332,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
                 &roots,
                 DOCS_CACHE,
             ));
-        } else if executor && (isr || actions) && !runtime.no_shared_cache {
+        } else if executor && (isr || actions) && !args.cache.no_shared_cache {
             out.push(
                 Finding::new(
                     "NEXTRS-DOC-404",
@@ -346,7 +346,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
                 .docs(DOCS_CACHE),
             );
         }
-    } else if let Some(dir) = &runtime.cache_dir {
+    } else if let Some(dir) = &args.cache.cache_dir {
         // No build: the read roots nextrs start would forbid.
         let roots: Vec<PathBuf> = [project_dir.join(".next"), project_dir.join("node_modules")]
             .into_iter()
@@ -360,7 +360,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
             DOCS_CACHE,
         ));
     }
-    if let Some(dir) = &runtime.image_cache_dir {
+    if let Some(dir) = &args.images.image_cache_dir {
         out.push(directory_finding(
             "NEXTRS-DOC-405",
             "--image-cache-dir",
@@ -389,7 +389,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
             r,
             "Forwarded headers trusted from every client",
             format!(
-                "--host is not loopback and no forwarded-header policy is set: any client can \
+                "--host is not loopback and --pass-forwarded-headers is set: any client can \
                  claim another host or scheme in X-Forwarded-*, which Next.js uses for redirects, \
                  absolute URLs{}.",
                 if actions {
@@ -401,8 +401,8 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
         )
         .component("--trusted-proxy")
         .suggest(
-            "Behind a reverse proxy, pass --trusted-proxy <its address or CIDR>; with clients \
-             connecting directly, pass --strip-forwarded-headers.",
+            "Behind a reverse proxy, pass --trusted-proxy <its address or CIDR> instead; with \
+             clients connecting directly, remove --pass-forwarded-headers.",
         )
         .docs(DOCS_SECURITY),
         Ok(nextrs_server::ForwardedHeaders::Pass) => Finding::new(
@@ -424,6 +424,18 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
             format!("{} trusted proxy ranges.", ranges.len()),
         )
         .component("--trusted-proxy"),
+        Ok(nextrs_server::ForwardedHeaders::Unconfigured) => Finding::new(
+            "NEXTRS-DOC-406",
+            Level::Info,
+            r,
+            "Forwarded headers removed from every request (no policy set)",
+            "No client's X-Forwarded-* headers reach Next.js. Behind a reverse proxy (also one on \
+             the same host) that is not listed, Next.js sees the scheme http, the proxy's address \
+             as every client's, and the Host the proxy sends.",
+        )
+        .component("--trusted-proxy")
+        .suggest("Behind a reverse proxy, pass --trusted-proxy <its address or CIDR>.")
+        .docs(DOCS_PROXIES),
         Ok(nextrs_server::ForwardedHeaders::Strip) => Finding::new(
             "NEXTRS-DOC-406",
             Level::Pass,
@@ -637,11 +649,7 @@ pub fn findings(inputs: &Inputs) -> Vec<Finding> {
                 },
             ));
             // The two body limits.
-            let max_request_body = runtime
-                .max_request_body
-                .map_or(nextrs_server::DEFAULT_MAX_REQUEST_BODY, |m| {
-                    m.saturating_mul(1024 * 1024)
-                });
+            let max_request_body = args.limits.max_request_body.saturating_mul(1024 * 1024);
             if info.server_actions.body_size_limit > max_request_body {
                 out.push(
                     Finding::new(

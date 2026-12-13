@@ -68,7 +68,16 @@ fn is_set(value: &Option<serde_json::Value>) -> bool {
     }
 }
 
-pub fn findings(info: &BuildInfo) -> Vec<Finding> {
+/// The acknowledgments `nextrs start` asks for before it serves a build
+/// without a feature it cannot apply, as given to Doctor.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Acknowledged {
+    pub allow_unsupported: bool,
+    pub skip_middleware: bool,
+    pub ignore_skip_proxy_url_normalize: bool,
+}
+
+pub fn findings(info: &BuildInfo, ack: &Acknowledged) -> Vec<Finding> {
     let mut out = Vec::new();
     let diagnostic = |code: &str| info.diagnostics.iter().find(|d| d.code == code);
     let c = Category::Compatibility;
@@ -341,16 +350,41 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
             .docs(DOCS_COMPAT_MATRIX),
         );
     }
+    // nextrs start refuses both unless each is acknowledged by name, on top
+    // of --allow-unsupported. Acknowledged, the build starts, and the
+    // feature's access checks do not apply: a warning, never a pass.
     if let Some(d) = diagnostic("middleware") {
+        let skipped = ack.allow_unsupported && ack.skip_middleware;
         out.push(
-            Finding::new(
-                "NEXTRS-DOC-212",
-                Level::Error,
-                c,
-                "Edge-runtime middleware",
-                format!("{}; nextrs start refuses this build.", d.message),
-            )
+            if skipped {
+                Finding::new(
+                    "NEXTRS-DOC-212",
+                    Level::Warning,
+                    c,
+                    "Edge-runtime middleware skipped (--skip-middleware)",
+                    format!(
+                        "{}. With --allow-unsupported --skip-middleware, nextrs start serves every \
+                         request without this middleware: any authorization, redirect or header \
+                         it sets does not apply.",
+                        d.message
+                    ),
+                )
+            } else {
+                Finding::new(
+                    "NEXTRS-DOC-212",
+                    Level::Error,
+                    c,
+                    "Edge-runtime middleware",
+                    format!(
+                        "{}; nextrs start refuses this build. It starts only with \
+                         --allow-unsupported --skip-middleware, and then serves every request \
+                         without the middleware.",
+                        d.message
+                    ),
+                )
+            }
             .support(Support::Unsupported)
+            .component("--skip-middleware")
             .inspect_code(d.code)
             .suggest(
                 "Use the Node.js proxy (proxy.ts, the Next.js 16 default) instead of edge \
@@ -360,17 +394,43 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
         );
     }
     if let Some(d) = diagnostic("skip-proxy-url-normalize") {
+        let ignored = ack.allow_unsupported && ack.ignore_skip_proxy_url_normalize;
         out.push(
-            Finding::new(
-                "NEXTRS-DOC-213",
-                Level::Error,
-                c,
-                "skipProxyUrlNormalize with a proxy",
-                format!("{}; nextrs start refuses this build.", d.message),
-            )
+            if ignored {
+                Finding::new(
+                    "NEXTRS-DOC-213",
+                    Level::Warning,
+                    c,
+                    "skipProxyUrlNormalize ignored (--ignore-skip-proxy-url-normalize)",
+                    format!(
+                        "{}. With --allow-unsupported --ignore-skip-proxy-url-normalize, the \
+                         proxy sees normalized URLs: a matcher written for the raw URL form does \
+                         not run for those requests, and any authorization it performs is \
+                         skipped.",
+                        d.message
+                    ),
+                )
+            } else {
+                Finding::new(
+                    "NEXTRS-DOC-213",
+                    Level::Error,
+                    c,
+                    "skipProxyUrlNormalize with a proxy",
+                    format!(
+                        "{}; nextrs start refuses this build. It starts only with \
+                         --allow-unsupported --ignore-skip-proxy-url-normalize, and then gives \
+                         the proxy normalized URLs.",
+                        d.message
+                    ),
+                )
+            }
             .support(Support::Unsupported)
+            .component("--ignore-skip-proxy-url-normalize")
             .inspect_code(d.code)
-            .suggest("Remove skipProxyUrlNormalize (skipMiddlewareUrlNormalize) from next.config.")
+            .suggest(
+                "Remove skipProxyUrlNormalize (skipMiddlewareUrlNormalize) from next.config, and \
+                 write proxy matchers for normalized URLs.",
+            )
             .docs(DOCS_COMPAT_UNSUPPORTED),
         );
     }
@@ -451,7 +511,10 @@ pub fn findings(info: &BuildInfo) -> Vec<Finding> {
             )
             .support(Support::Unsupported)
             .inspect_code("edge-runtime")
-            .suggest("Remove export const runtime = 'edge' so they build for the Node.js runtime.")
+            .suggest(
+                "Build them for the Node.js runtime: remove export const runtime = 'edge' (App \
+                 Router), or runtime: 'edge' from export const config (Pages Router).",
+            )
             .docs(DOCS_COMPAT_UNSUPPORTED),
         );
     }

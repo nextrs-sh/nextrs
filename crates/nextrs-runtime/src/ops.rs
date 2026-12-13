@@ -70,12 +70,51 @@ struct Open {
     /// Released when the request is done; told when its response ends.
     slot: Slot,
     delivered_at: Instant,
+    /// The route's compiled entry: named in the log when the isolate ends
+    /// with this request in flight (RES-05). No URL, so no query string.
+    entry: std::path::PathBuf,
 }
 
 #[derive(Default)]
 pub(crate) struct Requests {
     next_id: u32,
     open: HashMap<u32, Open>,
+    /// Cancelled requests whose JavaScript may still run, until it settles
+    /// (`op_nextrs_request_settled`) or the isolate goes away (RES-03).
+    abandoned: HashMap<u32, crate::pool::Abandoned>,
+}
+
+impl Requests {
+    /// The routes of the requests in flight, most frequent first, at most
+    /// `max` of them with their counts: what an isolate failure affected.
+    pub(crate) fn in_flight_routes(&self, max: usize) -> Vec<(String, usize)> {
+        let mut counts: HashMap<&std::path::Path, usize> = HashMap::new();
+        for open in self.open.values() {
+            *counts.entry(open.entry.as_path()).or_default() += 1;
+        }
+        let mut routes: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(entry, n)| (entry.to_string_lossy().into_owned(), n))
+            .collect();
+        routes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        routes.truncate(max);
+        routes
+    }
+
+    /// Requests in flight (delivered to JavaScript, not done).
+    pub(crate) fn in_flight(&self) -> usize {
+        self.open.len()
+    }
+
+    /// The next request id, never one still in use (open or abandoned): a
+    /// counter that wrapped onto a live id would hand a new request another
+    /// request's response, body and slot.
+    fn allocate_id(&mut self) -> u32 {
+        let (open, abandoned) = (&self.open, &self.abandoned);
+        crate::ids::next_free(&mut self.next_id, |id| {
+            open.contains_key(&id) || abandoned.contains_key(&id)
+        })
+    }
 }
 
 pub(crate) struct ReadySignal(pub Option<std::sync::mpsc::Sender<Result<(), String>>>);
@@ -131,6 +170,23 @@ impl Drop for OpenFetch {
     }
 }
 
+/// Ops no NextRS code calls whose only effect is to end the process:
+/// deno_core's `op_panic` panics inside a V8 callback, which cannot unwind
+/// and aborts every isolate and in-flight request. Application code cannot
+/// reach the op table (the bootstrap object is removed at start, and the
+/// permission tests walk everything it can reach); this keeps the op inert
+/// should a future change expose the table again. Disabled ops throw
+/// "op is disabled" instead.
+pub(crate) const PROCESS_FATAL_OPS: [&str; 1] = ["op_panic"];
+
+fn disable_process_fatal_ops(op: deno_core::OpDecl) -> deno_core::OpDecl {
+    if PROCESS_FATAL_OPS.contains(&op.name) {
+        op.disable()
+    } else {
+        op
+    }
+}
+
 deno_core::extension!(
     nextrs_runtime,
     deps = [deno_webidl, deno_web],
@@ -142,6 +198,7 @@ deno_core::extension!(
         op_nextrs_next_request,
         op_nextrs_request_read,
         op_nextrs_request_done,
+        op_nextrs_request_settled,
         op_nextrs_response_head,
         op_nextrs_response_write,
         op_nextrs_response_drain,
@@ -230,6 +287,7 @@ deno_core::extension!(
         worker: Arc<WorkerShared>,
         services: HostServices,
     },
+    middleware = disable_process_fatal_ops,
     state = |state, options| {
         state.put(options.boot);
         state.put(options.policy);
@@ -316,6 +374,9 @@ struct JsInvocation {
     page: Option<String>,
     invoke_path: Option<String>,
     query: Option<String>,
+    /// A dynamic route requested by its template path (`RouteMeta::template`).
+    template_page: Option<String>,
+    template_path: Option<String>,
     /// With i18n: request meta `locale`, `defaultLocale`, `isLocaleDomain`.
     locale: Option<String>,
     default_locale: Option<String>,
@@ -331,6 +392,8 @@ impl From<crate::Invocation> for JsInvocation {
             page: None,
             invoke_path: None,
             query: None,
+            template_page: None,
+            template_path: None,
             locale: None,
             default_locale: None,
             locale_domain: false,
@@ -349,6 +412,10 @@ impl From<crate::Invocation> for JsInvocation {
                     js.invoke_path = Some(rewrite.pathname);
                     js.query = Some(rewrite.query_json);
                 }
+                if let Some(template) = meta.template {
+                    js.template_page = Some(template.page);
+                    js.template_path = Some(template.pathname);
+                }
                 if let Some(locale) = meta.locale {
                     js.locale = Some(locale.locale);
                     js.default_locale = Some(locale.default_locale);
@@ -365,13 +432,26 @@ impl From<crate::Invocation> for JsInvocation {
 #[serde]
 async fn op_nextrs_next_request(state: Rc<RefCell<OpState>>) -> Option<JsRequest> {
     let inbox = state.borrow().borrow::<Inbox>().0.clone();
-    let job = inbox.lock().await.recv().await?;
+    let job = {
+        let mut inbox = inbox.lock().await;
+        loop {
+            let job = inbox.recv().await?;
+            // The client left while the job waited in the inbox (behind a
+            // long turn, for example): dropping it gives its slot back
+            // without rendering for nobody (RES-03).
+            if job.response.is_closed() {
+                let counters = state.borrow().borrow::<Arc<Counters>>().clone();
+                metrics::add(&counters.requests_skipped_closed, 1);
+                continue;
+            }
+            break job;
+        }
+    };
     job.response.mark_delivered();
     let mut state = state.borrow_mut();
     let worker_slot = state.borrow::<Arc<WorkerShared>>().slot;
     let requests = state.borrow_mut::<Requests>();
-    requests.next_id = requests.next_id.wrapping_add(1);
-    let id = requests.next_id;
+    let id = requests.allocate_id();
     let request = job.request;
     let (body, body_stream) = match request.body {
         RequestBody::Empty => (None, None),
@@ -380,6 +460,7 @@ async fn op_nextrs_next_request(state: Rc<RefCell<OpState>>) -> Option<JsRequest
         RequestBody::Stream(stream) => (None, Some(stream)),
     };
     let has_stream = body_stream.is_some();
+    let entry = request.entry.to_string_lossy().into_owned();
     requests.open.insert(
         id,
         Open {
@@ -388,6 +469,7 @@ async fn op_nextrs_next_request(state: Rc<RefCell<OpState>>) -> Option<JsRequest
             body: body_stream,
             slot: job.slot,
             delivered_at: Instant::now(),
+            entry: request.entry,
         },
     );
     tracing::trace!(
@@ -404,7 +486,7 @@ async fn op_nextrs_next_request(state: Rc<RefCell<OpState>>) -> Option<JsRequest
         headers: request.headers,
         body,
         body_stream: has_stream,
-        entry: request.entry.to_string_lossy().into_owned(),
+        entry,
         remote_address: request.remote_address,
         initial_headers: request.initial_headers,
         initial_status: request.initial_status,
@@ -458,19 +540,44 @@ async fn op_nextrs_request_read(
     }
 }
 
-/// The handler and its `waitUntil` work are finished (or abandoned):
-/// releases the request's slot.
+/// The handler and its `waitUntil` work are finished, or the request was
+/// cancelled (`abandoned`: the client left or the deadline passed while
+/// that work had not settled): releases the request's slot. An abandoned
+/// request's work still counts against its isolate until JavaScript calls
+/// `op_nextrs_request_settled` with the same id (RES-03).
 #[op2(fast)]
-fn op_nextrs_request_done(state: &mut OpState, #[smi] id: u32) {
+fn op_nextrs_request_done(state: &mut OpState, #[smi] id: u32, abandoned: bool) {
     let Some(open) = state.borrow_mut::<Requests>().open.remove(&id) else {
         return;
     };
-    let counters = state.borrow::<Arc<Counters>>();
+    let counters = state.borrow::<Arc<Counters>>().clone();
     metrics::add(&counters.requests_completed, 1);
     metrics::add(
         &counters.execution_micros,
         open.delivered_at.elapsed().as_micros() as u64,
     );
+    if abandoned {
+        let Open { slot, .. } = open;
+        if let Some(token) = slot.abandon() {
+            metrics::add(&counters.requests_abandoned, 1);
+            state.borrow_mut::<Requests>().abandoned.insert(id, token);
+        }
+    }
+}
+
+/// An abandoned request's JavaScript settled (`expired`: or its grace
+/// passed first): it no longer counts against the isolate.
+#[op2(fast)]
+fn op_nextrs_request_settled(state: &mut OpState, #[smi] id: u32, expired: bool) {
+    if state
+        .borrow_mut::<Requests>()
+        .abandoned
+        .remove(&id)
+        .is_some()
+        && expired
+    {
+        metrics::add(&state.borrow::<Arc<Counters>>().abandoned_expired, 1);
+    }
 }
 
 fn response(state: &mut OpState, id: u32) -> Option<&ResponseSender> {
@@ -582,6 +689,15 @@ fn op_nextrs_fault(state: &mut OpState, #[string] kind: &str) -> Result<(), JsEr
                         open.slot.response_ended();
                     }
                 }
+            }
+            // The isolate thread blocked in Rust for N ms, where
+            // termination cannot reach it (a hung filesystem, a stalled
+            // pipe): "block-native:N".
+            other if other.starts_with("block-native:") => {
+                let ms = other["block-native:".len()..]
+                    .parse::<u64>()
+                    .map_err(|_| JsErrorBox::generic("block-native:<ms>"))?;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
             }
             other => return Err(JsErrorBox::generic(format!("unknown fault '{other}'"))),
         }
@@ -1175,8 +1291,8 @@ fn op_nextrs_fetch_start(
     let counters = state.borrow::<Arc<Counters>>().clone();
     metrics::add(&counters.fetch_in_flight, 1);
     let fetches = state.borrow_mut::<Fetches>();
-    fetches.next_id = fetches.next_id.wrapping_add(1);
-    let id = fetches.next_id;
+    let open = &fetches.open;
+    let id = crate::ids::next_free(&mut fetches.next_id, |id| open.contains_key(&id));
     fetches.open.insert(
         id,
         OpenFetch {
@@ -1236,8 +1352,8 @@ fn start_internal(
     let counters = state.borrow::<Arc<Counters>>().clone();
     metrics::add(&counters.fetch_in_flight, 1);
     let fetches = state.borrow_mut::<Fetches>();
-    fetches.next_id = fetches.next_id.wrapping_add(1);
-    let id = fetches.next_id;
+    let open = &fetches.open;
+    let id = crate::ids::next_free(&mut fetches.next_id, |id| open.contains_key(&id));
     fetches.open.insert(
         id,
         OpenFetch {

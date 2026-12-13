@@ -1,0 +1,15 @@
+name: Free runner disk
+description: >-
+  Removes preinstalled toolchains the jobs never use (Android SDK, .NET,
+  GHC, CodeQL, Boost) before building test binaries: the debug test
+  binaries, each linked with V8, need more disk than some runners have
+  free (ld then dies with SIGBUS).
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        df -h / | tail -1
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+          /usr/local/share/boost "${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}/CodeQL"
+        df -h / | tail -1

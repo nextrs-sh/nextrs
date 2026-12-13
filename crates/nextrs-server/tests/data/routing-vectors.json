@@ -1,4 +1,4 @@
-{"next": "16.4.3",
+{"next": "16.4.6",
 "rules": [
   {"kind":"redirect","source":"/old-blog/:slug","destination":"/blog/:slug","regex":"^(?!\\/_next)\\/old-blog(?:\\/([^\\/]+?))(?:\\/)?$","internal":false,"has":[],"missing":[],"headers":[]},
   {"kind":"redirect","source":"/wildcard/:path*","destination":"/blog/:path*","regex":"^(?!\\/_next)\\/wildcard(?:\\/((?:[^\\/]+?)(?:\\/(?:[^\\/]+?))*))?(?:\\/)?$","internal":false,"has":[],"missing":[],"headers":[]},
@@ -4111,7 +4111,23 @@
   {"set":1,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/has-gate(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$","has":[{"type":"header","key":"x-gate","value":"open"}],"missing":[{"type":"cookie","key":"skip-proxy"}]}],"path":"/%70rotected","requestHeaders":{"x-gate":"open","cookie":"skip-proxy=1"},"matches":false},
   {"set":1,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/has-gate(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$","has":[{"type":"header","key":"x-gate","value":"open"}],"missing":[{"type":"cookie","key":"skip-proxy"}]}],"path":"/a.rsc","requestHeaders":{},"matches":false},
   {"set":1,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/has-gate(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$","has":[{"type":"header","key":"x-gate","value":"open"}],"missing":[{"type":"cookie","key":"skip-proxy"}]}],"path":"/a.rsc","requestHeaders":{"x-gate":"open"},"matches":false},
-  {"set":1,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/has-gate(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$","has":[{"type":"header","key":"x-gate","value":"open"}],"missing":[{"type":"cookie","key":"skip-proxy"}]}],"path":"/a.rsc","requestHeaders":{"x-gate":"open","cookie":"skip-proxy=1"},"matches":false}
+  {"set":1,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/has-gate(?:\\/((?:[^\\/#\\?]+?)(?:\\/(?:[^\\/#\\?]+?))*))?(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$","has":[{"type":"header","key":"x-gate","value":"open"}],"missing":[{"type":"cookie","key":"skip-proxy"}]}],"path":"/a.rsc","requestHeaders":{"x-gate":"open","cookie":"skip-proxy=1"},"matches":false},
+  {"set":2,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/user(?:\\/(\\d+))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$"}],"path":"/user/42","requestHeaders":{},"matches":true},
+  {"set":2,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/user(?:\\/(\\d+))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$"}],"path":"/user/٣","requestHeaders":{},"matches":false},
+  {"set":2,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/user(?:\\/(\\d+))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$"}],"path":"/user/４２","requestHeaders":{},"matches":false},
+  {"set":2,"matchers":[{"regexp":"^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/user(?:\\/(\\d+))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$"}],"path":"/user/4٢","requestHeaders":{},"matches":false},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate","requestHeaders":{},"matches":true},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate","requestHeaders":{"x-k":"abc"},"matches":false},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate","requestHeaders":{"x-k":"ééé"},"matches":true},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/abc","requestHeaders":{},"matches":true},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/abc","requestHeaders":{"x-k":"abc"},"matches":false},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/abc","requestHeaders":{"x-k":"ééé"},"matches":true},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/café","requestHeaders":{},"matches":false},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/café","requestHeaders":{"x-k":"abc"},"matches":false},
+  {"set":3,"matchers":[{"regexp":"^\\/gate(?:\\/(\\w+))?$","missing":[{"type":"header","key":"x-k","value":"\\w{3}"}]}],"path":"/gate/café","requestHeaders":{"x-k":"ééé"},"matches":false},
+  {"set":4,"matchers":[{"regexp":"^\\/space(?:\\/(.+))?$","has":[{"type":"header","key":"x-s","value":"a\\sb"}]}],"path":"/space","requestHeaders":{"x-s":"a b"},"matches":true},
+  {"set":4,"matchers":[{"regexp":"^\\/space(?:\\/(.+))?$","has":[{"type":"header","key":"x-s","value":"a\\sb"}]}],"path":"/space","requestHeaders":{"x-s":"ab"},"matches":false},
+  {"set":4,"matchers":[{"regexp":"^\\/space(?:\\/(.+))?$","has":[{"type":"header","key":"x-s","value":"a\\sb"}]}],"path":"/space","requestHeaders":{"x-s":"a b"},"matches":true}
 ],
 "relatives": [{"url":"http://localhost:3000/target?x=1#h","base":"http://localhost:3000/proxy/rewrite","relative":"/target?x=1#h"},{"url":"http://127.0.0.1:3000/target","base":"http://localhost:3000/a","relative":"http://127.0.0.1:3000/target"},{"url":"/rel/path","base":"http://localhost:3000/a/b","relative":"/rel/path"},{"url":"https://example.com/landing","base":"http://localhost:3000/a","relative":"https://example.com/landing"},{"url":"http://localhost:3000/a%20b?q=%2F","base":"http://localhost:3000/","relative":"/a%20b?q=%2F"}]
 }

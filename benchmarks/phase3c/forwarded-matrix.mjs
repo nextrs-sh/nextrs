@@ -7,7 +7,8 @@
 //
 // Modes (the test client always connects from 127.0.0.1):
 //   next       official server (trusts X-Forwarded-* from anyone)
-//   pass       NextRS default (as next start)
+//   default    NextRS default: removed from every request
+//   pass       --pass-forwarded-headers (as next start)
 //   strip      --strip-forwarded-headers (clients connect directly)
 //   trusted    --trusted-proxy 127.0.0.1/32 (the client is the proxy)
 //   untrusted  --trusted-proxy 10.9.9.9/32 (the client is not the proxy)
@@ -48,7 +49,8 @@ async function ready(port, path) {
 
 const MODES = {
   next: null,
-  pass: [],
+  default: [],
+  pass: ['--pass-forwarded-headers'],
   strip: ['--strip-forwarded-headers'],
   trusted: ['--trusted-proxy', '127.0.0.1/32'],
   untrusted: ['--trusted-proxy', '10.9.9.9/32'],

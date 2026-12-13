@@ -1,3 +1,4 @@
 # Deliberate exceptions to scripts/governance-check.py: path<TAB>reason.
 # Keep this list short; every entry needs a reason a reviewer can check.
 tests/npm/packaging-negative.sh	fake npm token written into a test package to prove scripts/verify-npm-package.sh refuses secrets
+scripts/v8-seeded/pin.env	shell-sourced V8 library pins (versions, commits, SHA-256 hashes, GN arguments); no secrets, read by build.sh, fetch.sh, check.sh and publish-release.sh

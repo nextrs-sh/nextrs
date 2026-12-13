@@ -151,6 +151,27 @@ compare("html-limited-bot-metadata-in-head", async (base) => {
   return out;
 });
 
+// Segment-path RSC requests (`<page>.segments/<segment>.segment.rsc`):
+// next start rewrites them to segment prefetches only in minimal mode, so
+// they are ordinary paths there: both servers answer 404 and serve no
+// segment. Status is compared with and without the RSC request headers,
+// the content type with them. Without them next start labels its 404
+// text/x-component and NextRS sends its HTML 404 page (a known
+// difference, not compared).
+compare("segment-path-requests", async (base) => {
+  const out = {};
+  const paths = ["/index.segments/_tree.segment.rsc", "/cached.segments/_tree.segment.rsc", "/cached.segments/_full.segment.rsc"];
+  for (const path of paths) {
+    for (const [label, headers] of [["plain", {}], ["rsc", { rsc: "1", "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" }]]) {
+      const response = await fetch(`${base}${path}`, { redirect: "manual", headers });
+      await response.arrayBuffer();
+      const type = (response.headers.get("content-type") ?? "").split(";")[0];
+      out[`${path} ${label}`] = label === "rsc" ? { status: response.status, type } : { status: response.status };
+    }
+  }
+  return out;
+});
+
 candidateOnly("shared-by-isolates", async (base, tag) => {
   const shelf = `${run}-${tag}-x`;
   const first = await books(base, shelf);

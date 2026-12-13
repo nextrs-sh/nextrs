@@ -396,7 +396,26 @@ with Server Actions, ISR or a proxy is refused at startup (unless
   implemented. Web Crypto has PBKDF2
   (`deriveBits` from a raw key) but no ECDH, RSA-OAEP, AES-KW, `deriveKey`
   or key wrapping, no P-521 (ES512), no RSA key generation, and refuses RSA
-  keys under 2048 bits.
+  keys under 2048 bits. PBKDF2 (`crypto.pbkdf2Sync`, `crypto.pbkdf2`,
+  `subtle.deriveBits`) runs on the request's isolate, where it cannot be
+  interrupted, so one call's work is limited: iterations × output blocks
+  (the key length divided by the digest's length, rounded up) at most
+  8,388,608. Above it, `pbkdf2Sync` throws a `RangeError` with code
+  `ERR_NEXTRS_CRYPTO_LIMIT` and `deriveBits` rejects with an
+  `OperationError`, at once. Node accepts up to 2^31 - 1 iterations.
+  Next.js's own use (100,000 iterations, one block) and common password
+  hashing settings are far below the limit.
+- **Responses:** a JavaScript response with more than 2,048 header lines
+  (each `Set-Cookie` value counts) is answered `502`
+  (`too-many-response-headers`) rather than sent with some of its headers
+  missing; so is a proxy (middleware) result with more.
+- **Route templates and regular expressions:** a dynamic route requested
+  by its own template path (`/blog/%5Bslug%5D`) renders with the
+  placeholder as its param, as `next start` does; earlier releases took it
+  from a same-named query parameter. Routing regular expressions are read
+  as JavaScript reads them without the `u` flag: an escaped character
+  JavaScript gives no meaning to is that character (`\z` is `z`,
+  `\x{41}` is 41 `x`s).
 - **Proxy limits:** edge-runtime middleware and `skipProxyUrlNormalize`
   are refused. A request body that reaches the proxy
   is buffered for the proxy and the route; above `proxyClientMaxBodySize`
@@ -481,5 +500,8 @@ with Server Actions, ISR or a proxy is refused at startup (unless
 | `skipProxyUrlNormalize` with a proxy | Startup refusal |
 | WebSocket upgrades on external rewrites | `501` |
 
-`--allow-unsupported` starts a build despite a refusal. It does **not**
-implement the missing feature; see [security.md](security.md#unsupported-feature-bypass).
+`--allow-unsupported` starts a build despite a refusal; a build with edge
+middleware also needs `--skip-middleware`, because the middleware then
+does not run at all, and a build that sets `skipProxyUrlNormalize` with a
+proxy also needs `--ignore-skip-proxy-url-normalize`, because the proxy's
+matchers then see normalized URLs. It does **not** implement the missing feature; see [security.md](security.md#unsupported-feature-bypass).

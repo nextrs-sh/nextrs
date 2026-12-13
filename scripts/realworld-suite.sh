@@ -157,7 +157,7 @@ start() {
   (cd "$project" && NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 0.0.0.0 -p "$next_port") >> "$out/next-start-$fixture.log" 2>&1 &
   next_pid=$!
   pids+=($next_pid)
-  "$nextrs" start "${serve_dir:-$project}" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+  "$nextrs" start "${serve_dir:-$project}" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
     --js-stall-timeout 3 --request-timeout 15 \
     --js-env NEXTRS_UPSTREAM --js-env NEXTRS_CLOSED_PORT --js-env NEXTRS_UNLISTED_PORT \
     --js-env SESSION_SECRET --js-env DRAFT_SECRET --js-env OIDC_ISSUER --js-env APP_KEYS \

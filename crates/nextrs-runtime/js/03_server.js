@@ -43,11 +43,15 @@
   ]);
 
   // Ordinary objects, as in Node (getHeaders() is the null-prototype one).
+  // Header names are client input: only own properties count, so a
+  // `constructor` or `hasOwnProperty` header becomes an ordinary value and
+  // a `__proto__` header is dropped, as Node 24 does.
   function headersObject(pairs) {
     const headers = {};
     for (const [rawName, value] of pairs) {
       const name = rawName.toLowerCase();
-      if (!(name in headers)) {
+      if (name === "__proto__") continue;
+      if (!Object.hasOwn(headers, name)) {
         headers[name] = name === "set-cookie" ? [value] : value;
       } else if (name === "set-cookie") {
         headers[name].push(value);
@@ -73,7 +77,8 @@
       this.httpVersionMinor = 1;
       this.rawHeaders = request.headers.flat();
       this.headers = headersObject(request.headers);
-      this.headersDistinct = {};
+      // Null prototype, as Node's: every header name is an own key.
+      this.headersDistinct = { __proto__: null };
       for (const [name, value] of request.headers) (this.headersDistinct[name.toLowerCase()] ??= []).push(value);
       this.trailers = {};
       this.rawTrailers = [];
@@ -139,6 +144,9 @@
 
   const kHeaders = Symbol("headers");
   const kId = Symbol("request id");
+
+  // The largest piece of a response chunk handed to the host at once.
+  const MAX_NATIVE_CHUNK = 1024 * 1024;
 
   class ServerResponse extends Writable {
     constructor(req, id) {
@@ -253,6 +261,18 @@
     }
 
     #offer(chunk, callback) {
+      // A chunk above MAX_NATIVE_CHUNK is offered in pieces (views, no
+      // copy): the host copies what it accepts, so one res.end(hugeBody)
+      // would otherwise hold a second, native copy of the whole body until
+      // a slow client had read it (RES-02).
+      if (chunk.length > MAX_NATIVE_CHUNK) {
+        const rest = chunk.subarray(MAX_NATIVE_CHUNK);
+        this.#offer(chunk.subarray(0, MAX_NATIVE_CHUNK), (error) => {
+          if (error || this.destroyed) callback(error);
+          else this.#offer(rest, callback);
+        });
+        return;
+      }
       switch (ops.op_nextrs_response_write(this[kId], chunk)) {
         case WRITE_ACCEPTED:
           callback();
@@ -371,12 +391,38 @@
   // deadline.
   const DETACHED_FETCH_GRACE_MS = 30_000;
 
+  // How long a cancelled request's still-running JavaScript counts against
+  // its isolate when the request had no deadline (with one: the deadline
+  // again). Past it, it is counted as expired and no longer held (RES-03).
+  const ABANDONED_GRACE_MS = 60_000;
+  const EXPIRED = Symbol("expired");
+
   async function serve(request, scope) {
     const id = request.id;
     let timer;
     // Set when the request was cancelled: its handler may still be running
     // (it is no longer awaited), so its fetches are detached.
     let cancelledBy = null;
+    // The handler's (or proxy's) promise and the waitUntil work: what a
+    // cancelled request may still be running. `open` counts those not yet
+    // settled (waitUntil work added later included); `onIdle` is called
+    // when it reaches 0.
+    const pending = [];
+    let open = 0;
+    let onIdle = null;
+    const settledOne = () => {
+      if (--open === 0 && onIdle !== null) onIdle();
+    };
+    const track = (promise) => {
+      open++;
+      Promise.resolve(promise).then(settledOne, settledOne);
+      return promise;
+    };
+    // Every waitUntil promise (handler, proxy, Pages error page) is tracked
+    // as it is added, whenever that is.
+    Object.defineProperty(pending, "push", {
+      value: (...promises) => Array.prototype.push.apply(pending, promises.map(track)),
+    });
     try {
       const req = new IncomingMessage(request);
       const res = new ServerResponse(req, id);
@@ -418,13 +464,13 @@
         }, request.timeoutMs);
       }
 
-      const pending = [];
       const invocation = request.invocation ?? { kind: "handler" };
       let mod = null;
       let requestMeta = null;
       try {
         if (invocation.kind === "proxy") {
-          await Promise.race([runProxy(request, invocation, req, res, pending), cancelled]);
+          const work = track(runProxy(request, invocation, req, res, pending));
+          await Promise.race([work, cancelled]);
         } else {
           mod = loadEntry(request.entry);
           if (typeof mod.handler !== "function") {
@@ -442,13 +488,13 @@
           // (getRouterServerContext merges these request meta values).
           requestMeta.render404 = render404;
           requestMeta.revalidate = revalidateRequest;
-          await Promise.race([
+          const work = track(
             mod.handler(req, res, {
               waitUntil: (promise) => pending.push(promise),
               requestMeta,
             }),
-            cancelled,
-          ]);
+          );
+          await Promise.race([work, cancelled]);
         }
       } catch (error) {
         if (isNoFallbackError(error) && invocation.kind !== "proxy" && !res.headersSent) {
@@ -525,7 +571,32 @@
           }, request.timeoutMs ?? DETACHED_FETCH_GRACE_MS);
         }
       }
-      ops.op_nextrs_request_done(id);
+      // Cancelled with work unsettled: the slot is given back now (the
+      // response is over), but the work keeps counting against the
+      // isolate until it settles or its grace passes (RES-03).
+      const unsettled = cancelledBy !== null && open > 0;
+      ops.op_nextrs_request_done(id, unsettled);
+      if (unsettled) {
+        const graceMs = request.timeoutMs ?? ABANDONED_GRACE_MS;
+        // Fetches this work starts from now on end with the grace, as its
+        // earlier ones do (01_fetch.js).
+        scope.detachUntil = Date.now() + Math.min(graceMs, request.timeoutMs ?? DETACHED_FETCH_GRACE_MS);
+        let graceTimer;
+        const grace = new Promise((resolve) => {
+          graceTimer = setTimeout(resolve, graceMs, EXPIRED);
+        });
+        const idle = new Promise((resolve) => {
+          onIdle = resolve;
+        });
+        Promise.race([idle, grace]).then((outcome) => {
+          clearTimeout(graceTimer);
+          scope.detachUntil = null;
+          if (outcome === EXPIRED) {
+            ops.op_nextrs_diagnostic("abandoned-expired", `${describe(request)}: still running ${graceMs} ms after it was cancelled`);
+          }
+          ops.op_nextrs_request_settled(id, outcome === EXPIRED);
+        });
+      }
     }
   }
 
@@ -763,6 +834,21 @@
       meta.locale = invocation.locale;
       meta.defaultLocale = invocation.defaultLocale;
       if (invocation.localeDomain) meta.isLocaleDomain = true;
+    }
+    // A dynamic route requested by its own template path: next start's
+    // router passes the params its matcher found in the path (placeholders
+    // such as "[slug]"); without them Next's handler would read the param
+    // from a same-named query parameter.
+    if (invocation.templatePage != null) {
+      // A malformed escape makes Next's matcher throw (DecodeError): leave
+      // the params out, so Next's own handling answers as next start does.
+      let params;
+      try {
+        params = paramsFor(invocation.templatePage, invocation.templatePath);
+      } catch {
+        params = undefined;
+      }
+      if (params) meta.params = params;
     }
     if (invocation.page != null) {
       const params = paramsFor(invocation.page, invocation.invokePath);
@@ -1425,6 +1511,45 @@
     delete globalThis.__nextrsStart;
     delete globalThis.__nextrsInternal;
     delete globalThis.Deno;
+    // deno_core leaves its bootstrap object (core, core.ops, internals,
+    // primordials) on the global; through it application code could call
+    // any op directly, including ones that abort the process or take
+    // other requests. Nothing needs it after bootstrap: deno_core passes
+    // lazily loaded scripts their own copy, and NextRS's lazy built-ins
+    // (02_node.js lazyBuiltin) receive `internal` as a parameter.
+    delete globalThis.__bootstrap;
+    // deno_core's async op stubs call the raw op as
+    // `originalOp.call(this, id, ...args)` (00_infra.js setUpAsyncStub):
+    // code that replaced Function.prototype.call would receive every raw
+    // op the runtime calls and, as `this`, the ops object itself. Lock the
+    // three methods runtime code calls functions through before any
+    // application code runs. They become accessors that cannot be
+    // redefined: reading one returns the original method; assigning one on
+    // Function.prototype itself has no effect (and does not throw, so code
+    // that saves and restores them keeps working), and assigning one on any
+    // other function gives that function its own property, as a plain
+    // assignment would (so `lodash.bind = ...` still works: a read-only
+    // inherited property would refuse that too).
+    const defineProperty = Object.defineProperty;
+    const tryDefineProperty = Reflect.defineProperty;
+    const FunctionPrototype = Function.prototype;
+    for (const name of ["call", "apply", "bind"]) {
+      const method = Function.prototype[name];
+      defineProperty(Function.prototype, name, {
+        get() {
+          return method;
+        },
+        set(value) {
+          if (this === FunctionPrototype) return;
+          // Fails silently where a plain assignment would in sloppy code
+          // (a frozen function); the descriptor has no prototype, so a
+          // polluted Object.prototype.get cannot make it an accessor.
+          tryDefineProperty(this, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true });
+        },
+        enumerable: false,
+        configurable: false,
+      });
+    }
     if (boot.cache) {
       // cacheMaxMemorySize: 0 makes Next's built-in "use cache" handler a
       // no-op (createDefaultCacheHandler(0)): then none is offered, and

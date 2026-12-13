@@ -16,6 +16,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NEXT_TELEMETRY_DISABLED: "1"
+  # Empty unless the repository sets the variable (.github/actions/v8-library).
+  NEXTRS_V8_SOURCE_REF: ${{ vars.NEXTRS_V8_SOURCE_REF }}
 
 jobs:
   # The public repository policy (docs/contributing/repository-policy.md):
@@ -26,7 +28,7 @@ jobs:
     name: repository governance
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Internal artifacts, credentials, large files
@@ -44,14 +46,16 @@ jobs:
     name: fmt, clippy, tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/v8-library
       # Pinned: a new stable release can add clippy lints that fail
       # -D warnings without any change here. Bump deliberately.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-29
         with:
           toolchain: "1.98.0"
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # rusty_v8's build script downloads its static library into
       # target/<profile>/gn_out, which rust-cache does not keep. When a
       # partially matching cache restores v8's build-script output but v8
@@ -77,8 +81,8 @@ jobs:
     name: dependency audit (RustSec)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-audit
       # Fails on vulnerabilities; unmaintained crates are reported only.
@@ -102,12 +106,14 @@ jobs:
           - { next: pinned, isolates: 4 }
           - { next: "16.4.5", isolates: 1 }
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/v8-library
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-29
         with:
           toolchain: "1.98.0"
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.20.0"
           cache: npm
@@ -132,6 +138,9 @@ jobs:
             fi
           done
       - run: cargo build --release -p nextrs-cli
+      # The binary links the pinned V8 library (CI runners build with a newer
+      # glibc than release builds, so the floor is checked only there).
+      - run: GLIBC_MAX=99 scripts/v8-seeded/check.sh target/release/nextrs
       - name: Browser for the Server Action suite
         if: matrix.next == 'pinned'
         working-directory: tests/browser
@@ -185,7 +194,7 @@ jobs:
             --nextrs target/release/nextrs --platform fixtures/next-platform-proxy --proxy fixtures/next-proxy \
             --upstream http://127.0.0.1:5602 --json realworld-out/proxy-shutdown.json
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compat-${{ matrix.next }}-i${{ matrix.isolates }}
           path: |
@@ -223,12 +232,14 @@ jobs:
         --native-buffer-budget 64
         --prerender-cache 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/v8-library
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-29
         with:
           toolchain: "1.98.0"
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.20.0"
           cache: npm
@@ -248,6 +259,9 @@ jobs:
             fi
           done
       - run: cargo build --release -p nextrs-cli
+      # The binary links the pinned V8 library (CI runners build with a newer
+      # glibc than release builds, so the floor is checked only there).
+      - run: GLIBC_MAX=99 scripts/v8-seeded/check.sh target/release/nextrs
       # next-pages prerenders pages whose getStaticProps fetch the test
       # upstream (fixtures/next-pages/lib/upstream.ts: NEXTRS_UPSTREAM,
       # default 127.0.0.1:4999), so it runs while the fixtures build; the
@@ -267,12 +281,15 @@ jobs:
       # matcher cannot be evaluated) and rsc_public_redirect (the _rsc
       # redirect keeps the public path after a proxy rewrite) need only the
       # next-proxy build, made above, and run here so that a required check
-      # covers them.
+      # covers them. internal_query (a client's nxtP*/nxtI* query keys never
+      # become route params) needs next-app and next-pages; proxy_body (a
+      # stalled body on a proxied route ends at the request deadline) needs
+      # next-proxy.
       - name: Resource-control fixture tests
         if: matrix.isolates == 1
         run: |
           cargo test -p nextrs-server --test resource_e2e -- --ignored
-          cargo test -p nextrs-server --test routing_errors --test rsc_public_redirect -- --ignored
+          cargo test -p nextrs-server --test routing_errors --test rsc_public_redirect --test internal_query --test proxy_body -- --ignored
           cargo test -p nextrs-server --test prerender_budget --test prerender_store
           cargo test -p nextrs-runtime --test nested --test memory
       - name: HTTP comparison against next start, resource controls on
@@ -283,7 +300,7 @@ jobs:
           scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out resource-out \
             --cache-components --proxy --images --pages
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: resource-controls-i${{ matrix.isolates }}
           path: resource-out
@@ -303,12 +320,14 @@ jobs:
     needs: rust
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/v8-library
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-29
         with:
           toolchain: "1.98.0"
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.20.0"
           cache: npm
@@ -325,6 +344,9 @@ jobs:
             fi
           done
       - run: cargo build --release -p nextrs-cli
+      # The binary links the pinned V8 library (CI runners build with a newer
+      # glibc than release builds, so the floor is checked only there).
+      - run: GLIBC_MAX=99 scripts/v8-seeded/check.sh target/release/nextrs
       - name: Databases with TLS (a test CA made for this job)
         run: tests/compat/ecosystem-db-services.sh "$RUNNER_TEMP/ecodb-certs"
       - name: Build the fixture (prisma generate, next build)
@@ -344,7 +366,7 @@ jobs:
         if: failure()
         run: for c in ecodb-postgres ecodb-mysql ecodb-mongo; do echo "== $c"; docker logs --tail 100 "$c" 2>&1; done
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ecosystem-db
           path: ecosystem-db-out
@@ -374,12 +396,14 @@ jobs:
       REDIS_UNLISTED_URL: redis://127.0.0.1:6385
       REDIS_CLOSED_URL: redis://127.0.0.1:6389
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/v8-library
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-11-29
         with:
           toolchain: "1.98.0"
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.20.0"
           cache: npm
@@ -394,6 +418,9 @@ jobs:
             fi
           done
       - run: cargo build --release -p nextrs-cli
+      # The binary links the pinned V8 library (CI runners build with a newer
+      # glibc than release builds, so the floor is checked only there).
+      - run: GLIBC_MAX=99 scripts/v8-seeded/check.sh target/release/nextrs
       # Credentials and certificates are made here for this job only.
       - name: Redis servers
         run: |
@@ -454,7 +481,7 @@ jobs:
       - if: always()
         run: docker ps -a && for c in redis-plain redis-auth redis-tls redis-restart redis-cache redis-unlisted; do docker logs --tail 20 $c; done
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: redis
           path: redis-out

@@ -39,7 +39,7 @@ if (isNext) env.NODE_OPTIONS = "--perf-basic-prof";
 const s = await L.startServer({
   kind: ctx.config.kind, node: process.execPath, nextrs: resolve(args.nextrs ?? join(ROOT, "target/profiling/release/nextrs")),
   project: join(ROOT, group.fixture), dist: group.dist ?? ".next", port, metricsPort, isolates, cpus: args["server-cpus"] ?? "0-3",
-  env, extraArgs: [...(group.nextrsArgs?.(ctx) ?? []), "--v8-flags=--perf-basic-prof --no-logfile-per-isolate --logfile=/dev/null"], readyPath: group.readyPath ?? "/",
+  env, extraArgs: [...(group.nextrsArgs?.(ctx) ?? []), "--v8-flags=--perf-basic-prof --no-logfile-per-isolate --logfile=/dev/null", "--allow-unsafe-v8-flags"], readyPath: group.readyPath ?? "/",
 });
 ctx.server = s;
 try {

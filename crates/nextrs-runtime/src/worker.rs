@@ -231,10 +231,13 @@ fn run(
                 worker.on_near_heap_limit(current, initial, HEAP_HEADROOM, heap)
             });
         }
+        // What V8 applied, which can be below the budget (V8's own default
+        // for the memory) or overridden by --v8-flags; recorded now, so the
+        // metrics have it before the first request (the start-up check of
+        // V8's own sizing against a container limit reads it).
+        let stats = runtime.v8_isolate().get_heap_statistics();
+        worker.record_heap(&stats);
         if config.limits.heap_limit_bytes.is_some() || config.limits.heap_memory_bytes.is_some() {
-            // What V8 applied, which can be below the budget (V8's own
-            // default for the memory) or overridden by --v8-flags.
-            let stats = runtime.v8_isolate().get_heap_statistics();
             tracing::info!(
                 target: "nextrs::executor",
                 slot = worker.slot,
@@ -261,7 +264,22 @@ fn run(
         );
         worker.register_cpu_clock();
         worker.beat();
-        let result = drive(&mut runtime, &worker).await;
+        // Test hook for the permission-enforcement tests: they call raw ops
+        // with arguments no shim would pass, to show the check is in Rust.
+        // Both the process-wide switch (only test code calls it) and the
+        // executor's key: an environment alone (`--js-env`, `.env` files)
+        // cannot turn it on, even in a binary built with test features.
+        #[cfg(feature = "fault-injection")]
+        let raw_ops = crate::RAW_OPS_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)
+            && config.env.contains_key("NEXTRS_TEST_RAW_OPS");
+        #[cfg(not(feature = "fault-injection"))]
+        let raw_ops = false;
+        let result = drive(&mut runtime, &worker, raw_ops).await;
+        // An isolate that ends for any reason but a requested shutdown
+        // fails every request still in it: name their routes (RES-05).
+        if !worker.is_stopping_for_shutdown() {
+            log_requests_in_flight(&runtime, &worker, &config.dist_dir);
+        }
         runtime
             .v8_isolate()
             .remove_gc_epilogue_callback(after_full_gc, gc_data);
@@ -275,6 +293,35 @@ fn run(
         drop(unsafe { Arc::from_raw(gc_data as *const WorkerShared) });
         result
     })
+}
+
+/// Logs the routes of the requests an ending isolate still held (their
+/// compiled entries, relative to the build's output directory).
+fn log_requests_in_flight(runtime: &JsRuntime, worker: &WorkerShared, dist_dir: &std::path::Path) {
+    let state = runtime.op_state();
+    let state = state.borrow();
+    let requests = state.borrow::<ops::Requests>();
+    let total = requests.in_flight();
+    if total == 0 {
+        return;
+    }
+    let routes: Vec<String> = requests
+        .in_flight_routes(10)
+        .into_iter()
+        .map(|(entry, n)| {
+            let entry = std::path::Path::new(&entry);
+            let entry = entry.strip_prefix(dist_dir).unwrap_or(entry);
+            format!("{} ×{n}", entry.display())
+        })
+        .collect();
+    tracing::warn!(
+        target: "nextrs::executor",
+        slot = worker.slot,
+        generation = worker.generation,
+        in_flight = total,
+        routes = %routes.join(", "),
+        "requests in flight when the isolate ended"
+    );
 }
 
 /// The isolate's heap constraints: V8's defaults for a machine with
@@ -512,12 +559,26 @@ async fn event_loop(
     .await
 }
 
-async fn drive(runtime: &mut JsRuntime, worker: &WorkerShared) -> WorkerExit {
+async fn drive(runtime: &mut JsRuntime, worker: &WorkerShared, raw_ops: bool) -> WorkerExit {
     for (name, source) in SCRIPTS {
         runtime
             .execute_script(*name, *source)
             .map_err(|e| format!("{e}"))?;
     }
+    // Only in builds with the test-only `fault-injection` feature: keep the
+    // op table that start removes from the global, under a name start does
+    // not remove. Release builds never compile this.
+    #[cfg(feature = "fault-injection")]
+    if raw_ops {
+        runtime
+            .execute_script(
+                "ext:nextrs/test-raw-ops",
+                "globalThis.__nextrsTestRawOps = globalThis.__bootstrap.core.ops;",
+            )
+            .map_err(|e| format!("{e}"))?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = raw_ops;
     runtime
         .execute_script("ext:nextrs/start", "globalThis.__nextrsStart()")
         .map_err(|e| format!("{e}"))?;

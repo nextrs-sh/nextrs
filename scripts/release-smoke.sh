@@ -20,6 +20,8 @@
 #   read-only-app  the app is served from a read-only copy
 #   ready          /readyz and /healthz answer 200 on the metrics address
 #   prerendered    GET / is 200
+#   forwarded-default  with no forwarded-header option, a request carrying X-Forwarded-Host
+#                  logs the one-time "removed" warning
 #   dynamic        GET /books/42 is 200 and rendered (V8)
 #   tls            fetch to an allowed https origin succeeds with the bundled roots
 #   net-denied     fetch to an origin not on --net-allow is refused
@@ -85,13 +87,19 @@ out=$(env -i PATH=/usr/bin:/bin "$NEXTRS" inspect "$WORK/app" 2>&1); check inspe
 net=(--net-allow "$TLS_ORIGIN")
 env -i PATH=/usr/bin:/bin HOME="$WORK/home" NO_COLOR=1 "$NEXTRS" start "$WORK/app" --port "$PORT" --js-runtime embedded-v8 \
   --metrics-addr "127.0.0.1:$METRICS" --cache-dir "$WORK/cache" --image-cache-dir "$WORK/images" \
-  --strip-forwarded-headers "${net[@]}" > "$WORK/server.log" 2>&1 &
+  "${net[@]}" > "$WORK/server.log" 2>&1 &
 PID=$!
 ready=1
 for _ in $(seq 1 120); do [[ $(http "http://127.0.0.1:$METRICS/readyz") == 200 ]] && { ready=0; break; }; sleep 0.5; done
 check ready $ready "readyz=$(http "http://127.0.0.1:$METRICS/readyz") healthz=$(http "http://127.0.0.1:$METRICS/healthz")"
 check read-only-app "$(kill -0 $PID 2>/dev/null; echo $?)" "served from a copy with no write permission"
 s=$(http "http://127.0.0.1:$PORT/"); check prerendered "$([[ $s == 200 ]]; echo $?)" "GET / -> $s"
+# No forwarded-header option: a client's X-Forwarded-* headers are removed,
+# and the first such request is logged once (the default's own warning).
+s=$(http -H 'X-Forwarded-Host: evil.example' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$PORT/")
+sleep 0.2
+check forwarded-default "$([[ $s == 200 ]] && grep -q 'were removed from a request' "$WORK/server.log"; echo $?)" \
+  "GET / with X-Forwarded-Host -> $s; $(grep -c 'were removed from a request' "$WORK/server.log") removal warning(s)"
 s=$(http "http://127.0.0.1:$PORT/books/42"); check dynamic "$([[ $s == 200 ]] && grep -q '42' "$WORK/body"; echo $?)" "GET /books/42 -> $s"
 if [[ $NETWORK == 1 ]]; then
   s=$(http "http://127.0.0.1:$PORT/api/data?target=$TLS_ORIGIN/")

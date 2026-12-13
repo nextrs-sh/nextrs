@@ -327,6 +327,52 @@ impl FromStr for AddrRange {
     }
 }
 
+impl fmt::Display for AddrRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+/// Well-known cloud instance-metadata service addresses, with the service.
+/// All are non-public, so the policy refuses them unless an
+/// `--net-allow-addr` range covers them; on a host that serves one, such a
+/// range lets application code (and its dependencies) read the instance's
+/// credentials.
+pub const METADATA_ADDRESSES: [(IpAddr, &str); 8] = [
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254)),
+        "instance metadata (AWS, Azure, Google Cloud, Oracle Cloud, OpenStack and others)",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 170, 2)),
+        "AWS ECS task metadata and credentials",
+    ),
+    (
+        IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)),
+        "AWS instance metadata over IPv6",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 170, 23)),
+        "AWS EKS Pod Identity credentials",
+    ),
+    (
+        IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x23)),
+        "AWS EKS Pod Identity credentials over IPv6",
+    ),
+    (
+        IpAddr::V6(std::net::Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254)),
+        "Google Cloud instance metadata over IPv6",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(100, 100, 100, 200)),
+        "Alibaba Cloud instance metadata",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 0, 192)),
+        "Oracle Cloud instance metadata (legacy address)",
+    ),
+];
+
 impl AddrRange {
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, ip.to_canonical()) {
@@ -541,6 +587,43 @@ impl NetworkPolicy {
             }));
         }
         Ok(parsed)
+    }
+
+    /// Every metadata address ([`METADATA_ADDRESSES`]) an allowed range
+    /// covers, with that range and the service: the operator is warned at
+    /// start, because `--net-allow-addr` applies to every allowed
+    /// destination, not to one rule.
+    /// An IPv4 address is also checked in its NAT64 form (`64:ff9b::/96`),
+    /// which the address check judges by the embedded IPv4 address.
+    pub fn allowed_metadata_addresses(&self) -> Vec<(AddrRange, IpAddr, &'static str)> {
+        let nat64 = |addr: &IpAddr| match addr {
+            IpAddr::V4(v4) => {
+                let [a, b, c, d] = v4.octets();
+                Some(IpAddr::V6(std::net::Ipv6Addr::new(
+                    0x64,
+                    0xff9b,
+                    0,
+                    0,
+                    0,
+                    0,
+                    u16::from_be_bytes([a, b]),
+                    u16::from_be_bytes([c, d]),
+                )))
+            }
+            IpAddr::V6(_) => None,
+        };
+        METADATA_ADDRESSES
+            .iter()
+            .flat_map(|(addr, service)| {
+                std::iter::once((*addr, *service)).chain(nat64(addr).map(|n| (n, *service)))
+            })
+            .filter_map(|(addr, service)| {
+                self.allow_addrs
+                    .iter()
+                    .find(|range| range.contains(addr))
+                    .map(|range| (*range, addr, service))
+            })
+            .collect()
     }
 
     /// An address may be connected to if it is public or explicitly allowed.
@@ -1215,7 +1298,15 @@ impl NetClient {
 }
 
 fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, FetchError> {
-    let mut map = HeaderMap::with_capacity(headers.len());
+    // http's map holds at most 24,576 entries, and `with_capacity`, `append`
+    // and the inserts after this one (Content-Length, reqwest's defaults)
+    // panic past it: refuse well before, with room for those.
+    const MAX_REQUEST_HEADERS: usize = 16_384;
+    let too_many = || FetchError::Invalid("too many request headers".into());
+    if headers.len() > MAX_REQUEST_HEADERS {
+        return Err(too_many());
+    }
+    let mut map = HeaderMap::try_with_capacity(headers.len()).map_err(|_| too_many())?;
     for (name, value) in headers {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| FetchError::Invalid(format!("invalid header name '{name}'")))?;
@@ -1235,7 +1326,7 @@ fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, FetchError> {
             })?;
         let value = HeaderValue::from_bytes(&bytes)
             .map_err(|_| FetchError::Invalid(format!("invalid value for header '{name}'")))?;
-        map.append(name, value);
+        map.try_append(name, value).map_err(|_| too_many())?;
     }
     Ok(map)
 }
@@ -1805,6 +1896,21 @@ mod tests {
         }
         let ok = vec![("x-trace".to_owned(), "1".to_owned())];
         assert_eq!(header_map(&ok).unwrap().len(), 1);
+        // More headers than the limit (and than http's map holds, 24,576):
+        // an error, not a panic, also at http's own boundary.
+        for count in [16_385, 24_576, 40_000] {
+            let many: Vec<_> = (0..count)
+                .map(|i| (format!("x-{i}"), "1".to_owned()))
+                .collect();
+            assert!(
+                matches!(header_map(&many), Err(FetchError::Invalid(_))),
+                "{count}"
+            );
+        }
+        let limit: Vec<_> = (0..16_384)
+            .map(|i| (format!("x-{i}"), "1".to_owned()))
+            .collect();
+        assert_eq!(header_map(&limit).unwrap().len(), 16_384);
     }
 
     /// A body whose channel closed without JavaScript ending it (the fetch

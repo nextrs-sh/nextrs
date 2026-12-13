@@ -29,7 +29,7 @@ impl HasCondition {
     pub fn new(kind: HasKind, key: Option<&str>, value: Option<&str>) -> Result<Self, String> {
         let value = match value.filter(|v| !v.is_empty()) {
             Some(value) => Some(
-                Regex::new(&format!("^{value}$"))
+                super::js_regex(&format!("^{value}$"), false)
                     .map_err(|error| format!("has value {value:?}: {error}"))?,
             ),
             None => None,

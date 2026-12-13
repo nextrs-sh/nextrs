@@ -86,7 +86,9 @@ async function startWeb(config) {
     if (!cmd) throw new Error(`no binary for ${runtime}`);
     args = ['start', standalone, '--js-runtime', 'embedded-v8', '--port', String(WEB_PORT), '--isolates', String(isolates),
       '--net-allow', apiUrl, '--net-allow-addr', '127.0.0.1', '--metrics-addr', `127.0.0.1:${METRICS_PORT}`, ...extraArgs];
-    if (perfDir) args.push('--v8-flags=--perf-basic-prof --no-logfile-per-isolate --logfile=/dev/null');
+    // Profiling flags are outside the tuning set: builds from rc.6 on need the
+    // acknowledgment (older builds do not know the flag).
+    if (perfDir) args.push('--v8-flags=--perf-basic-prof --no-logfile-per-isolate --logfile=/dev/null', '--allow-unsafe-v8-flags');
     for (const name of Object.keys(webEnv)) args.push('--js-env', name);
     env = { ...cleanEnv, ...webEnv, RUST_LOG: 'warn', NO_COLOR: '1' };
   }

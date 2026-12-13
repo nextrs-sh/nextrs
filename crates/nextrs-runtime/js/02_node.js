@@ -965,6 +965,8 @@
   // PBKDF2 (RFC 8018) in Rust: Next.js derives its Preview Mode key with
   // pbkdf2Sync(secret, salt, 100000, 32, "sha512").
   const PBKDF2_DIGESTS = new Set(["sha1", "sha256", "sha384", "sha512"]);
+  const PBKDF2_DIGEST_BYTES = { sha1: 20, sha256: 32, sha384: 48, sha512: 64 };
+  const PBKDF2_MAX_WORK = 2 ** 23;
   function pbkdf2Sync(password, salt, iterations, keylen, digest) {
     const name = String(digest).toLowerCase().replace("-", "");
     if (!PBKDF2_DIGESTS.has(name)) {
@@ -980,6 +982,14 @@
     if (!Number.isInteger(keylen) || keylen < 0 || keylen > 2 ** 31 - 1) {
       const error = new RangeError(`The value of "keylen" is out of range. It must be >= 0 && <= 2147483647. Received ${keylen}`);
       error.code = "ERR_OUT_OF_RANGE";
+      throw error;
+    }
+    // NextRS bounds one call's work (RC6-05): PBKDF2 runs on the request's
+    // isolate, where it cannot be interrupted. The same check is in Rust.
+    const blocks = Math.ceil(keylen / PBKDF2_DIGEST_BYTES[name]);
+    if (iterations * blocks > PBKDF2_MAX_WORK) {
+      const error = new RangeError(`PBKDF2 work (${iterations} iterations × ${blocks} output blocks) is above NextRS's limit of ${PBKDF2_MAX_WORK} per call`);
+      error.code = "ERR_NEXTRS_CRYPTO_LIMIT";
       throw error;
     }
     const out = ops.op_nextrs_pbkdf2(name, hkdfBytes(password, "password"), hkdfBytes(salt, "salt"), iterations, keylen);

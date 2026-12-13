@@ -67,7 +67,7 @@ const STREAM_WAIT: Duration = Duration::from_secs(30);
 /// Files up to this size may be read whole: the compression cache's entry
 /// limit (`compress_cache::DEFAULT_MAX_ENTRY`), so that every file the
 /// cache can hold keeps its cached gzip copy when the budget allows it.
-const WHOLE_READ_MAX: u64 = 4 * 1024 * 1024;
+pub(crate) const WHOLE_READ_MAX: u64 = 4 * 1024 * 1024;
 
 const KINDS: usize = 5;
 
@@ -492,7 +492,9 @@ type ChunkRead = Pin<Box<dyn Future<Output = std::io::Result<(std::fs::File, Byt
 /// disconnect, timeout) drops the handle; a read in flight finishes on the
 /// blocking pool and then frees its chunk and reservation.
 pub(crate) struct FileStream {
-    budget: Arc<NativeBufferBudget>,
+    /// `None`: no native buffer budget is configured. Large files are
+    /// still streamed (one 64 KiB chunk at a time), without reservations.
+    budget: Option<Arc<NativeBufferBudget>>,
     /// The kind each chunk is reserved as.
     kind: BufferKind,
     file: Option<std::fs::File>,
@@ -506,12 +508,20 @@ pub(crate) struct FileStream {
 
 impl FileStream {
     pub fn body(
-        budget: Arc<NativeBufferBudget>,
+        budget: Option<Arc<NativeBufferBudget>>,
         file: std::fs::File,
         length: u64,
         first: Option<BufferPermit>,
     ) -> Body {
-        Self::of_kind(budget, BufferKind::StaticStream, file, length, first)
+        Body::new(Self {
+            budget,
+            kind: BufferKind::StaticStream,
+            file: Some(file),
+            remaining: length,
+            first,
+            reading: None,
+            wait: STREAM_WAIT,
+        })
     }
 
     /// As [`Self::body`], each chunk reserved as `kind`.
@@ -523,7 +533,7 @@ impl FileStream {
         first: Option<BufferPermit>,
     ) -> Body {
         Body::new(Self {
-            budget,
+            budget: Some(budget),
             kind,
             file: Some(file),
             remaining: length,
@@ -541,7 +551,7 @@ impl FileStream {
         wait: Duration,
     ) -> Body {
         Body::new(Self {
-            budget,
+            budget: Some(budget),
             kind: BufferKind::StaticStream,
             file: Some(file),
             remaining: length,
@@ -552,11 +562,12 @@ impl FileStream {
     }
 }
 
-/// Reads exactly `wanted` bytes (blocking) into budgeted `Bytes`.
+/// Reads exactly `wanted` bytes (blocking) into `Bytes` that own the
+/// reservation, if there is one.
 fn read_chunk(
     mut file: std::fs::File,
     wanted: u64,
-    permit: BufferPermit,
+    permit: Option<BufferPermit>,
 ) -> std::io::Result<(std::fs::File, Bytes)> {
     let mut bytes = Vec::with_capacity(usize::try_from(wanted).unwrap_or(usize::MAX));
     (&mut file).take(wanted).read_to_end(&mut bytes)?;
@@ -566,7 +577,13 @@ fn read_chunk(
             "the file is shorter than when its response started",
         ));
     }
-    Ok((file, permit.own(bytes)))
+    Ok((
+        file,
+        match permit {
+            Some(permit) => permit.own(bytes),
+            None => Bytes::from(bytes),
+        },
+    ))
 }
 
 impl HttpBody for FileStream {
@@ -599,23 +616,30 @@ impl HttpBody for FileStream {
         let Some(file) = this.file.take() else {
             return Poll::Ready(None);
         };
-        let wanted = this.remaining.min(this.budget.stream_chunk());
+        let wanted = this.remaining.min(
+            this.budget
+                .as_ref()
+                .map_or(STREAM_CHUNK, |b| b.stream_chunk()),
+        );
         let budget = this.budget.clone();
         let first = this.first.take().filter(|p| p.covers(wanted));
         let wait = this.wait;
         let kind = this.kind;
         this.reading = Some(Box::pin(async move {
-            let permit = match first {
-                Some(permit) => permit,
-                None => budget
-                    .reserve_chunk(kind, wanted, wait)
-                    .await
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "no room in the native buffer budget for the next chunk",
-                        )
-                    })?,
+            let permit = match (first, budget) {
+                (Some(permit), _) => Some(permit),
+                (None, None) => None,
+                (None, Some(budget)) => Some(
+                    budget
+                        .reserve_chunk(kind, wanted, wait)
+                        .await
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "no room in the native buffer budget for the next chunk",
+                            )
+                        })?,
+                ),
             };
             tokio::task::spawn_blocking(move || read_chunk(file, wanted, permit))
                 .await
@@ -784,7 +808,7 @@ mod tests {
         let budget = NativeBufferBudget::new(16 * 1024, Duration::from_millis(20));
         let (path, expected) = file("whole", 100 * 1024 + 7);
         let mut body = FileStream::body(
-            budget.clone(),
+            Some(budget.clone()),
             std::fs::File::open(&path).unwrap(),
             expected.len() as u64,
             None,
@@ -810,12 +834,35 @@ mod tests {
         );
     }
 
+    /// Without a budget, a large file still streams in 64 KiB chunks
+    /// instead of being read whole (RES-02).
+    #[tokio::test]
+    async fn without_a_budget_a_file_streams_in_fixed_chunks() {
+        let (path, expected) = file("unbudgeted", 300 * 1024 + 3);
+        let mut body = FileStream::body(
+            None,
+            std::fs::File::open(&path).unwrap(),
+            expected.len() as u64,
+            None,
+        );
+        let mut sent = Vec::new();
+        let mut chunks = 0;
+        while let Some(chunk) = next(&mut body).await {
+            let chunk = chunk.unwrap();
+            assert!(chunk.len() as u64 <= STREAM_CHUNK);
+            chunks += 1;
+            sent.extend_from_slice(&chunk);
+        }
+        assert_eq!(sent, expected);
+        assert_eq!(chunks, 5);
+    }
+
     #[tokio::test]
     async fn chunks_still_held_downstream_hold_back_the_next_one() {
         let budget = NativeBufferBudget::new(16 * 1024, Duration::from_millis(20));
         let (path, expected) = file("held", 64 * 1024);
         let mut body = FileStream::body(
-            budget.clone(),
+            Some(budget.clone()),
             std::fs::File::open(&path).unwrap(),
             expected.len() as u64,
             None,
@@ -866,7 +913,7 @@ mod tests {
         let budget = NativeBufferBudget::new(16 * 1024, Duration::from_millis(20));
         let (path, _) = file("truncated", 40 * 1024);
         let mut body = FileStream::body(
-            budget.clone(),
+            Some(budget.clone()),
             std::fs::File::open(&path).unwrap(),
             40 * 1024,
             None,
@@ -891,7 +938,7 @@ mod tests {
         let budget = NativeBufferBudget::new(16 * 1024, Duration::from_millis(20));
         let (path, expected) = file("grown", 10 * 1024);
         let mut body = FileStream::body(
-            budget.clone(),
+            Some(budget.clone()),
             std::fs::File::open(&path).unwrap(),
             expected.len() as u64,
             None,
@@ -918,7 +965,7 @@ mod tests {
         let (path, _) = file("dropped", 1024 * 1024);
         for _ in 0..50 {
             let mut body = FileStream::body(
-                budget.clone(),
+                Some(budget.clone()),
                 std::fs::File::open(&path).unwrap(),
                 1024 * 1024,
                 None,

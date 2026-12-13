@@ -23,7 +23,13 @@ pub const IGNORE: &str = "requires fixtures/next-app to be built (npm ci && next
 pub const STREAM_CHUNK: usize = 16 * 1024;
 
 pub fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/next-app")
+    fixture_named("next-app")
+}
+
+pub fn fixture_named(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
 }
 
 pub struct Server {
@@ -37,6 +43,8 @@ pub struct Setup {
     pub limits: Limits,
     pub serve: ServeOptions,
     pub max_request_body: u64,
+    /// The built fixture under `fixtures/` (default `next-app`).
+    pub fixture: &'static str,
 }
 
 impl Default for Setup {
@@ -45,13 +53,15 @@ impl Default for Setup {
             limits: Limits::default(),
             serve: ServeOptions::default(),
             max_request_body: nextrs_server::DEFAULT_MAX_REQUEST_BODY,
+            fixture: "next-app",
         }
     }
 }
 
 impl Server {
     pub async fn start(setup: Setup) -> Self {
-        let info = nextrs_adapter::inspect(&fixture()).expect("fixture is built");
+        let info =
+            nextrs_adapter::inspect(&fixture_named(setup.fixture)).expect("fixture is built");
         let mut config = ExecutorConfig::new(info.project_dir.clone(), info.dist_dir.clone());
         config.limits = setup.limits;
         config.build_route_cache = info.route_cache_files();

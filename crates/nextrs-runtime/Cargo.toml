@@ -75,6 +75,10 @@ socket2 = "0.6"
 multer = "3"
 zeroize = "1"
 
+[build-dependencies]
+# build.rs: the pinned V8 library check.
+sha2.workspace = true
+
 [dev-dependencies]
 criterion.workspace = true
 nextrs-runtime = { path = ".", features = ["fault-injection"] }

@@ -215,8 +215,22 @@ pub(crate) fn node_headers(headers: &HeaderMap) -> JsMap {
     out
 }
 
-/// Node headers back to an HTTP header map (array values repeat).
-pub(crate) fn header_map(headers: &JsMap) -> HeaderMap {
+/// Node headers back to an HTTP header map (array values repeat). `None`
+/// above [`dynamic::MAX_RESPONSE_HEADERS`] header lines: the caller fails
+/// closed rather than pass on a map that silently lost some (RC6-05).
+pub(crate) fn header_map(headers: &JsMap) -> Option<HeaderMap> {
+    let lines: usize = headers
+        .iter()
+        .map(|(_, value)| value.values().count())
+        .sum();
+    if lines > dynamic::MAX_RESPONSE_HEADERS {
+        tracing::warn!(
+            headers = lines,
+            limit = dynamic::MAX_RESPONSE_HEADERS,
+            "the proxy (middleware) produced more headers than NextRS passes on"
+        );
+        return None;
+    }
     let mut map = HeaderMap::new();
     for (name, value) in headers.iter() {
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
@@ -224,11 +238,11 @@ pub(crate) fn header_map(headers: &JsMap) -> HeaderMap {
         };
         for item in value.values() {
             if let Ok(value) = HeaderValue::from_bytes(&latin1_bytes(item)) {
-                map.append(name.clone(), value);
+                map.try_append(name.clone(), value).ok()?;
             }
         }
     }
-    map
+    Some(map)
 }
 
 /// Flattened `(name, value)` pairs (array values repeat).
@@ -1130,6 +1144,22 @@ enum ProxyStep {
     Finish(Outcome, Body),
 }
 
+/// A request body that did not arrive before the request deadline: 408 and
+/// the connection closes, as Node answers a request past its
+/// `requestTimeout`. External rewrites answer it too (`external.rs`).
+pub(crate) fn body_read_timeout() -> Response {
+    let mut response = dynamic::error_response(
+        StatusCode::REQUEST_TIMEOUT,
+        "request-body-timeout",
+        "the request body did not arrive before the request deadline",
+    );
+    response.headers_mut().insert(
+        axum::http::header::CONNECTION,
+        HeaderValue::from_static("close"),
+    );
+    response
+}
+
 /// Buffers a request body for the proxy and the route (next start's
 /// cloneable body). Over the limit: 413, where next start would truncate
 /// both copies silently.
@@ -1139,9 +1169,13 @@ async fn buffer_body(body: Body, limit: u64) -> Result<Bytes, Box<Response>> {
         return Ok(Bytes::new());
     }
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    axum::body::to_bytes(body, limit)
-        .await
-        .map_err(|_| Box::new(dynamic::too_large(limit as u64)))
+    axum::body::to_bytes(body, limit).await.map_err(|error| {
+        Box::new(if crate::serve::is_body_idle(&error) {
+            body_read_timeout()
+        } else {
+            dynamic::too_large(limit as u64)
+        })
+    })
 }
 
 /// [`buffer_body`] with a native buffer budget: each frame's bytes are
@@ -1170,9 +1204,14 @@ async fn buffer_budgeted(
     while let Some(frame) =
         std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
     {
-        let Ok(frame) = frame else {
+        let frame = match frame {
+            Ok(frame) => frame,
+            // The client stopped sending it (the body idle limit).
+            Err(error) if crate::serve::is_body_idle(&error) => {
+                return Err(Box::new(body_read_timeout()));
+            }
             // The client went away or the body was malformed: as `to_bytes`.
-            return Err(Box::new(dynamic::too_large(limit)));
+            Err(_) => return Err(Box::new(dynamic::too_large(limit))),
         };
         let Ok(data) = frame.into_data() else {
             continue;
@@ -1241,21 +1280,37 @@ async fn run_proxy(
     // The body is buffered whole for the proxy and kept for the route.
     let has_body = *method != Method::GET && *method != Method::HEAD;
     let limit = proxy.body_limit.min(state.max_request_body);
-    let bytes = match (&state.native_buffer_budget, has_body) {
-        // With a native buffer budget the body is reserved as it arrives,
-        // and the buffered bytes own the reservation (RE-4.1A).
-        (Some(budget), true) => match buffer_budgeted(body, limit, budget).await {
-            Ok(bytes) => bytes,
-            Err(response) => return ProxyStep::Finish(Outcome::Respond(*response), Body::empty()),
-        },
-        (None, true) => match buffer_body(body, limit).await {
-            Ok(bytes) => bytes,
-            Err(response) => return ProxyStep::Finish(Outcome::Respond(*response), Body::empty()),
-        },
-        (_, false) => {
-            drop(body);
-            Bytes::new()
+    let buffered = async {
+        // Without a configured budget, the proxy's own (RES-02).
+        let budget = state
+            .native_buffer_budget
+            .as_ref()
+            .or(state.proxy_body_budget.as_ref());
+        match (budget, has_body) {
+            // With a native buffer budget the body is reserved as it
+            // arrives, and the buffered bytes own the reservation (RE-4.1A).
+            (Some(budget), true) => buffer_budgeted(body, limit, budget).await,
+            (None, true) => buffer_body(body, limit).await,
+            (_, false) => {
+                drop(body);
+                Ok(Bytes::new())
+            }
         }
+    };
+    // The body is read before any deadline of the executor starts, so it
+    // gets the request deadline of its own: a client that never finishes
+    // its body would otherwise hold the connection (and the buffered
+    // bytes) for as long as it likes. next start bounds it too (Node's
+    // requestTimeout). Dropping the read releases any reservation.
+    let buffered = match executor.limits().request_timeout {
+        Some(deadline) => tokio::time::timeout(deadline, buffered)
+            .await
+            .unwrap_or_else(|_| Err(Box::new(body_read_timeout()))),
+        None => buffered.await,
+    };
+    let bytes = match buffered {
+        Ok(bytes) => bytes,
+        Err(response) => return ProxyStep::Finish(Outcome::Respond(*response), Body::empty()),
     };
     let rest = || {
         if bytes.is_empty() {
@@ -1307,7 +1362,9 @@ async fn run_proxy(
             router.headers_modified = true;
         }
     }
-    let request_headers = header_map(&router.headers);
+    let Some(request_headers) = header_map(&router.headers) else {
+        return ProxyStep::Finish(Outcome::ProxyFailed, rest());
+    };
     let uri: Uri = match raw_url.parse() {
         Ok(uri) => uri,
         Err(_) => return ProxyStep::Finish(Outcome::ProxyFailed, rest()),
@@ -1535,9 +1592,15 @@ fn proxy_pathname(router: &Router<'_>) -> String {
 /// router-server for a proxy body response: `resHeaders`, then the body
 /// with the proxy's status.
 fn direct_response(router: &Router<'_>, status: u16, body: Body) -> Response {
+    let Some(headers) = header_map(&router.res_headers) else {
+        return dynamic::error_response(
+            StatusCode::BAD_GATEWAY,
+            "too-many-response-headers",
+            "the response had more headers than the server sends",
+        );
+    };
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-    let headers = header_map(&router.res_headers);
     *response.headers_mut() = headers;
     response
 }
@@ -1548,5 +1611,35 @@ fn init_protocol(headers: &JsMap) -> &'static str {
     match headers.get("x-forwarded-proto") {
         Some(value) if value.values().any(|v| v.contains("https")) => "https",
         _ => "http",
+    }
+}
+
+#[cfg(test)]
+mod header_limit_tests {
+    use super::*;
+    use crate::routing::query::Value;
+
+    /// A proxy (middleware) result with more header lines than NextRS
+    /// passes on is refused whole, never passed on with some silently
+    /// dropped (RC6-05).
+    #[test]
+    fn header_maps_fail_closed_above_the_limit() {
+        let mut headers = JsMap::new();
+        headers.insert("set-cookie", Value::from("session=1"));
+        headers.insert("content-security-policy", Value::from("default-src 'self'"));
+        let map = header_map(&headers).expect("under the limit");
+        assert_eq!(map.len(), 2);
+        // Exactly at the limit: kept, every line.
+        let mut at_limit = JsMap::new();
+        for i in 0..dynamic::MAX_RESPONSE_HEADERS {
+            at_limit.insert(format!("x-h{i}"), Value::from("v"));
+        }
+        assert_eq!(
+            header_map(&at_limit).unwrap().len(),
+            dynamic::MAX_RESPONSE_HEADERS
+        );
+        // One more line, wherever the security headers are: refused.
+        at_limit.insert("set-cookie", Value::from("session=1"));
+        assert!(header_map(&at_limit).is_none());
     }
 }

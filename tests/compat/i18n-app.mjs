@@ -8,7 +8,8 @@
 // and /api paths are not routed under a locale. Compared with next start
 // and asserted (expected values recorded from next start 16.4.6).
 //
-//   node tests/compat/i18n-app.mjs --baseline URL --candidate URL [--variant default|domains|base-path-slash] [--json out.json] [--only a,b]
+//   node tests/compat/i18n-app.mjs --baseline URL --candidate URL [--variant default|domains|base-path-slash|single-locale] [--json out.json] [--only a,b]
+import http from "node:http";
 import { observe, parseArgs, runScenarios } from "./routing-lib.mjs";
 
 const args = parseArgs();
@@ -73,6 +74,13 @@ if (variant === "default") {
   add("app-dynamic-rsc-other-locale", { path: "/fr/blog/x", headers: { rsc: "1" } }, () => null);
   // App Router route handlers.
   add("app-handler", "/app-api", (o) => all(status(o, 200), is(json(o)?.router === "app", "handler")));
+  // Internal query keys (nxtP*, nxtI*) sent by a client are not params:
+  // an App page, a localized Pages route and an App route handler. (Next
+  // routes /<locale>/app-api/7 to the Pages catch-all, so the handler is
+  // probed without a locale.)
+  add("internal-param-app-page", { path: "/blog/x?nxtPslug=evil&nxtIslug=evil", headers: { "x-user": "u-1" } }, (o) => all(status(o, 200), is(o.body.info === "x|u-1", `info ${o.body.info}`)));
+  add("internal-param-pages-locale", "/fr/blog/x?nxtPslug=evil&nxtPsection=evil", section("fr", "x"));
+  add("internal-param-app-handler", "/app-api/7?nxtPid=999&nxtIid=998", (o) => all(status(o, 200), is(json(o)?.id === "7", `id ${json(o)?.id}`)));
   add("app-handler-default-prefix", "/en/app-api", (o) => all(status(o, 200), is(json(o)?.url === "/app-api", "url")));
   add("app-handler-other-locale", "/fr/app-api", notFound);
   add("app-static-handler", "/static-handler", (o) => status(o, 200));
@@ -180,6 +188,102 @@ if (variant === "base-path-slash") {
     },
     expect: (o) => all(status(o, 200), is(json(o)?.pageProps?.locale === "fr", "data locale")),
   };
+}
+
+if (variant === "single-locale") {
+  // Next.js advisory CVE-2026-64642 concerns the proxy in App Router builds
+  // with a single locale. NextRS implements locale routing itself, so a
+  // request battery is compared with next start here. No anonymous variant
+  // of a /secret-* path may serve the secret, whatever the encoding,
+  // prefix, data or RSC form; a variant may be redirected, not found, or
+  // served by another (non-secret) route, as next start does. The whole
+  // response body is searched, RSC payloads included (observe summarizes
+  // those), and an RSC request's _rsc redirect is followed.
+  const bodyText = (base, { path, headers = {} }) =>
+    new Promise((resolve, reject) => {
+      const url = new URL(base);
+      const req = http.request({ host: url.hostname, port: url.port, path, headers, agent: false }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve(Buffer.concat(chunks).toString("latin1")));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  let buildId;
+  const id = async (base) => {
+    const html = await (await fetch(`${base}/pages-ssr`)).text();
+    const found = /"buildId":"([^"]+)"/.exec(html)?.[1];
+    if (!found) throw new Error("no buildId in /pages-ssr: the data-route probes would test nothing");
+    return found;
+  };
+  const probe = (name, request, expect) => {
+    scenarios[name] = {
+      kind: "compare",
+      run: async (base) => {
+        buildId ??= await id(base);
+        let r = typeof request === "function" ? request(buildId) : request;
+        let o = await observe(base, { ...r, raw: true });
+        // Next answers an RSC request without _rsc with a redirect to the
+        // URL that has it: follow it once, with the same headers.
+        if (r.headers?.rsc && o.status === 307 && /[?&]_rsc/.test(o.headers.location ?? "")) {
+          r = { ...r, path: new URL(o.headers.location, base).pathname + new URL(o.headers.location, base).search };
+          o = await observe(base, { ...r, raw: true });
+          o.followedRsc = true;
+        }
+        const text = await bodyText(base, r);
+        o.leaked = text.includes("top-secret");
+        // Page props in a data (JSON) response; an HTML page embeds its own
+        // in __NEXT_DATA__, which the leak check already covers.
+        o.pageProps = /json/.test(o.headers["content-type"] ?? "") && text.includes('"pageProps"');
+        return o;
+      },
+      expect,
+    };
+  };
+  const protectedAnon = (o) =>
+    all(
+      is(o.leaked === false, "the secret was served"),
+      is(o.pageProps === false || o.status !== 200, "a data route returned page props"),
+      is([200, 307, 308, 404].includes(o.status), `status ${o.status}`),
+      is(!(o.status === 200 && /^secret/.test(o.body?.title ?? "")), `secret page ${o.body?.title} rendered`),
+    );
+  const rsc = { rsc: "1" };
+  const prefetch = { rsc: "1", "next-router-prefetch": "1", "next-router-segment-prefetch": "/_tree" };
+  for (const [name, path, headers] of [
+    ["sl-app", "/secret-app"],
+    ["sl-app-default-prefix", "/en/secret-app"],
+    ["sl-app-upper-locale", "/EN/secret-app"],
+    ["sl-app-dot-segment", "/en/./secret-app"],
+    ["sl-app-encoded-locale", "/%65n/secret-app"],
+    ["sl-app-encoded-path", "/%73ecret-app"],
+    ["sl-app-trailing-slash", "/en/secret-app/"],
+    ["sl-app-item", "/secret-app/1"],
+    ["sl-app-item-default-prefix", "/en/secret-app/1"],
+    ["sl-app-item-encoded", "/en/%73ecret-app/1"],
+    ["sl-app-item-param-injection", "/secret-app/1?nxtPid=2"],
+    ["sl-app-rsc", "/secret-app", rsc],
+    ["sl-app-rsc-default-prefix", "/en/secret-app", rsc],
+    ["sl-app-item-rsc", "/en/secret-app/1", rsc],
+    ["sl-app-prefetch-segment", "/secret-app", prefetch],
+    ["sl-app-data-header", "/secret-app", { "x-nextjs-data": "1" }],
+    ["sl-pages", "/secret-pages"],
+    ["sl-pages-default-prefix", "/en/secret-pages"],
+  ]) {
+    probe(name, { path, headers }, protectedAnon);
+  }
+  probe("sl-pages-data", (b) => ({ path: `/_next/data/${b}/secret-pages.json`, headers: { "x-nextjs-data": "1" } }), protectedAnon);
+  probe("sl-pages-data-locale", (b) => ({ path: `/_next/data/${b}/en/secret-pages.json`, headers: { "x-nextjs-data": "1" } }), protectedAnon);
+  probe("sl-app-data-route", (b) => ({ path: `/_next/data/${b}/en/secret-app.json`, headers: { "x-nextjs-data": "1" } }), protectedAnon);
+  // Controls: the routes exist and the session opens them.
+  probe("sl-app-session", { path: "/secret-app", headers: { cookie: "session=1" } }, (o) => all(status(o, 200), title(o, "secret-app")));
+  probe("sl-app-item-session", { path: "/secret-app/1", headers: { cookie: "session=1" } }, (o) => all(status(o, 200), title(o, "secret-app-item")));
+  probe("sl-app-item-param-injection-session", { path: "/secret-app/1?nxtPid=2&nxtIid=2", headers: { cookie: "session=1" } }, (o) => all(status(o, 200), is(o.body?.info === "top-secret|1", `info ${o.body?.info}`)));
+  probe("sl-app-rsc-session", { path: "/secret-app", headers: { rsc: "1", cookie: "session=1" } }, (o) => all(is(o.followedRsc === true, "no _rsc redirect followed"), is(o.leaked === true, "control: the RSC payload carries the secret")));
+  probe("sl-pages-data-session", (b) => ({ path: `/_next/data/${b}/secret-pages.json`, headers: { "x-nextjs-data": "1", cookie: "session=1" } }), (o) => all(status(o, 200), is(o.pageProps === true, "control: the data route returns page props")));
+  probe("sl-pages-session", { path: "/secret-pages", headers: { cookie: "session=1" } }, (o) => all(status(o, 200), is(o.leaked === true, "control: the secret page renders")));
+  add("sl-root", "/", (o) => all(status(o, 200), title(o, "app-home")));
+  add("sl-root-locale", "/en", (o) => all(status(o, 200), title(o, "app-home")));
 }
 
 const failures = await runScenarios(`i18n-app-${variant}`, scenarios, { baseline: args.baseline, candidate: args.candidate, json: args.json, only });

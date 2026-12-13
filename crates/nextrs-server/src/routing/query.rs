@@ -173,6 +173,56 @@ pub fn parse_search(search: &str) -> JsMap {
     )
 }
 
+/// Next's `filterInternalQuery` key test: `nxtP<param>` and `nxtI<param>`
+/// carry route params between Next's own routing layers. A client's
+/// copies must never reach a route module: outside a server that sets
+/// `isWrappedByNextServer` (as NextRS does not), Next's `prepare()` reads
+/// them as the route's params (`normalizeQueryParams`), so a request for
+/// `/blog/public?nxtPslug=secret` would render `secret` after the proxy
+/// authorized `/blog/public`. next start removes them (it is wrapped).
+pub fn is_internal_query_key(key: &str) -> bool {
+    const PREFIXES: [&str; 2] = ["nxtP", "nxtI"];
+    PREFIXES
+        .iter()
+        .any(|prefix| key.len() > prefix.len() && key.starts_with(prefix))
+}
+
+/// Removes the pairs whose decoded key is internal
+/// ([`is_internal_query_key`]) from a raw query string (without `?`),
+/// keeping every other pair byte for byte. `None` when there is nothing
+/// to remove. Keys are decoded as `URLSearchParams` decodes them (what
+/// Next parses `req.url` with), so `%6ExtPslug` counts too.
+pub fn strip_internal_query(search: &str) -> Option<String> {
+    let internal = |pair: &str| {
+        url::form_urlencoded::parse(pair.as_bytes())
+            .next()
+            .is_some_and(|(key, _)| is_internal_query_key(&key))
+    };
+    if !search.split('&').any(internal) {
+        return None;
+    }
+    Some(
+        search
+            .split('&')
+            .filter(|pair| !internal(pair))
+            .collect::<Vec<_>>()
+            .join("&"),
+    )
+}
+
+/// A request target (`path?query`) without its internal query pairs
+/// ([`strip_internal_query`]); an emptied query loses its `?`.
+pub fn without_internal_query(target: &str) -> std::borrow::Cow<'_, str> {
+    let Some((path, search)) = target.split_once('?') else {
+        return target.into();
+    };
+    match strip_internal_query(search) {
+        None => target.into(),
+        Some(rest) if rest.is_empty() => path.to_owned().into(),
+        Some(rest) => format!("{path}?{rest}").into(),
+    }
+}
+
 /// `urlQueryToSearchParams(query).toString()`: the
 /// `application/x-www-form-urlencoded` serialization.
 pub fn url_query_to_search_params(query: &JsMap) -> String {
@@ -345,6 +395,60 @@ mod tests {
         assert_eq!(q.get("a"), Some(&Value::Arr(vec!["1".into(), "3".into()])));
         assert_eq!(q.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(q.get("c"), Some(&Value::Str("  ".into())));
+    }
+
+    #[test]
+    fn internal_query_keys_match_next_filter_internal_query() {
+        for key in ["nxtPslug", "nxtPid", "nxtImember", "nxtP0", "nxtP nxtP"] {
+            assert!(is_internal_query_key(key), "{key}");
+        }
+        // The bare prefixes and other spellings are ordinary keys, as in
+        // Next (`key !== prefix && key.startsWith(prefix)`).
+        for key in ["nxtP", "nxtI", "nxtp", "NXTPslug", "xnxtPslug", "slug", ""] {
+            assert!(!is_internal_query_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn internal_query_pairs_are_removed_and_the_rest_kept_verbatim() {
+        assert_eq!(strip_internal_query("a=1&b=%20+"), None);
+        assert_eq!(strip_internal_query(""), None);
+        assert_eq!(strip_internal_query("nxtPslug=secret").as_deref(), Some(""));
+        assert_eq!(
+            strip_internal_query("a=%2F&nxtPslug=secret&b=c+d&nxtImember=x&nxtP=keep").as_deref(),
+            Some("a=%2F&b=c+d&nxtP=keep")
+        );
+        // Encoded keys are decoded first, as URLSearchParams does.
+        assert_eq!(
+            strip_internal_query("%6ExtPslug=secret&ok=1").as_deref(),
+            Some("ok=1")
+        );
+        assert_eq!(
+            strip_internal_query("nxt%50slug=s&nxtPslug").as_deref(),
+            Some("")
+        );
+        assert_eq!(strip_internal_query("x&&nxtPa=1&").as_deref(), Some("x&&"));
+    }
+
+    #[test]
+    fn request_targets_lose_internal_query_pairs() {
+        assert_eq!(without_internal_query("/blog/public"), "/blog/public");
+        assert_eq!(
+            without_internal_query("/blog/public?a=1"),
+            "/blog/public?a=1"
+        );
+        assert_eq!(
+            without_internal_query("/blog/public?nxtPslug=secret"),
+            "/blog/public"
+        );
+        assert_eq!(
+            without_internal_query("/x/public?nxtPsection=sec&nxtPslug=secret&q=1"),
+            "/x/public?q=1"
+        );
+        assert!(matches!(
+            without_internal_query("/a?b=1"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]

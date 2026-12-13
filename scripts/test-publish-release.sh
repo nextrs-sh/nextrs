@@ -9,6 +9,9 @@ cd "$(dirname "$0")/.."
 script=scripts/publish-release.sh
 
 tmp=$(mktemp -d)
+# A fixture pin: the tests must not depend on the real pin.env's state.
+export V8_PIN_FILE="$tmp/pin.env"
+printf 'ARCHIVE_SHA256=%064d\n' 7 >"$V8_PIN_FILE"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 for tool in gh npm; do
@@ -73,7 +76,8 @@ make_dist() {
   echo "archive $v" > "$d/$a.tar.gz"
   (cd "$d" && sha256sum "$a.tar.gz" > "$a.tar.gz.sha256")
   local asha; asha=$(cut -d' ' -f1 "$d/$a.tar.gz.sha256")
-  printf '{"version":"%s","prerelease":%s,"archive_sha256":"%s"}\n' "$v" "$pre" "$asha" > "$d/$a.manifest.json"
+  local v8; v8=$(sed -n 's/^ARCHIVE_SHA256=//p' "$V8_PIN_FILE")
+  printf '{"version":"%s","prerelease":%s,"archive_sha256":"%s","v8_library_sha256":"%s"}\n' "$v" "$pre" "$asha" "$v8" > "$d/$a.manifest.json"
   echo "tarball $v" > "$d/npm/nextrs-cli-$v.tgz"
   (cd "$d/npm" && sha256sum "nextrs-cli-$v.tgz" > "nextrs-cli-$v.tgz.sha256")
   local tsha; tsha=$(cut -d' ' -f1 "$d/npm/nextrs-cli-$v.tgz.sha256")
@@ -136,8 +140,18 @@ expect_fail "artifacts of another version are refused" "missing" "$script" verif
 fresh "$v"; other=$(printf '%064d' 0)
 node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); j.archive_sha256=process.argv[2]; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/npm/nextrs-cli-$v.npm.json" "$other"
 expect_fail "tarball packed from another archive is refused" "not packed from this archive" "$script" npm "$v" --dist "$tmp/d" --dry-run
+fresh "$v"; node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); j.v8_library_sha256=null; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/nextrs-v$v-linux-x86_64.manifest.json"
+expect_fail "a binary without the pinned V8 library is refused" "not the pinned V8 library" "$script" verify "$v" --dist "$tmp/d"
+fresh "$v"; node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); j.v8_library_sha256=process.argv[2]; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/nextrs-v$v-linux-x86_64.manifest.json" "$(printf '%064d' 1)"
+expect_fail "a binary linked with another V8 library is refused" "not the pinned V8 library" "$script" npm "$v" --dist "$tmp/d" --dry-run
 fresh "$v"; node -e 'const f=process.argv[1], j=JSON.parse(require("fs").readFileSync(f,"utf8")); delete j.integrity; require("fs").writeFileSync(f, JSON.stringify(j))' "$tmp/d/npm/nextrs-cli-$v.npm.json"
 expect_fail "npm metadata without integrity is refused" "no sha512 integrity" "$script" npm "$v" --dist "$tmp/d" --dry-run
+fresh "$v"
+good_archive=$(sha256sum "$tmp/d/nextrs-v$v-linux-x86_64.tar.gz" | cut -d' ' -f1)
+good_tarball=$(sha256sum "$tmp/d/npm/nextrs-cli-$v.tgz" | cut -d' ' -f1)
+expect_out "the build job's hashes are accepted" "verified: v$v (prerelease, npm next)" env EXPECT_ARCHIVE_SHA256="$good_archive" EXPECT_TARBALL_SHA256="$good_tarball" "$script" verify "$v" --dist "$tmp/d"
+expect_fail "an archive other than the build job's is refused" "not the archive the build job made" env EXPECT_ARCHIVE_SHA256="$(printf '0%.0s' $(seq 64))" "$script" verify "$v" --dist "$tmp/d"
+expect_fail "a tarball other than the build job's is refused" "not the tarball the build job made" env EXPECT_TARBALL_SHA256="$(printf '0%.0s' $(seq 64))" "$script" verify "$v" --dist "$tmp/d"
 expect_fail "unknown command is refused" "unknown command" "$script" release "$v"
 expect_fail "unknown option is refused" "unknown option" "$script" npm "$v" --tag latest
 

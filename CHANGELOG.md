@@ -6,6 +6,91 @@ known limitations and checksums, are on
 [GitHub Releases](https://github.com/nextrs-sh/nextrs/releases); the notes
 of rc.2 and later are also in [`release/`](release/README.md).
 
+## 0.1.0-rc.6
+
+Notes: [`release/v0.1.0-rc.6-release-notes.md`](release/v0.1.0-rc.6-release-notes.md).
+"Security and Production Resilience". An experimental prerelease, like
+every version so far. **Defaults changed:** forwarded headers are removed
+unless they come from `--trusted-proxy`, and V8 heaps follow a container's
+memory limit. Read [`docs/upgrading.md`](docs/upgrading.md) before
+upgrading.
+
+### Security
+
+- Fixes for the vulnerabilities described in the advisories published with
+  this release: [GHSA-5f9r-r83x-63j8](https://github.com/nextrs-sh/nextrs/security/advisories/GHSA-5f9r-r83x-63j8), [GHSA-4hfq-35mp-grf2](https://github.com/nextrs-sh/nextrs/security/advisories/GHSA-4hfq-35mp-grf2), [GHSA-w8pv-c429-58rm](https://github.com/nextrs-sh/nextrs/security/advisories/GHSA-w8pv-c429-58rm), [GHSA-5xw7-x7c2-p2hq](https://github.com/nextrs-sh/nextrs/security/advisories/GHSA-5xw7-x7c2-p2hq),
+  [GHSA-qqgh-7xxm-8h7w](https://github.com/nextrs-sh/nextrs/security/advisories/GHSA-qqgh-7xxm-8h7w). Upgrade every deployment.
+- **Forwarded headers are trusted only from `--trusted-proxy`.**
+  `X-Forwarded-*`, `Forwarded`, `X-Real-IP` and the client-address headers
+  CDNs set are removed from every other connection, and the first request
+  that had any logs a warning. `--pass-forwarded-headers` keeps rc.5's
+  behaviour ([reverse proxies](docs/configuration.md#reverse-proxies)).
+- **Unsupported features need explicit acknowledgments.** With
+  `--allow-unsupported`, edge-runtime middleware also needs
+  `--skip-middleware`, and `skipProxyUrlNormalize` with a proxy needs
+  `--ignore-skip-proxy-url-normalize`.
+- **`--v8-flags` is checked:** heap and garbage-collector tuning flags are
+  accepted, other flags need `--allow-unsafe-v8-flags`, and flags that
+  expose engine internals, remove WebAssembly bounds checks or fix the hash
+  seed are refused.
+- The V8 library is built from source with a seeded array-index hash, and
+  the build refuses any library other than the pinned one.
+- `crypto.pbkdf2` work per call is limited (`ERR_NEXTRS_CRYPTO_LIMIT`), and
+  `Function.prototype.call`, `apply` and `bind` cannot be replaced by
+  assignment.
+- A rewrite to another origin that the network policy refuses answers a
+  fixed text; the reason and the origin go to the log. Image warnings omit
+  query strings.
+
+### Changed
+
+- **V8 heaps follow a container's memory limit** by default (as
+  `--js-heap-limit auto`), and a limit too small for the isolates' minimum
+  heaps refuses to start with the figures. `--profile performance` keeps
+  V8's own sizing.
+- Under a container limit, the image budgets default to a quarter, an
+  eighth and a sixteenth of it.
+- `--cache-max-memory` counts entry keys and the bookkeeping of evicted
+  pages.
+- Request bodies read for the proxy or a rewrite to another origin answer
+  `408` after `--request-timeout`; a new `--request-body-idle-timeout`
+  (30 s) fails a stalled body; proxy-buffered bodies share a bound without
+  `--native-buffer-budget`.
+- Static files above 4 MiB stream. More than 2,048 response header lines
+  answer `502`.
+- A cancelled request counts against its isolate until its JavaScript
+  settles; a request whose client left before it started is not run.
+- An isolate blocked in native code is replaced 30 s after its
+  termination, and shutdown no longer waits for it.
+- The metrics listener accepts at most 16 connections and has deadlines.
+- Invalid durations are start errors.
+- `nextrs doctor` accepts every `nextrs start` option and checks container
+  memory sizing (`--container-memory`), the sum of the memory budgets,
+  `--v8-flags`, the metrics address, network exceptions, the
+  acknowledgments and trusted-proxy reachability.
+
+### Fixed
+
+- Request targets with raw non-ASCII bytes answer `400`, and dotfiles under
+  `public/` are not served, as `next start` does.
+- Template-path parameters follow `next start`.
+- A Pages Router edge route's `501` names `export const config`.
+- A scaled JPEG transformation reserves, against `--image-memory-budget`,
+  the coefficient rows its decoder may queue; it could use more than it
+  reserved.
+
+### Documentation
+
+- A security model in the README, a new [upgrading guide](docs/upgrading.md),
+  a threat model, and the reverse-proxy and container-sizing sections of
+  the deployment guide.
+
+### Tests and CI
+
+- Regression tests for each fixed vulnerability; a weekly dependency audit
+  and Dependabot for GitHub Actions; the release workflow verifies the V8
+  library, the packages and the artifacts against the build job's hashes.
+
 ## 0.1.0-rc.5
 
 Notes: [`release/v0.1.0-rc.5-release-notes.md`](release/v0.1.0-rc.5-release-notes.md).

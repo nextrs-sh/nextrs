@@ -90,6 +90,13 @@ exports.handler = async (req, res) => {
     case "panic":
       globalThis.__nextrsFault("panic");
       return new Promise(() => {});
+    // Blocks the isolate thread in Rust for x-delay ms (fault-injection
+    // builds): termination cannot interrupt it.
+    case "block-native":
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.write(`${globalThis.__isolateId};`);
+      globalThis.__nextrsFault(`block-native:${Number(req.headers["x-delay"] ?? 2000)}`);
+      return res.end("unblocked");
     case "drop-responses":
       res.write("before");
       await new Promise((resolve) => setTimeout(resolve, 5));

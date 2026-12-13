@@ -298,6 +298,87 @@ scenarios["fallback-blocking-new"] = {
       is(o.same, "the second request is the stored page"),
     ),
 };
+// CVE-2026-94484 / CVE-2026-94543 class: NextRS selects stored SSG/ISR
+// entries natively, so a crafted first request must not make a page store
+// (or serve) another path's content. Each crafted form gets fresh slugs A
+// and B; afterwards clean requests for A, B and A's data route must show
+// their own slug. Compared with next start and asserted.
+scenarios["isr-poisoning-fallback-blocking"] = {
+  kind: "compare",
+  run: async (base) => {
+    const slugOf = async (p, init = {}) => {
+      const response = await fetch(`${base}${p}`, { redirect: "manual", ...init });
+      const text = await response.text();
+      let slug = /id="slug">([^<]*)</.exec(text)?.[1] ?? null;
+      if (slug === null && text.startsWith("{")) slug = JSON.parse(text)?.pageProps?.slug ?? null;
+      return { status: response.status, slug };
+    };
+    const forms = {
+      "query-param": (a, b) => [page(`/fallback-blocking/${a}?slug=${b}`)],
+      "internal-param": (a, b) => [page(`/fallback-blocking/${a}?nxtPslug=${b}`)],
+      "data-route-query": (a, b) => [data(`/fallback-blocking/${a}.json?slug=${b}`), { headers: { "x-nextjs-data": "1" } }],
+      "data-route-first": (a) => [data(`/fallback-blocking/${a}.json`), { headers: { "x-nextjs-data": "1" } }],
+      "encoded-slash": (a, b) => [page(`/fallback-blocking/${a}%2F${b}`)],
+      head: (a) => [page(`/fallback-blocking/${a}`), { method: "HEAD" }],
+    };
+    const out = {};
+    for (const [form, craft] of Object.entries(forms)) {
+      const a = `pz-${form}-a-${ns}`;
+      const b = `pz-${form}-b-${ns}`;
+      const [p, init] = craft(a, b);
+      const crafted = await slugOf(p, init);
+      out[form] = {
+        crafted: { status: crafted.status, slug: crafted.slug?.replace(ns, "NS") ?? null },
+        a: (await slugOf(page(`/fallback-blocking/${a}`))).slug === a,
+        b: (await slugOf(page(`/fallback-blocking/${b}`))).slug === b,
+        aData: (await slugOf(data(`/fallback-blocking/${a}.json`), { headers: { "x-nextjs-data": "1" } })).slug === a,
+      };
+    }
+    return out;
+  },
+  expect: (o) => {
+    const wrong = Object.entries(o).filter(([, r]) => !(r.a && r.b && r.aData)).map(([form]) => form);
+    return wrong.length ? `another path's content after: ${wrong.join(", ")}` : null;
+  },
+};
+// The route template spelled out (%5Bslug%5D) with a slug query: next start
+// renders the param from the path ([slug]), not from the query. NextRS took
+// it from the query up to rc.5 (ADV-06-b); compared and asserted since.
+scenarios["isr-poisoning-template-path"] = {
+  kind: "compare",
+  run: async (base) => {
+    const slugOf = async (p, init = {}) => {
+      const response = await fetch(`${base}${p}`, { redirect: "manual", ...init });
+      const text = await response.text();
+      let slug = /id="slug">([^<]*)</.exec(text)?.[1] ?? null;
+      if (slug === null && text.startsWith("{")) slug = JSON.parse(text)?.pageProps?.slug ?? null;
+      return { status: response.status, slug };
+    };
+    const forms = {
+      "encoded-template": (a, b) => [page(`/fallback-blocking/%5Bslug%5D?slug=${b}&nxtPslug=${a}`)],
+      "encoded-template-plain-query": (a, b) => [page(`/fallback-blocking/%5Bslug%5D?slug=${b}`)],
+      "raw-template": (a, b) => [page(`/fallback-blocking/[slug]?slug=${b}`)],
+    };
+    const out = {};
+    for (const [form, craft] of Object.entries(forms)) {
+      const a = `pz-${form}-a-${ns}`;
+      const b = `pz-${form}-b-${ns}`;
+      const [p, init] = craft(a, b);
+      const crafted = await slugOf(p, init);
+      out[form] = {
+        crafted: { status: crafted.status, slug: crafted.slug?.replace(ns, "NS") ?? null },
+        a: (await slugOf(page(`/fallback-blocking/${a}`))).slug === a,
+        b: (await slugOf(page(`/fallback-blocking/${b}`))).slug === b,
+        aData: (await slugOf(data(`/fallback-blocking/${a}.json`), { headers: { "x-nextjs-data": "1" } })).slug === a,
+      };
+    }
+    return out;
+  },
+  expect: (o) => {
+    const wrong = Object.entries(o).filter(([, r]) => !(r.a && r.b && r.aData)).map(([form]) => form);
+    return wrong.length ? `another path's content after: ${wrong.join(", ")}` : null;
+  },
+};
 add("fallback-blocking-missing", page("/fallback-blocking/missing"), notFoundPage);
 add("fallback-blocking-redirect", page("/fallback-blocking/moved"), (o) => all(status(o, 307), is(o.headers.location === `${prefix}/posts/alpha`, "location")));
 

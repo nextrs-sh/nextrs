@@ -786,9 +786,11 @@
       let controller = null;
       let body = null;
       let closed = false;
+      let detachTimer = null;
       const close = () => {
         if (closed) return;
         closed = true;
+        if (detachTimer !== null) clearTimeout(detachTimer);
         ops.op_nextrs_fetch_close(id);
         signal.removeEventListener("abort", onAbort);
         scope?.fetches?.delete(entry);
@@ -811,7 +813,14 @@
       signal.addEventListener("abort", onAbort, { once: true });
       let pulled = false;
       const entry = { abort, unread: () => phase === "body" && !pulled };
-      if (scope) (scope.fetches ??= new Set()).add(entry);
+      if (scope?.detachUntil != null) {
+        // Started by the still-running JavaScript of a cancelled request
+        // (03_server.js): ended when that request's grace ends, as its
+        // other fetches are. Only while that work is unsettled: a timer a
+        // module set up during some request runs in that request's context
+        // for ever, and its later fetches are not the request's.
+        detachTimer = setTimeout(() => abort(new DOMException("The request that started this fetch ended too long ago", "AbortError")), Math.max(0, scope.detachUntil - Date.now()));
+      } else if (scope) (scope.fetches ??= new Set()).add(entry);
       if (stream) upload(id, stream, abort);
 
       ops.op_nextrs_fetch_head(id).then(

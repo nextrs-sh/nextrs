@@ -321,9 +321,32 @@ pub(crate) fn max_age(cache_control: Option<&str>) -> u64 {
 pub(crate) fn internal_request(href: &str) -> Option<axum::http::Request<Body>> {
     axum::http::Request::builder()
         .method("GET")
-        .uri(href)
+        .uri(encode_href(href).as_ref())
         .body(Body::empty())
         .ok()
+}
+
+/// A local source's href (the decoded `url` parameter) as a request
+/// target: bytes outside URI characters (non-ASCII, controls, space and
+/// `"<>\\^`{|}`) percent-encoded, as a browser sends them. Routing then sees
+/// the source as it sees any request (rules match encoded pathnames, and the
+/// main listener refuses raw non-ASCII targets as Node does); file lookup
+/// decodes them as before. `%` is kept, so existing escapes keep their
+/// meaning.
+fn encode_href(href: &str) -> std::borrow::Cow<'_, str> {
+    let keep = |b: u8| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b);
+    if href.bytes().all(keep) {
+        return std::borrow::Cow::Borrowed(href);
+    }
+    let mut out = String::with_capacity(href.len() + 16);
+    for b in href.bytes() {
+        if keep(b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 pub(crate) fn status_text(status: u16) -> StatusCode {
@@ -333,6 +356,17 @@ pub(crate) fn status_text(status: u16) -> StatusCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_hrefs_are_encoded_request_targets() {
+        assert_eq!(encode_href("/a/b.png?w=1"), "/a/b.png?w=1");
+        assert_eq!(encode_href("/caf\u{e9}.png"), "/caf%C3%A9.png");
+        assert_eq!(encode_href("/\u{17f}.png"), "/%C5%BF.png");
+        assert_eq!(encode_href("/a b\t\"<>.png"), "/a%20b%09%22%3C%3E.png");
+        assert_eq!(encode_href("/100%25.png"), "/100%25.png");
+        let request = internal_request("/caf\u{e9}.png").unwrap();
+        assert_eq!(request.uri().path(), "/caf%C3%A9.png");
+    }
 
     #[test]
     fn max_age_like_next() {

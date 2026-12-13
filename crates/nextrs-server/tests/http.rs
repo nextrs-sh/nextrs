@@ -395,11 +395,25 @@ async fn refuses_to_start_on_unsupported_features() {
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("server started although middleware cannot run"),
     }
+    // RT-08: --allow-unsupported alone does not skip edge middleware (it
+    // would serve every request without the middleware's checks).
     let allowed = ServerOptions {
         allow_unsupported: true,
         ..ServerOptions::default()
     };
-    assert!(nextrs_server::app(&info, &allowed).await.is_ok());
+    match nextrs_server::app(&info, &allowed).await {
+        Err(StartError::MiddlewareSkipped(diagnostics)) => {
+            assert!(diagnostics.iter().all(|d| d.code == "middleware"));
+        }
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("middleware skipped without --skip-middleware"),
+    }
+    let acknowledged = ServerOptions {
+        allow_unsupported: true,
+        skip_middleware: true,
+        ..ServerOptions::default()
+    };
+    assert!(nextrs_server::app(&info, &acknowledged).await.is_ok());
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -514,6 +528,7 @@ async fn an_edge_route_501_names_the_edge_runtime() {
     let body = String::from_utf8(body).unwrap();
     assert!(body.contains("edge runtime"), "{body}");
     assert!(!body.contains("--js-runtime"), "{body}");
+    assert!(body.contains("export const runtime = 'edge'"), "{body}");
     // Other routes keep the executor advice.
     let (response, body) = get(&app, "/dynamic").await;
     assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
@@ -698,6 +713,9 @@ async fn a_pages_edge_api_route_is_an_edge_route() {
     let body = String::from_utf8(body).unwrap();
     assert!(body.contains("edge runtime"), "{body}");
     assert!(!body.contains("--js-runtime"), "{body}");
+    // The Pages Router's declaration, not the App Router's (#80).
+    assert!(body.contains("export const config"), "{body}");
+    assert!(!body.contains("export const runtime"), "{body}");
     // The Node.js API route keeps the executor advice.
     let (response, body) = get(&app, "/api/user/1").await;
     assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
@@ -707,4 +725,26 @@ async fn a_pages_edge_api_route_is_an_edge_route() {
             .contains("--js-runtime embedded-v8")
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// next start (Node's parser) answers 400 to a request target with raw
+// non-ASCII bytes; NextRS routed it. Percent-encoded, the same path is
+// routed as before.
+#[tokio::test]
+async fn raw_non_ascii_request_targets_are_refused_as_node_does() {
+    let app = app_for("next-16.4.3-default").await;
+    for target in ["/\u{663}", "/s\u{17f}cret", "/?q=\u{e9}"] {
+        let uri = axum::http::Uri::try_from(target.as_bytes()).expect("http accepts UTF-8 targets");
+        let (response, _) = send(&app, Request::get(uri).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{target}");
+        assert_eq!(
+            header(&response, "x-nextrs-error"),
+            Some("invalid-request-target")
+        );
+        assert_eq!(header(&response, "connection"), Some("close"));
+    }
+    let (response, _) = get(&app, "/%D9%A3").await;
+    assert_ne!(response.status(), StatusCode::BAD_REQUEST);
+    let (response, _) = get(&app, "/").await;
+    assert_eq!(response.status(), StatusCode::OK);
 }

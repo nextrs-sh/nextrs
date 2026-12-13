@@ -56,7 +56,7 @@
       "env": { "NODE_ENV": "production" }
     },
     "nextrs": {
-      "description": "NextRS serving the same standalone directory; environment exposed explicitly, outbound fetch limited to the API",
+      "description": "NextRS serving the same standalone directory; environment exposed explicitly, outbound fetch limited to the API; forwarded headers passed through for parity with the official server",
       "args": [
         "start",
         "{standaloneDir}",
@@ -65,7 +65,8 @@
         "--isolates", "{isolates}",
         "--net-allow", "http://127.0.0.1:{apiPort}",
         "--net-allow-addr", "127.0.0.1",
-        "--metrics-addr", "127.0.0.1:{metricsPort}"
+        "--metrics-addr", "127.0.0.1:{metricsPort}",
+        "--pass-forwarded-headers"
       ]
     }
   },

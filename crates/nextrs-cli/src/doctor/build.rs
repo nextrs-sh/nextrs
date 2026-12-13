@@ -373,6 +373,8 @@ pub fn preflight(info: &BuildInfo, network: Option<nextrs_runtime::NetworkConfig
     let options = nextrs_server::ServerOptions {
         // Refusals are reported feature by feature instead.
         allow_unsupported: true,
+        skip_middleware: true,
+        ignore_skip_proxy_url_normalize: true,
         executor: None,
         images: nextrs_server::ImageOptions {
             network,

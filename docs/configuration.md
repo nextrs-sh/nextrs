@@ -85,6 +85,8 @@ build wrote there.
 | `--load-env` | off | Load the project's `.env.production.local`, `.env.local`, `.env.production` and `.env` into `process.env`, as `next start` does: the same precedence (earlier files win) and `$NAME` expansion. Variables passed with `--js-env` (and `NODE_ENV`) take precedence over the files; no other host variable is read, so a variable set on the host but not passed with `--js-env` gets the file's value (startup warns, naming it). A file that is a symbolic link out of the project, a FIFO or larger than 4 MiB stops startup. Values are never logged |
 | `--allow-traced-files` | off | Let JavaScript read the single project files that the build's output file traces (`*.nft.json`) list as read at runtime, such as a font a `next/og` route reads through `process.cwd()`, or JSON and Markdown content. Only regular files with a single hard link, inside the project (or a workspace root that holds a `package.json` or lockfile), whose traced and real paths both stay there, and only data types: fonts (`.ttf`, `.otf`, `.woff`, `.woff2`), images (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.svg`, `.ico`, `.bmp`), documents and data (`.json`, `.md`, `.mdx`, `.txt`, `.csv`, `.tsv`, `.xml`, `.html`, `.htm`, `.css`, `.pdf`), `.wasm`, and certificates (`.pem`, `.crt`). Never directories, files under a dot-directory or starting with `.` (`.env*`), env files (`*.env`, `env.*`), code, configuration formats, files without an extension, files holding a PEM or PGP private key, files in the cache directories or under `/proc`, `/sys`, `/dev`, `/run`. Startup logs a summary (every path at debug level), and a refused read of a project file says how project files become readable. The build's traces decide what is granted: review them for a build you did not produce |
 | `--allow-unsupported` | off | Start despite unsupported features, including a build of an unsupported Next.js major (see [compatibility.md](compatibility.md#tested-versions-and-fixtures)). This does **not** add those features |
+| `--skip-middleware` | off | With `--allow-unsupported`, also start a build with edge-runtime middleware, which then does not run for any request. Without it, such a build is refused |
+| `--ignore-skip-proxy-url-normalize` | off | With `--allow-unsupported`, also start a build that sets `skipProxyUrlNormalize` with a proxy. NextRS does not apply the setting: the proxy sees normalized URLs, so a matcher written for the raw form (such as `/_next/data/...`) does not run for those requests. Without it, such a build is refused |
 | `--log-format` | `text` | `text`, or `json` (one object per line on stderr). `NEXTRS_LOG_FORMAT=json` sets the default; levels come from `RUST_LOG` (default `nextrs=info`) |
 | `--ignore-adapter-output` | off | Read internal manifests even if adapter output exists |
 
@@ -192,30 +194,78 @@ Only the requested bytes are read from disk.
 
 ## Runtime limits
 
-With `--js-runtime embedded-v8`. Durations are in seconds; `0` disables a
-timeout.
+With `--js-runtime embedded-v8`. Durations are in seconds: `0`, or a
+finite number from `0.001` to `31536000` (one year); `0` disables a
+timeout. Any other value (negative, `NaN`, `inf`, under a millisecond,
+larger) is refused at start. This applies to every option that takes `SECONDS`, the network and
+image timeouts included.
 
 | Option | Default | Purpose |
 |---|---|---|
 | `--isolates` | `1` | V8 isolates, each with its own thread, heap and event loop. Each extra isolate costs memory (on the fixture, about 10 MiB idle and 100-130 MiB under load) |
 | `--max-concurrent` | `128` | Requests executing at once in one isolate |
 | `--max-queued`, `--queue-timeout` | `512`, `10` | Requests waiting for an isolate, and for how long; beyond either, `503` with `Retry-After` |
-| `--request-timeout` | `60` | Deadline per dynamic request, including `after()` work: `504`, or an aborted response if it already started |
+| `--request-timeout` | `60` | Deadline per dynamic request, including `after()` work: `504`, or an aborted response if it already started. A request body read before JavaScript runs (for the proxy or an external rewrite) gets the same deadline of its own: `408` and the connection closes |
 | `--js-stall-timeout` | `10` | Terminate and replace an isolate whose JavaScript runs this long **on the CPU** without yielding (affects every request in it). A turn that is blocked rather than computing (a slow disk, page faults, CPU throttling) is logged and ended only after 6 times this in wall time. Without a per-thread CPU clock (non-Linux), wall time decides |
 | `--js-bootstrap-timeout` | `60` | Longest an isolate may take to start (loading Next's bundles); not judged by the stall limit. On the first start, expiry fails startup; later, the isolate is restarted with backoff |
-| `--js-heap-limit` | V8 default | Heap limit per isolate, in MiB, or `auto` (see [Memory](#memory)); reaching it replaces the isolate. Lower values trade throughput for memory |
+| `--js-heap-limit` | `auto` under a container memory limit, else V8 default | Heap limit per isolate, in MiB, or `auto` (see [Memory](#memory)); reaching it replaces the isolate. Lower values trade throughput for memory |
 | `--response-buffer` | `64` | Response KiB buffered per request before the renderer waits for the client |
 | `--max-request-body` | `10` | Request body limit in MiB (`413`), whether a length is declared or the body is chunked |
 | `--compression-cache` | `32` (`8` with `--profile low-memory`) | MiB of gzip copies of immutable responses (see [Response compression](#response-compression)); `0` compresses every response per request |
 | `--max-connections`, `--write-timeout` | `1024`, `30` | Open connections; close clients that stop reading |
+| `--request-body-idle-timeout` | `30` | While a request body is being read, fail it and close the connection when the client sends nothing for this long (`408` for a body buffered for the proxy); `0` turns it off |
 | `--shutdown-grace` | `10` | On SIGINT/SIGTERM, time for in-flight requests to finish |
 | `--metrics-addr` | off | See [Metrics](#metrics) |
 | `--ready-min-isolates` | `1` | `/readyz` reports ready only with at least this many ready isolates |
-| `--v8-flags` | none | Experimental: V8 flags for tuning experiments (e.g. `"--max-semi-space-size=8"`). Unknown flags are refused; some flags weaken the sandbox |
-| `--profile` | none (`performance`) | Presets for the memory settings below; see [Memory](#memory) |
+| `--v8-flags` | none | Experimental: V8 flags for tuning experiments (e.g. `"--max-semi-space-size=8"`), values written `--flag=value`. Heap and garbage-collector tuning flags are accepted; see [V8 flags](#v8-flags) for the others |
+| `--allow-unsafe-v8-flags` | off | Accept `--v8-flags` outside the tuning set (profiling, compiler, diagnostic flags). Not for production |
+| `--profile` | none (`performance`'s settings, except that the heaps follow a container memory limit) | Presets for the memory settings below; see [Memory](#memory) |
 | `--memory-reclaim-idle` | `0` (off) | Seconds without requests after which every isolate collects garbage and the native allocator returns its free memory, once per idle period |
 | `--memory-pressure-reclaim` | `0` (off) | Percentage of the container's memory limit at which the same happens under load (at most every 10 s) |
 | `--malloc-arena-max` | `0` (glibc default) | glibc malloc arenas; `MALLOC_ARENA_MAX` in the environment wins |
+
+### Resource lifecycle and failure containment
+
+- **Cancelled requests that keep running.** When a client disconnects or
+  a request's deadline passes, its slot is given back at once, but the
+  route's JavaScript is not stopped: a handler that ignores
+  `request.signal` (a database query, a slow upstream) runs on. Such work
+  still counts against its isolate until it settles: an isolate whose
+  running and cancelled-but-running requests together reach twice
+  `--max-concurrent` takes no new request (they queue, or go to another
+  isolate) until some settle, so live JavaScript per isolate stays within
+  twice `--max-concurrent`. Work still unsettled after the
+  request's deadline once more (60 s without a deadline) stops counting
+  and is logged (`abandoned-expired`). Metrics:
+  `nextrs_executor_slot_abandoned_requests`,
+  `nextrs_executor_requests_abandoned_total`,
+  `nextrs_executor_abandoned_expired_total`,
+  `nextrs_executor_abandoned_skips_total`.
+- A request whose client left while it waited in an isolate's queue is
+  dropped when the isolate reaches it, without running
+  (`nextrs_executor_requests_skipped_closed_total`).
+- A fetch started by such a handler after its request ended is aborted
+  after the same grace as the request's other fetches.
+- **Request bodies.** While the application reads a request body, a
+  client that sends no part of it for `--request-body-idle-timeout` (30 s)
+  fails the read (as an aborted body; `408` for a body buffered for the
+  proxy) and the connection closes. Bodies the application does not read
+  are not affected. Raise or disable it for long-lived streaming uploads
+  with longer pauses.
+- **Failures.** A stall, a heap-limit termination or an uncaught error
+  ends the isolate and fails every request in it; the log line
+  `requests in flight when the isolate ended` names their routes (the
+  compiled entries, no URLs). An isolate whose thread does not end within
+  30 s of its termination is blocked in native code (a hung filesystem, a
+  stalled log pipe): the slot is replaced and the thread left to end on
+  its own, its memory in use until it does
+  (`nextrs_executor_isolates_wedged_total`); at most one such thread per
+  slot is left. Shutdown does not wait for it.
+- **Restart backoff.** Failures within 60 s double the delay before a
+  restart (100 ms up to 30 s). A request that fails its isolate every
+  time it is sent can keep restarting it several times a minute, each
+  time failing the requests it shared the isolate with: use more than one
+  isolate, and fix or block the route the failure log names.
 
 A request that waits, on a slow database, an upstream API or a lock held
 elsewhere, is not a stall: while it awaits, its isolate returns to the
@@ -224,6 +274,36 @@ event loop and serves other requests, and only `--request-timeout` ends it
 thread busy without yielding. Raising the stall limit does not help a slow
 database; raising the request timeout, or a timeout in the database
 client, does.
+
+### V8 flags
+
+`--v8-flags` passes flags to V8 for experiments. NextRS checks each flag
+before any is applied:
+
+- **Accepted:** heap and garbage-collector sizing and tracing:
+  `--max-old-space-size`, `--max-semi-space-size`, `--min-semi-space-size`,
+  `--max-heap-size`, `--initial-heap-size`, `--initial-old-space-size`,
+  `--semi-space-growth-factor`, `--optimize-for-size`, `--memory-reducer`,
+  `--single-threaded-gc`, `--trace-gc`, `--trace-gc-verbose`,
+  `--trace-gc-nvp`, `--trace-gc-ignore-scavenger` and `--jitless` (either
+  polarity, `_` or `-`). They are logged as experimental.
+- **Accepted only with `--allow-unsafe-v8-flags`:** every other V8 flag
+  (for example `--perf-basic-prof`, `--logfile=…`, `--no-opt`,
+  `--stack-size=…`). They change how V8 compiles or checks code, can write
+  files outside the application's read-only sandbox, and some end the
+  process on errors. Start logs them as an error.
+- **Refused:** flags that expose engine internals to application code
+  (`--allow-natives-syntax`, any `--expose-*`), remove WebAssembly
+  memory-safety checks (`--no-wasm-bounds-checks`, `--no-wasm-stack-checks`,
+  `--experimental-wasm-skip-*`), V8 test configurations (`--fuzzing`,
+  `--sandbox-testing`, `--abort-on-uncaught-exception`, …), and flags that
+  make the string hash seed predictable (`--hash-seed`, `--random-seed`,
+  `--predictable`, `--no-rehash-snapshot`), whatever their spelling, and
+  any flag that switches one of these on through V8's own flag
+  implications (for example `--run-as-security-poc`).
+
+A value given as a separate word (`--max-semi-space-size 8`) is refused:
+write `--max-semi-space-size=8`. Unknown flags are refused as before.
 
 ## Memory
 
@@ -236,12 +316,17 @@ Two budgets apply and they are different things:
 - a **V8 heap limit** covers one isolate's JavaScript heap. NextRS
   enforces it by replacing the isolate.
 
-By default V8 sizes each heap from the machine's memory and does not see a
-container limit: in a small container the heap can grow past what the
-container allows, and the process is OOM-killed before V8 collects
-garbage harder. `next start` does not have this problem because Node.js
-sizes its heap from the container limit.
+Without a profile, the heaps are sized from the container's memory limit
+when there is one (as `--js-heap-limit auto`, below), and from the
+machine's memory otherwise, as V8 does. `--profile performance` keeps
+V8's own sizing inside a container too: V8 does not see a container
+limit, so there the heap can grow past what the container allows and the
+process is OOM-killed before V8 collects garbage harder. `next start`
+sizes its heap from the container limit, as Node.js does.
 
+- With `--profile performance` (and no `--js-heap-limit`), NextRS logs a
+  warning at start when it runs under a container limit that V8's own
+  heap sizes, for this many isolates, could exceed.
 - `--js-heap-limit auto` budgets the memory the process may use over the
   whole isolate pool. The memory is the container's limit: the lowest
   `memory.max` or `memory.high` from the process's cgroup up to the top
@@ -249,11 +334,19 @@ sizes its heap from the container limit.
   through `/proc/self/cgroup` and `/proc/self/mountinfo`; or the
   machine's memory, whichever is lower. NextRS first reserves its own
   native memory (64 MiB for the binary's pages, the server and headroom,
-  plus `--compression-cache`, plus 48 MiB per isolate for V8's external
+  plus `--compression-cache`, plus the larger of `--prerender-cache` and
+  `--native-buffer-budget` when given, plus 48 MiB per isolate for V8's external
   memory, the isolate's native allocations and the headroom granted when a
   heap reaches its limit), then divides the rest among the isolates:
   each heap's limit, never below 64 MiB (a warning says so when the
-  container is too small for that many isolates). The heap's other
+  container is too small for that many isolates). When the memory cannot
+  hold even that minimum for every isolate next to the fixed reserve
+  (64 MiB, the caches and 64 MiB of heap per isolate), `auto` refuses to
+  start, with what it needs: heap growth would end in an out-of-memory
+  kill of the whole process. For example, 4 isolates in 256 MiB, or one
+  in 128 MiB with the default cache. An explicit `--js-heap-limit MIB` is
+  applied as given (with a warning when the heaps and the reserve exceed
+  the memory). The heap's other
   defaults (young generation, growth, initial limit) are V8's own for a
   machine with the container's memory divided by `--isolates`. In a
   256 MiB container with one isolate this is a 112 MiB heap limit (136
@@ -309,11 +402,24 @@ sizes its heap from the container limit.
 None of these is a process memory limit: they reduce what the process
 holds, and the kernel still enforces the container's limit.
 
+Before deploying to a container, check the plan with Doctor, which applies
+the same sizing without starting anything:
+
+```bash
+nextrs doctor . --js-runtime embedded-v8 --container-memory 512 --isolates 2
+```
+
+It reports the heap limit each isolate would get, a refusal `nextrs start`
+would make, and what the configured budgets add up to beside the limit
+([Doctor, Memory](cli/doctor.md#memory)). Run inside the container itself,
+it reads the container's limit as `nextrs start` does.
+
 | Profile | `--js-heap-limit` | `--memory-reclaim-idle` | `--memory-pressure-reclaim` | `--malloc-arena-max` | `--compression-cache` |
 |---|---|---|---|---|---|
-| `performance` (the default behaviour) | V8 default | off | off | glibc default | 32 |
+| `performance` | V8 default | off | off | glibc default | 32 |
 | `balanced` | `auto` | 30 | 90 | glibc default | 32 |
 | `low-memory` | `auto` | 10 | 85 | glibc default | 8 |
+| none (the default) | `auto` under a container memory limit below the machine's memory, else V8 default | off | off | glibc default | 32 |
 
 Flags given explicitly win over the profile's values. When a pressure
 reclamation leaves the working set above the threshold (the container is
@@ -333,9 +439,9 @@ the reclamation, after its V8 collections, after the allocator trim),
 Each isolate has its own V8 heap, so V8 memory grows with `--isolates`.
 Under concurrent load an isolate's heap holds more than its live data:
 
-- **The young generation.** Without a heap limit (the default
-  `performance` profile), V8 sizes each heap from the machine's memory, not
-  the container's. On a host with several GiB, the young generation (two
+- **The young generation.** Without a heap limit (`--profile
+  performance`, or no profile outside a container), V8 sizes each heap
+  from the machine's memory, not the container's. On a host with several GiB, the young generation (two
   semi-spaces) grows to tens of MiB per isolate within the first seconds
   of load and stays committed whatever the live data.
 - **The old generation** fills towards a limit V8 sets at a multiple of
@@ -424,6 +530,13 @@ None of them is a memory guarantee.
   `Buffer.from(string)`, resizable ArrayBuffers and the transient
   Rust-made buffers behind those copies are not. Metrics:
   `nextrs_external_memory_*`.
+- Without `--native-buffer-budget`, static and `public/` files above
+  4 MiB are still streamed in 64 KiB chunks (not read whole per request),
+  and request bodies buffered whole for the proxy share a fixed bound of
+  four times `--max-request-body` (at least 64 MiB): bodies reserve their
+  bytes as they arrive, and one that finds no room within 2 s gets 503
+  `native-buffer-budget`. A response chunk JavaScript writes is handed
+  over in pieces of at most 1 MiB.
 - `--native-buffer-budget MIB`: one byte budget for static and `public/`
   file bytes read for a response, and for request bodies buffered for
   the proxy. A request without room waits up to `--native-buffer-wait`
@@ -509,7 +622,7 @@ Denied unless `--net-allow` is given. The same policy covers server-side
 | Option | Default | Purpose |
 |---|---|---|
 | `--net-allow ORIGIN` | none | A destination JavaScript may reach (repeatable). For `fetch` and external rewrites: `api.example.com` (https, port 443 only), `api.example.com:8443`, `http://host:port`, or `*.example.com` (subdomains); fetch redirects must stay within these. For TCP sockets: `tcp://host:port` (`tcp://db.internal:5432`, `tcp://10.0.3.7:6379`, `tcp://[2001:db8::7]:5432`, `tcp://*.cache.example.net:6379`); the port is mandatory. A fetch rule never allows a socket and a `tcp` rule never allows a fetch; `dns.lookup` may resolve the host of any rule. A wildcard lets the application choose the subdomain it names |
-| `--net-allow-addr CIDR` | none | A non-public address or range allowed hosts may resolve to (repeatable), e.g. `127.0.0.1` for a local API or `10.0.0.0/8` for a database on the private network. Loopback, private, link-local (cloud metadata) and other special ranges are refused otherwise. Applies to fetch and sockets alike |
+| `--net-allow-addr CIDR` | none | A non-public address or range allowed hosts may resolve to (repeatable), e.g. `127.0.0.1` for a local API or `10.0.0.0/8` for a database on the private network. Loopback, private, link-local (cloud metadata) and other special ranges are refused otherwise. Applies to fetch and sockets alike, for every allowed destination (not per rule); start warns when a range covers a cloud instance-metadata address (`169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, `192.0.0.192`, and the IPv4 ones in NAT64 form under `64:ff9b::/96`) |
 | `--net-timeout`, `--net-body-timeout` | `30`, `30` | Fetch: time to the response head (including redirects and the request body); longest wait for the next body chunk |
 | `--net-max-response` | `32` | Fetch: response body limit per fetch in MiB, after decompression |
 | `--net-ca-file PEM` | none | Certificate authorities trusted beside the built-in roots (repeatable), as `NODE_EXTRA_CA_CERTS` does for `next start`: a private CA for internal API, image or database hosts, for `fetch` and `node:tls` alike. Certificates are always verified; this option never turns verification off |
@@ -542,7 +655,7 @@ The fetch cache, `unstable_cache`, ISR pages and route output, and
 | Option | Default | Purpose |
 |---|---|---|
 | `--cache-dir DIR` | none (memory only) | Persist the cache (directory created with mode 0700). Must be outside `.next` and `node_modules`. Entries are namespaced by build ID and JavaScript environment |
-| `--cache-max-memory`, `--cache-max-disk` | `50`, `1024` | MiB of entries kept in memory and on disk; least recently used entries are evicted |
+| `--cache-max-memory`, `--cache-max-disk` | `50`, `1024` | MiB of entries kept in memory and on disk; least recently used entries are evicted. In memory, an entry counts its value, its key (twice) and a fixed overhead; so does the key of an evicted page that is remembered so that it is not served from the build again |
 | `--cache-max-entry` | `2` | Larger data-cache values (`fetch`, `unstable_cache`) are not cached (MiB) |
 | `--cache-max-response` | `16` | Larger ISR pages, route output and `"use cache"` values are not cached (MiB) |
 | `--no-shared-cache` | off | Use Next's default handlers instead: separate per isolate, memory only. Refused with more than one isolate when the build has ISR or Server Actions |
@@ -557,11 +670,29 @@ The fetch cache, `unstable_cache`, ISR pages and route output, and
 | `--image-max-queued N` | 64 | Transformations that may wait; more answer `503` with `Retry-After` |
 | `--image-max-input-pixels N` | 64,000,000 | Larger sources (width × height, read before decoding) are served unchanged, as `next start` does when sharp refuses them |
 | `--image-timeout SECONDS` | the build's `imgOptTimeoutInSeconds` (7) | Then the source is served unchanged |
-| `--image-memory-budget MIB` | 1024 | Memory transformations may hold at once. Each reserves what its source's header says it will allocate before it starts, and waits in the queue otherwise; work larger than the whole budget is served unchanged |
-| `--image-source-budget MIB` | 512 | Source image bytes held in memory at once (downloading, waiting, being transformed); beyond it, new image work answers `503` |
+| `--image-memory-budget MIB` | 1024, or a quarter of a container's memory limit when that is less | Memory transformations may hold at once. Each reserves what its source's header says it will allocate before it starts, and waits in the queue otherwise; work larger than the whole budget is served unchanged. One decode may allocate at most this much (and at most 512 MiB) |
+| `--image-source-budget MIB` | 512, or an eighth of a container's memory limit when that is less | Source image bytes held in memory at once (downloading, waiting, being transformed); beyond it, new image work answers `503` |
 | `--malloc-mmap-threshold KIB` | 1024 | glibc's mmap threshold, set at startup so that freed image buffers leave the process's memory; `0` keeps glibc's adaptive default; `MALLOC_MMAP_THRESHOLD_` or `GLIBC_TUNABLES` take precedence |
 | `--image-cache-dir DIR` | none (memory only) | Persist optimized images (mode 0700, outside the project); entries are per build, checksummed, written atomically |
-| `--image-cache-max-memory MIB` / `--image-cache-max-disk MIB` | 64 / 1024 | Cache sizes (the build's `images.maximumDiskCacheSize` applies when lower) |
+| `--image-cache-max-memory MIB` / `--image-cache-max-disk MIB` | 64 (or a sixteenth of a container's memory limit when that is less) / 1024 | Cache sizes (the build's `images.maximumDiskCacheSize` applies when lower) |
+
+Under a container memory limit below the machine's memory, the defaults
+of `--image-memory-budget`, `--image-source-budget` and
+`--image-cache-max-memory` are lowered to fit it (64, 32 and 16 MiB in a
+256 MiB container), and the start log says so. Work estimated above the
+memory budget is then served unchanged rather than transformed; a source
+larger than the source budget answers `503` (Next's default
+`images.maximumResponseBody` is 50 MB, so in a container under about
+400 MiB a source that large is refused unless the flag is raised). Set the
+flags to choose the budgets yourself; the profiles do not change them.
+
+These budgets, the data cache (`--cache-max-memory`) and the V8 heaps are
+sized separately: the heap budget reserves the compression cache and the
+prerender or native-buffer budget, not the image budgets or the data
+cache. Under heavy image work and a full data cache, the process can
+still exceed a small container; lower these budgets there. `nextrs doctor`
+adds these budgets up and compares the sum with the container's limit
+(`NEXTRS-DOC-417`, [Doctor](cli/doctor.md#memory)).
 
 Remote images are fetched only when `images.remotePatterns` (the
 application) **and** `--net-allow` (the operator) both allow the URL, and
@@ -578,20 +709,38 @@ Action origin check, redirects and absolute URLs).
 
 | Option | Default | Purpose |
 |---|---|---|
-| `--trusted-proxy CIDR` | none | Address or range of a reverse proxy (repeatable). Only connections from these addresses keep `X-Forwarded-*`, `X-Real-IP` and `Forwarded`; they are removed from every other request |
+| `--trusted-proxy CIDR` | none | Address or range of a reverse proxy (repeatable). Only connections from these addresses keep `X-Forwarded-*`, `X-Real-IP`, `Forwarded` and the client-address headers CDNs set (`True-Client-IP`, `CF-Connecting-IP`, `Fastly-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `X-Original-Host`, `X-Host`); they are removed from every other request. The proxy must overwrite these headers, not append to them |
 | `--strip-forwarded-headers` | off | Remove those headers from every request (no proxy in front) |
+| `--pass-forwarded-headers` | off | Pass them through from every client, as `next start` does. Only behind a proxy that overwrites all of them on every request |
 
-Without either option the headers are passed through from every client, as
-with `next start`, so the proxy in front must overwrite them. Startup logs a
-warning when that default is used on a non-loopback `--host`. With a chain of
-proxies, list the one that connects to NextRS. `--trusted-proxy` never makes
+Without any of these options the headers are removed from every request,
+and the first request that had any logs a warning. **This differs from
+`next start`**, which passes them through from every client. Behind a
+reverse proxy that is not listed with `--trusted-proxy`, Next.js then sees:
+
+- the scheme `http`, so absolute URLs and redirects it builds (and auth
+  callback URLs such as Auth.js's) use `http://`;
+- the proxy's address as every client's (`X-Forwarded-For`), so rate
+  limits and logs that key on it see one client;
+- the `Host` the proxy sends. Server Actions keep working only if the
+  proxy forwards the public `Host` (nginx's default `Host $proxy_host`
+  does not: then every action answers `500`).
+
+List the proxy with `--trusted-proxy`, or pass `--pass-forwarded-headers`
+to keep the previous behaviour. With a chain of proxies, list the one that
+connects to NextRS. `--trusted-proxy` never makes
 an `Origin` acceptable that Next would refuse; it only decides whose
 forwarded headers Next sees.
 
 ## Metrics
 
-`--metrics-addr ADDR` serves these on a separate address. Keep it on
-loopback or a private network; see [security.md](security.md).
+`--metrics-addr ADDR` serves these on a separate address. It has no
+authentication: keep it on loopback or a private network; see
+[security.md](security.md#metrics-endpoint). The listener has its own
+limits: at most 16 connections at once (more wait in the kernel's accept
+backlog), and 10 s to send a request's headers or to accept the
+response, so idle or slow clients of the port cannot hold connections or
+file descriptors. Its own requests are not counted in the HTTP metrics.
 
 | Path | Content |
 |---|---|

@@ -164,6 +164,25 @@ impl TlsDefaults {
                 ));
             }
         };
+        // A protocol name is 1 to 255 bytes on the wire (RFC 7301). rustls
+        // asserts this only in debug builds (an abort inside the op) and
+        // otherwise sends a malformed ClientHello.
+        if let Some(bad) = options
+            .alpn
+            .iter()
+            .find(|protocol| protocol.is_empty() || protocol.len() > 255)
+        {
+            return Err(SocketError::TlsConfig(format!(
+                "ALPN protocol names must be 1 to 255 bytes (got {})",
+                bad.len()
+            )));
+        }
+        // The extension's list length is 16 bits.
+        if options.alpn.iter().map(|p| p.len() + 1).sum::<usize>() > 65_533 {
+            return Err(SocketError::TlsConfig(
+                "ALPN protocol list longer than 65,533 bytes".into(),
+            ));
+        }
         config.alpn_protocols = options
             .alpn
             .iter()
@@ -333,8 +352,8 @@ pub(crate) fn op_nextrs_tls_context(
         .build(&options, Recorder::new(true))
         .map_err(SocketError::into_js)?;
     let contexts = state.borrow_mut::<TlsContexts>();
-    contexts.next_id = contexts.next_id.wrapping_add(1).max(1);
-    let id = contexts.next_id;
+    let live = &contexts.contexts;
+    let id = crate::ids::next_free(&mut contexts.next_id, |id| live.contains_key(&id));
     contexts.contexts.insert(id, Arc::new(options));
     Ok(id)
 }

@@ -1,4 +1,5 @@
-//! Forwarded-header policies (--trusted-proxy, --strip-forwarded-headers)
+//! Forwarded-header policies (--trusted-proxy, --strip-forwarded-headers,
+//! --pass-forwarded-headers and the unconfigured default)
 //! with Next's real Server Action origin check: Next compares the action's
 //! Origin with X-Forwarded-Host (or Host). Needs the fixture build:
 //!
@@ -164,6 +165,38 @@ async fn forwarded_headers_are_trusted_only_from_configured_proxies() {
         .await,
         StatusCode::INTERNAL_SERVER_ERROR,
         "trusted proxy, wrong origin"
+    );
+
+    // No policy configured (the default of nextrs start): as strip.
+    let unconfigured = app(&executor, ForwardedHeaders::Unconfigured).await;
+    assert_eq!(
+        action(
+            &unconfigured,
+            &id,
+            direct,
+            "http://evil.example",
+            Some("evil.example")
+        )
+        .await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "unconfigured: a forged X-Forwarded-Host is removed, the origin check refuses"
+    );
+    assert_eq!(
+        action(
+            &unconfigured,
+            &id,
+            proxy,
+            "https://shop.example",
+            Some("shop.example")
+        )
+        .await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "unconfigured: no proxy is trusted either"
+    );
+    assert_eq!(
+        action(&unconfigured, &id, direct, "http://127.0.0.1:3000", None).await,
+        StatusCode::OK,
+        "unconfigured: direct same-origin actions work"
     );
 
     let strip = app(&executor, ForwardedHeaders::Strip).await;
