@@ -43,7 +43,7 @@ pnpm exec nextrs doctor .
 Without adding a dependency, name the package and its version:
 
 ```bash
-npx --yes @nextrs/cli@0.1.0-rc.5 doctor .
+npx --yes @nextrs/cli@0.1.0-rc.6 doctor .
 ```
 
 Bare `npx nextrs` runs the `nextrs` command of the project's installed
