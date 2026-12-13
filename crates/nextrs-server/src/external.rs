@@ -64,10 +64,30 @@ pub(crate) struct Forward<'a> {
     /// answer, and to send each further part of its body (httpxy sets it as
     /// the upstream socket's idle timeout). `None`: no limit.
     pub timeout: Option<std::time::Duration>,
+    /// The request deadline (`--request-timeout`) for receiving the
+    /// client's body. It runs from the start of forwarding, whatever
+    /// `timeout` says: a client that never finishes its body must not hold
+    /// the connection (next start bounds it with Node's `requestTimeout`).
+    /// `None`: no limit.
+    pub body_deadline: Option<std::time::Duration>,
 }
 
 pub(crate) fn denied(message: &str) -> Response {
     dynamic::error_response(StatusCode::BAD_GATEWAY, "external-rewrite-denied", message)
+}
+
+/// The client's text for a destination the network policy refused. Fixed:
+/// the reason (the origin refused, or the class of the address a host
+/// resolved to, with the address) is for the operator's log only. Sent to
+/// the client it would reveal internal addresses, and where a request
+/// parameter picks the host, answer DNS questions about them (HTTP-08).
+const POLICY_DENIED: &str = "the external rewrite destination is not allowed by the network policy";
+
+/// A destination as the operator's log shows it: its origin only. The path
+/// and query come from the client's request and can carry tokens (RT-07);
+/// fetch denials and image fetches log origins the same way.
+fn logged_origin(url: &url::Url) -> String {
+    url.origin().ascii_serialization()
 }
 
 /// next start's answer when the proxy fails before a response: 500 with a
@@ -134,20 +154,77 @@ fn request_headers(forward: &Forward<'_>, streamed: bool) -> HeaderMap {
     headers
 }
 
+/// Why a forwarded request body did not reach the upstream whole.
+#[derive(Default)]
+struct BodyFailure {
+    over_limit: AtomicBool,
+    timed_out: AtomicBool,
+}
+
+/// Reads a small body of known size whole, within `deadline`.
+async fn read_whole(
+    body: Body,
+    max_body: u64,
+    deadline: Option<std::time::Duration>,
+) -> Result<Bytes, Box<Response>> {
+    let read = axum::body::to_bytes(body, usize::try_from(max_body).unwrap_or(usize::MAX));
+    let read = match deadline {
+        Some(deadline) => match tokio::time::timeout(deadline, read).await {
+            Ok(read) => read,
+            Err(_) => return Err(Box::new(crate::resolve::body_read_timeout())),
+        },
+        None => read.await,
+    };
+    read.map_err(|_| Box::new(dynamic::too_large(max_body)))
+}
+
 /// Copies the client's body into a channel the network task reads, chunk by
-/// chunk. Past `limit` (or on a client error) it sends an error, so the
-/// upstream request is aborted rather than ended early as if complete.
-fn pump(body: Body, limit: u64, over_limit: Arc<AtomicBool>) -> UpstreamBody {
+/// chunk. Past `limit`, past `deadline` (measured from the call), or on a
+/// client error it sends an error, so the upstream request is aborted rather
+/// than ended early as if complete. The task ends then too.
+fn pump(
+    body: Body,
+    limit: u64,
+    deadline: Option<std::time::Duration>,
+    failure: Arc<BodyFailure>,
+) -> UpstreamBody {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
+    let deadline = deadline.map(|d| tokio::time::Instant::now() + d);
     tokio::spawn(async move {
         let mut stream = body.into_data_stream();
         let mut total: u64 = 0;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            // The upstream request ended (answered, failed, or dropped with
+            // the client's response): stop reading the client's body now
+            // rather than at the deadline (HTTP-01c).
+            let read = async {
+                tokio::select! {
+                    next = stream.next() => Some(next),
+                    () = tx.closed() => None,
+                }
+            };
+            let next = match deadline {
+                Some(at) => match tokio::time::timeout_at(at, read).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        failure.timed_out.store(true, Ordering::Release);
+                        let _ = tx
+                            .send(Err(std::io::Error::other(
+                                "the request body did not arrive before the request deadline",
+                            )))
+                            .await;
+                        return;
+                    }
+                },
+                None => read.await,
+            };
+            let Some(next) = next else { return };
+            let Some(chunk) = next else { return };
             let item = match chunk {
                 Ok(chunk) => {
                     total += chunk.len() as u64;
                     if total > limit {
-                        over_limit.store(true, Ordering::Release);
+                        failure.over_limit.store(true, Ordering::Release);
                         Err(std::io::Error::other("request body over the limit"))
                     } else {
                         Ok(chunk)
@@ -172,15 +249,19 @@ pub(crate) async fn forward(upstream: Option<Upstream>, forward: Forward<'_>) ->
     };
     // next start's `new URL()` throws for it and router-server answers
     // with its error response.
+    // The destination is not logged: it is not a URL, and it can carry
+    // the client's path and query.
     let Ok(url) = url::Url::parse(forward.url) else {
-        tracing::warn!(destination = %forward.url, "invalid external rewrite destination");
+        tracing::warn!("invalid external rewrite destination");
         return crate::proxy_failed();
     };
     if let Err(denied_by) = upstream.check(&url) {
-        tracing::warn!(destination = %url, reason = %denied_by, "external rewrite refused by the network policy");
-        return denied(&format!(
-            "the external rewrite destination is not allowed by the network policy ({denied_by})"
-        ));
+        tracing::warn!(
+            origin = %logged_origin(&url),
+            reason = %denied_by,
+            "external rewrite refused by the network policy"
+        );
+        return denied(POLICY_DENIED);
     }
     if forward.headers.contains_key(header::UPGRADE) {
         return crate::unsupported(
@@ -199,7 +280,7 @@ pub(crate) async fn forward(upstream: Option<Upstream>, forward: Forward<'_>) ->
     }
     use http_body::Body as _;
     let method = forward.method.clone();
-    let over_limit = Arc::new(AtomicBool::new(false));
+    let failure = Arc::new(BodyFailure::default());
     let empty = forward.body.is_end_stream();
     // A small body of known size (the proxy's buffered copy, or a short
     // upload) is read whole and sent with its length; anything else streams.
@@ -214,17 +295,19 @@ pub(crate) async fn forward(upstream: Option<Upstream>, forward: Forward<'_>) ->
     let body = if empty {
         UpstreamBody::Empty
     } else if small {
-        match axum::body::to_bytes(
-            forward.body,
-            usize::try_from(max_body).unwrap_or(usize::MAX),
-        )
-        .await
-        {
+        // A short upload is read before the upstream is contacted, so
+        // `timeout` does not cover it: the request deadline does.
+        match read_whole(forward.body, max_body, forward.body_deadline).await {
             Ok(bytes) => UpstreamBody::Bytes(bytes),
-            Err(_) => return dynamic::too_large(max_body),
+            Err(response) => return *response,
         }
     } else {
-        pump(forward.body, max_body, over_limit.clone())
+        pump(
+            forward.body,
+            max_body,
+            forward.body_deadline,
+            failure.clone(),
+        )
     };
     let request = UpstreamRequest {
         method,
@@ -251,14 +334,16 @@ pub(crate) async fn forward(upstream: Option<Upstream>, forward: Forward<'_>) ->
     let response = match sent {
         Ok(response) => response,
         Err(error) if error.is_denied() => {
-            tracing::warn!(%error, "external rewrite refused by the network policy");
-            return denied(&format!(
-                "the external rewrite destination is not allowed by the network policy ({error})"
-            ));
+            // Here the reason can name the address the host resolved to.
+            tracing::warn!(reason = %error, "external rewrite refused by the network policy");
+            return denied(POLICY_DENIED);
         }
         Err(error) => {
-            if over_limit.load(Ordering::Acquire) {
+            if failure.over_limit.load(Ordering::Acquire) {
                 return dynamic::too_large(max_body);
+            }
+            if failure.timed_out.load(Ordering::Acquire) {
+                return crate::resolve::body_read_timeout();
             }
             tracing::warn!(code = error.code(), %error, "external rewrite failed");
             return proxy_error();
@@ -308,6 +393,89 @@ pub(crate) async fn forward(upstream: Option<Upstream>, forward: Forward<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Log lines written while `f` runs on this thread (every level).
+    pub(crate) fn captured_logs(f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = sink.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// A destination refused by the network policy: the client gets a
+    /// fixed text that names neither the address nor its class (HTTP-08),
+    /// and the operator's log names the origin and the reason, never the
+    /// path or query the client sent (RT-07).
+    #[test]
+    fn a_refused_destination_reveals_no_address_and_logs_no_query() {
+        let config = nextrs_runtime::NetworkConfig {
+            policy: nextrs_runtime::NetworkPolicy {
+                allow: vec!["http://10.1.2.3".parse().unwrap()],
+                allow_addrs: Vec::new(),
+            },
+            ..nextrs_runtime::NetworkConfig::default()
+        };
+        let upstream = Upstream::standalone(&config).unwrap();
+        let headers = HeaderMap::new();
+        let mut response = None;
+        let logs = captured_logs(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            response = Some(runtime.block_on(forward(
+                Some(upstream.clone()),
+                Forward {
+                    url: "http://10.1.2.3/reset/s3cr3t-path?token=s3cr3t-query",
+                    method: &Method::GET,
+                    headers: &headers,
+                    client_host: None,
+                    body: Body::empty(),
+                    max_body: 1024,
+                    timeout: None,
+                    body_deadline: None,
+                },
+            )));
+        });
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            response.headers()["x-nextrs-error"],
+            "external-rewrite-denied"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let body = runtime
+            .block_on(axum::body::to_bytes(response.into_body(), 4096))
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains(POLICY_DENIED), "{body}");
+        for leaked in ["10.1.2.3", "private", "s3cr3t"] {
+            assert!(!body.contains(leaked), "the client sees {leaked:?}: {body}");
+        }
+        assert!(logs.contains("origin=http://10.1.2.3"), "{logs}");
+        assert!(logs.contains("private"), "the reason is logged: {logs}");
+        assert!(!logs.contains("s3cr3t"), "path or query logged: {logs}");
+        drop(upstream);
+    }
 
     #[test]
     fn hop_by_hop_and_connection_named_headers_are_removed() {
@@ -360,6 +528,7 @@ mod tests {
             body: Body::empty(),
             max_body: 10,
             timeout: None,
+            body_deadline: None,
         };
         let out = request_headers(&forward, false);
         let mut names: Vec<&str> = out.keys().map(HeaderName::as_str).collect();
@@ -368,5 +537,66 @@ mod tests {
         assert_eq!(out["x-forwarded-host"], "app.example");
         let streamed = request_headers(&forward, true);
         assert_eq!(streamed["content-length"], "4");
+    }
+
+    /// A client body that sends one part and then nothing.
+    fn stalled_body() -> Body {
+        let first = futures_util::stream::once(async {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"part"))
+        });
+        Body::from_stream(first.chain(futures_util::stream::pending()))
+    }
+
+    // A short upload was read whole before proxyTimeout applied,
+    // with no deadline at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_small_body_ends_at_the_request_deadline() {
+        let deadline = std::time::Duration::from_secs(60);
+        let started = tokio::time::Instant::now();
+        let response = read_whole(stalled_body(), 1024, Some(deadline))
+            .await
+            .expect_err("a stalled body must not be read whole");
+        assert!(started.elapsed() >= deadline);
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(response.headers()["x-nextrs-error"], "request-body-timeout");
+        assert_eq!(response.headers()[header::CONNECTION], "close");
+
+        let whole = read_whole(Body::from("complete"), 1024, Some(deadline))
+            .await
+            .unwrap();
+        assert_eq!(&whole[..], b"complete");
+        let too_large = read_whole(Body::from("complete"), 4, Some(deadline))
+            .await
+            .expect_err("over the limit");
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    // A streamed upload had no deadline when proxyTimeout is null.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_streamed_body_is_aborted_at_the_request_deadline() {
+        let deadline = std::time::Duration::from_secs(60);
+        let failure = Arc::new(BodyFailure::default());
+        let UpstreamBody::Stream(mut rx) =
+            pump(stalled_body(), 1024, Some(deadline), failure.clone())
+        else {
+            panic!("pump streams");
+        };
+        assert_eq!(&rx.recv().await.unwrap().unwrap()[..], b"part");
+        let started = tokio::time::Instant::now();
+        let error = rx.recv().await.unwrap().expect_err("aborted, not ended");
+        assert!(started.elapsed() <= deadline);
+        assert!(error.to_string().contains("request deadline"), "{error}");
+        assert!(failure.timed_out.load(Ordering::Acquire));
+        assert!(rx.recv().await.is_none(), "the pump task ends");
+
+        // Without a deadline a complete stream still goes through whole.
+        let failure = Arc::new(BodyFailure::default());
+        let UpstreamBody::Stream(mut rx) = pump(Body::from("all"), 1024, None, failure.clone())
+        else {
+            panic!("pump streams");
+        };
+        assert_eq!(&rx.recv().await.unwrap().unwrap()[..], b"all");
+        assert!(rx.recv().await.is_none());
+        assert!(!failure.timed_out.load(Ordering::Acquire));
     }
 }

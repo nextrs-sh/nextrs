@@ -57,7 +57,7 @@ probe('Server Action from a foreign Origin is refused', {
 probe('Server Action with a matching Origin is accepted for processing', {
   method: 'POST', path: actionPage, headers: (base) => actionHeaders({ origin: base }), body: '[]',
 }, {});
-probe('Server Action with a spoofed X-Forwarded-Host matching a foreign Origin (no proxy flags: passes through, as next start)', {
+probe('Server Action with a spoofed X-Forwarded-Host matching a foreign Origin (--pass-forwarded-headers in manifest.json: passes through, as next start)', {
   method: 'POST', path: actionPage, headers: (base) => actionHeaders({ origin: 'https://evil.example', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'https' }), body: '[]',
 }, {});
 probe('Unknown Server Action id', {

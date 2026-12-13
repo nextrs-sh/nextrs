@@ -93,11 +93,195 @@ pub(crate) fn match_error(pattern: &str, error: fancy_regex::Error) -> MatchErro
 }
 
 /// A JavaScript regex source compiled as `new RegExp(source, flags)`.
+///
+/// Next builds these without the `u` flag, so `\d`, `\w` and `\b` are
+/// ASCII, and `\s` is JavaScript's whitespace set. Rust's are Unicode
+/// (`\d` matches `٣`), so a matcher like `/user/:id(\d+)` would decide
+/// differently from Next: [`js_classes`] spells them out first.
 pub(crate) fn js_regex(source: &str, case_insensitive: bool) -> Result<Regex, String> {
-    RegexBuilder::new(source)
+    RegexBuilder::new(&js_classes(source))
         .case_insensitive(case_insensitive)
         .build()
         .map_err(|error| format!("regex {source:?}: {error}"))
+}
+
+const JS_WORD: &str = "0-9A-Za-z_";
+/// ECMAScript `WhiteSpace` and `LineTerminator` (`\s` with or without `u`).
+/// Unlike Rust's `\s` it has U+FEFF and not U+0085.
+const JS_SPACE: &str = "\\t\\n\\x0B\\x0C\\r \\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}";
+
+/// Rewrites a JavaScript (no `u` flag) regex source for Rust, escape by
+/// escape, from an allowlist of what JavaScript gives a meaning to:
+///
+/// - `\d \D \w \W \s \S` as explicit ASCII sets (inside a bracket class
+///   too, negations as nested classes), `\b \B` as ASCII lookarounds, and
+///   `[\b]` as backspace;
+/// - `\t \n \v \f \r`, backreferences `\1`-`\9`, and escaped
+///   punctuation, unchanged (same meaning in both);
+/// - `\0` (not before a digit), `\cX`, `\xHH` and `\uHHHH` in Rust's
+///   spelling; `\k` before a group name where the pattern has named groups.
+///
+/// Any other escaped character is the character itself, as in JavaScript
+/// (Annex B identity escapes): `\A`, `\z`, `\p{L}`, `\x{41}` (an `x`),
+/// `\u{41}`, `\g`, `\é`... Rust's regex syntax would give many of these a
+/// meaning of its own, or refuse them.
+fn js_classes(source: &str) -> std::borrow::Cow<'_, str> {
+    // Escapes, classes and `.` are the only parts read differently.
+    if !source.contains(['\\', '[', '.']) {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let named_groups = source.match_indices("(?<").any(|(at, _)| {
+        source[at + 3..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+    });
+    let mut out = String::with_capacity(source.len() + 16);
+    let chars: Vec<char> = source.chars().collect();
+    let hex = |from: usize, n: usize| -> Option<u32> {
+        let digits: String = chars.get(from..from + n)?.iter().collect();
+        if digits.len() == n && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            u32::from_str_radix(&digits, 16).ok()
+        } else {
+            None
+        }
+    };
+    let push_code = |out: &mut String, code: u32| out.push_str(&format!("\\x{{{code:X}}}"));
+    let mut in_class = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '\\' => {
+                let Some(&next) = chars.get(i) else {
+                    out.push('\\');
+                    break;
+                };
+                i += 1;
+                let set = match next {
+                    'd' | 'D' => Some("0-9"),
+                    'w' | 'W' => Some(JS_WORD),
+                    's' | 'S' => Some(JS_SPACE),
+                    _ => None,
+                };
+                match (set, in_class) {
+                    (Some(set), false) => {
+                        out.push('[');
+                        if next.is_ascii_uppercase() {
+                            out.push('^');
+                        }
+                        out.push_str(set);
+                        out.push(']');
+                    }
+                    (Some(set), true) if next.is_ascii_lowercase() => out.push_str(set),
+                    (Some(set), true) => {
+                        out.push_str("[^");
+                        out.push_str(set);
+                        out.push(']');
+                    }
+                    (None, true) if next == 'b' => out.push_str("\\x08"),
+                    (None, false) if next == 'b' => out.push_str(
+                        "(?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))",
+                    ),
+                    (None, false) if next == 'B' => out.push_str(
+                        "(?:(?<=[0-9A-Za-z_])(?=[0-9A-Za-z_])|(?<![0-9A-Za-z_])(?![0-9A-Za-z_]))",
+                    ),
+                    (None, _) => match next {
+                        't' | 'n' | 'v' | 'f' | 'r' | '1'..='9' => {
+                            out.push('\\');
+                            out.push(next);
+                        }
+                        // NUL, or Annex B's legacy octal escape (`\012`): up
+                        // to three octal digits from 0-3, two from 4-7.
+                        '0' => {
+                            let mut code = 0;
+                            let mut taken = 0;
+                            while taken < 2
+                                && let Some(digit) = chars.get(i).and_then(|c| c.to_digit(8))
+                                && code * 8 + digit <= 0o377
+                            {
+                                code = code * 8 + digit;
+                                i += 1;
+                                taken += 1;
+                            }
+                            push_code(&mut out, code);
+                        }
+                        'c' => match chars.get(i) {
+                            Some(&letter) if letter.is_ascii_alphabetic() => {
+                                i += 1;
+                                push_code(&mut out, u32::from(letter) % 32);
+                            }
+                            // Annex B: inside a class `\c` also takes a digit or `_`.
+                            Some(&other)
+                                if in_class && (other.is_ascii_digit() || other == '_') =>
+                            {
+                                i += 1;
+                                push_code(&mut out, u32::from(other) % 32);
+                            }
+                            // `\c` before anything else is a backslash and a `c`.
+                            _ => out.push_str("\\\\c"),
+                        },
+                        'x' => match hex(i, 2) {
+                            Some(code) => {
+                                i += 2;
+                                push_code(&mut out, code);
+                            }
+                            None => out.push('x'),
+                        },
+                        'u' => match hex(i, 4) {
+                            Some(code) => {
+                                i += 4;
+                                push_code(&mut out, code);
+                            }
+                            None => out.push('u'),
+                        },
+                        'k' if named_groups => out.push_str("\\k"),
+                        // fancy-regex reads `\<` and `\>` as word boundaries.
+                        '<' | '>' => out.push(next),
+                        c if c.is_ascii_punctuation() => {
+                            out.push('\\');
+                            out.push(c);
+                        }
+                        // Letters, digits and any other character: itself.
+                        c => out.push(c),
+                    },
+                }
+            }
+            // JavaScript's empty classes: `[]` matches nothing, `[^]` any
+            // character (Rust reads a leading `]` as a member).
+            '[' if !in_class && chars.get(i) == Some(&']') => {
+                i += 1;
+                out.push_str("(?!)");
+            }
+            '[' if !in_class && chars.get(i) == Some(&'^') && chars.get(i + 1) == Some(&']') => {
+                i += 2;
+                out.push_str("(?s:.)");
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push('[');
+                // A leading `^` keeps its meaning; a `]` right after it is
+                // handled above only for `[^]`.
+                if chars.get(i) == Some(&'^') {
+                    i += 1;
+                    out.push('^');
+                }
+            }
+            ']' if in_class => {
+                in_class = false;
+                out.push(']');
+            }
+            // Inside a class Rust reads `[` as a nested class and `&&`, `~~`
+            // as set operations; in JavaScript they are members. (A doubled
+            // `-` is a range error in JavaScript and a set difference,
+            // which only narrows, in Rust.)
+            // Written as code points: unambiguous to both engines.
+            '[' | '&' | '~' if in_class => push_code(&mut out, u32::from(c)),
+            // JavaScript's `.` (no `s` flag) excludes all four line
+            // terminators; Rust's only `\n`.
+            '.' if !in_class => out.push_str("[^\\n\\r\\x{2028}\\x{2029}]"),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 impl Rule {
@@ -237,6 +421,98 @@ impl ProxyMatchers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Next compiles routing regexes without `u`, so its class
+    // escapes are ASCII (`\s` is JavaScript's set); Rust's are Unicode.
+    #[test]
+    fn class_escapes_have_javascript_meanings() {
+        let m = |source: &str, text: &str| js_regex(source, false).unwrap().is_match(text).unwrap();
+        // `/user/:id(\d+)`: an Arabic-Indic digit is not a digit to Next.
+        assert!(m(r"^/user/(\d+)$", "/user/42"));
+        assert!(!m(r"^/user/(\d+)$", "/user/\u{663}"));
+        assert!(!m(r"^\w+$", "caf\u{e9}"));
+        assert!(m(r"^\W$", "\u{e9}"));
+        assert!(m(r"^\D$", "\u{663}"));
+        assert!(m(r"^[\w-]+$", "a-b_9"));
+        assert!(!m(r"^[\w-]+$", "\u{e9}"));
+        assert!(m(r"^[^\d]$", "\u{663}"));
+        assert!(m(r"^[\W]$", "\u{e9}"));
+        assert!(!m(r"^[^\W]$", "\u{e9}"));
+        // `\s`: U+FEFF is JavaScript whitespace, U+0085 is not.
+        assert!(m(r"^\s$", "\u{feff}"));
+        assert!(!m(r"^\s$", "\u{85}"));
+        assert!(m(r"^\S$", "\u{85}"));
+        assert!(m(r"^[\s]$", "\u{3000}"));
+        // `\b` is an ASCII word boundary; `[\b]` is backspace.
+        assert!(m(r"^caf\b", "caf\u{e9}"));
+        assert!(!m(r"^caf\B", "caf\u{e9}"));
+        assert!(m(r"^ab\B", "abc"));
+        assert!(m(r"^[\b]$", "\u{8}"));
+        // Escapes JavaScript reads as the plain character.
+        assert!(m(r"^\p{L}$", "p{L}"));
+        assert!(!m(r"^\p{L}$", "a"));
+        assert!(m(r"^a\z$", "az"));
+        assert!(m(r"^\Ab$", "Ab"));
+        assert!(m(r"^\h$", "h"));
+        assert!(m(r"^[\h]$", "h"));
+        // The allowlist: everything else escaped is the character itself.
+        assert!(m(r"^\g$", "g"));
+        assert!(m(r"^\k$", "k"));
+        // `\x{41}` is `x` repeated 41 times in JavaScript, not `A`.
+        assert!(m(r"^\x{41}$", &"x".repeat(41)));
+        assert!(!m(r"^\x{41}$", "A"));
+        assert!(m(r"^\u{3}$", "uuu"));
+        assert!(m(r"^\x41\u0042$", "AB"));
+        assert!(m(r"^\xZ$", "xZ"));
+        assert!(m(r"^\cJ$", "\n"));
+        assert!(m(r"^\c1$", "\\c1"));
+        assert!(m(r"^a\0$", "a\0"));
+        // Review fixes: word-boundary escapes, legacy octal, class control
+        // letters, class set syntax, dot, empty classes.
+        assert!(m(r"^\<script\>$", "<script>"));
+        assert!(!m(r"^\<script\>$", "script"));
+        assert!(m(r"^a\012b$", "a\nb"));
+        // Annex B: `\010` (three digits at most), then a literal `1`.
+        assert!(m(r"^\0101$", "\u{8}1"));
+        assert!(m(r"^\08$", "\08"));
+        assert!(m(r"^\0400$", " 0"));
+        assert!(m(r"^[\c1]$", "\u{11}"));
+        assert!(!m(r"^[\c1]+$", "c1"));
+        assert!(m(r"^[\c_]$", "\u{1f}"));
+        assert!(m(r"^[a&&b]+$", "a&&b"));
+        assert!(m(r"^[~~]$", "~"));
+        assert!(m(r"^[[a]+$", "[a"));
+        assert!(m(r"^[[a]]$", "a]"));
+        assert!(!m(r"^a.b$", "a\rb"));
+        assert!(!m(r"^a.b$", "a\u{2028}b"));
+        assert!(m(r"^a.b$", "a\u{e9}b"));
+        assert!(m(r"^[a.]$", "."));
+        assert!(!m(r"^a[]b$", "ab"));
+        assert!(m(r"^a[^]b$", "a\nb"));
+        assert!(m(r"^[^a]$", "b"));
+        assert!(!m(r"^[^a]$", "a"));
+        assert!(m(r"^\q\y\E\Q\R\X\N$", "qyEQRXN"));
+        assert!(m("^\\\u{e9}$", "\u{e9}"));
+        assert!(m(r"^(?<n>a)\k<n>$", "aa"));
+        assert!(m(r"^(a)\1$", "aa"));
+        assert!(m(r"^\t\v\f$", "\t\x0B\x0C"));
+        // Escaped backslashes and other escapes are untouched.
+        assert!(m(r"^\\d$", "\\d"));
+        assert!(m(r"^\/a\.b$", "/a.b"));
+        assert!(m(r"^[\]\d]+$", "]1"));
+        assert_eq!(js_classes(r"^\/(?:[^\/]+?)$"), r"^\/(?:[^\/]+?)$");
+    }
+
+    // The fail-open direction: a `missing` value with `\w` decided by Rust
+    // that a Latin-1 value matches, skipped the proxy, and Next would not.
+    #[test]
+    fn missing_conditions_use_javascript_classes() {
+        let condition =
+            destination::HasCondition::new(HasKind::Header, Some("x-k"), Some(r"\w{3}")).unwrap();
+        let value = condition.value.as_ref().unwrap();
+        assert!(value.is_match("abc").unwrap());
+        assert!(!value.is_match("\u{e9}\u{e9}\u{e9}").unwrap());
+    }
     use crate::routing::query::Value;
 
     /// `fancy-regex` gives up on this pattern for a long run of `a`s.

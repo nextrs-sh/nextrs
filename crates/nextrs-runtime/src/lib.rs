@@ -24,6 +24,7 @@ mod clock;
 mod embedded_js;
 mod esm;
 mod external;
+mod ids;
 mod internal;
 mod memory;
 mod metrics;
@@ -77,9 +78,9 @@ pub use crate::modules::{
     traced_file_grants,
 };
 pub use crate::net::{
-    AddrRange, AllowRule, Denied, NetworkConfig, NetworkLimits, NetworkPolicy, Scheme,
-    SocketLimits, Upstream, UpstreamBody, UpstreamBodyStream, UpstreamError, UpstreamRequest,
-    UpstreamResponse,
+    AddrRange, AllowRule, Denied, METADATA_ADDRESSES, NetworkConfig, NetworkLimits, NetworkPolicy,
+    Scheme, SocketLimits, Upstream, UpstreamBody, UpstreamBodyStream, UpstreamError,
+    UpstreamRequest, UpstreamResponse,
 };
 pub use crate::pool::{Executor, FailureReason, ReclaimLevel, ReclaimReport};
 pub use crate::response::{ResponseEvent, ResponseStream};
@@ -89,10 +90,246 @@ pub use crate::sandbox::{FsDenied, FsPolicy};
 /// before the first [`Executor`] starts. Returns the flags V8 did not
 /// recognize. For tuning experiments: some V8 flags weaken the sandbox
 /// (`--allow-natives-syntax` exposes engine internals to JavaScript).
+///
+/// Flags in [`refused_v8_flags`] are never applied; they are returned with
+/// the unrecognized ones.
 pub fn set_v8_flags(flags: &[String]) -> Vec<String> {
+    let refused = refused_v8_flags(flags);
     let mut args = vec!["nextrs".to_owned()];
-    args.extend(flags.iter().cloned());
-    deno_core::v8_set_flags(args).into_iter().skip(1).collect()
+    args.extend(flags.iter().filter(|f| !refused.contains(f)).cloned());
+    let mut rejected: Vec<String> = deno_core::v8_set_flags(args).into_iter().skip(1).collect();
+    rejected.extend(refused);
+    rejected
+}
+
+/// V8 flags NextRS refuses: each makes the string hash seed predictable
+/// (a fixed `--hash-seed`, a fixed `--random-seed` or `--predictable` for
+/// the generator it is drawn from, or no rehashing of the snapshot's
+/// built-in seed), which reopens hash flooding with crafted request data.
+///
+/// Every spelling V8 accepts is refused, negated ones included: V8 reads
+/// `--no-random-seed=7` (or `--norandom_seed=7`) as an illegal value for an
+/// integer flag only after it has stored the 7, so the seed is fixed all
+/// the same.
+pub fn refused_v8_flags(flags: &[String]) -> Vec<String> {
+    const REFUSED: [&str; 4] = ["predictable", "random-seed", "hash-seed", "rehash-snapshot"];
+    flags
+        .iter()
+        .filter(|flag| {
+            // V8 reads a flag up to a NUL: what follows it would escape the
+            // check below.
+            if flag.contains('\0') {
+                return true;
+            }
+            let name = flag.trim_start_matches('-').replace('_', "-");
+            let name = name.split('=').next().unwrap_or_default();
+            let base = name
+                .strip_prefix("no-")
+                .or_else(|| name.strip_prefix("no"))
+                .unwrap_or(name);
+            REFUSED.contains(&name) || REFUSED.contains(&base)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether this build has the test-only `fault-injection` hooks (never in
+/// release or dist builds of the CLI; `cargo test --workspace` and
+/// `--all-targets` builds unify the feature in). The CLI logs an error at
+/// start when it is set.
+pub const TEST_HOOKS_COMPILED: bool = cfg!(feature = "fault-injection");
+
+#[cfg(feature = "fault-injection")]
+static RAW_OPS_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test-only: lets executors whose environment names `NEXTRS_TEST_RAW_OPS`
+/// keep the raw op table (tests/permissions.rs). Exists only with the
+/// `fault-injection` feature, and nothing outside tests calls it.
+#[cfg(feature = "fault-injection")]
+#[doc(hidden)]
+pub fn allow_raw_ops_for_tests() {
+    RAW_OPS_FOR_TESTS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How NextRS treats one entry of the operator's `--v8-flags`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V8FlagClass {
+    /// Heap and garbage-collector sizing and tracing (and `--jitless`):
+    /// accepted, with the experimental-flags warning.
+    Tuning,
+    /// Every other V8 flag. They change how V8 compiles or checks code,
+    /// write profiles and logs to files, or are meant for V8's own tests;
+    /// some crash the process. Accepted only with `--allow-unsafe-v8-flags`.
+    Unsafe,
+    /// Never accepted; the text says why.
+    Refused(&'static str),
+    /// Not a flag (no leading `-`): a value given as a separate word. V8
+    /// would read it as the value of the flag before it, so it could set
+    /// what the classification of that flag did not see.
+    NotAFlag,
+}
+
+/// Heap and garbage-collector sizing and tracing flags, the only ones
+/// accepted without `--allow-unsafe-v8-flags` (either polarity, any value:
+/// V8 itself refuses malformed values).
+const TUNING_V8_FLAGS: [&str; 15] = [
+    "max-old-space-size",
+    "max-semi-space-size",
+    "min-semi-space-size",
+    "max-heap-size",
+    "initial-heap-size",
+    "initial-old-space-size",
+    "semi-space-growth-factor",
+    "optimize-for-size",
+    "memory-reducer",
+    "single-threaded-gc",
+    "trace-gc",
+    "trace-gc-verbose",
+    "trace-gc-nvp",
+    "trace-gc-ignore-scavenger",
+    "jitless",
+];
+
+/// Refused flags by name (either polarity), with the reason given to the
+/// operator. Names ending in `-` are prefixes. Closed under V8's flag
+/// implications at the pinned V8 (`scripts/v8-seeded/pin.env`): every flag
+/// whose `DEFINE_*IMPLICATION` sets a refused flag, and every
+/// `DEFINE_TEST_ONLY_FLAG`, is refused too, so the acknowledgment for other
+/// flags cannot switch a refused one on. Recheck on a V8 upgrade.
+const REFUSED_V8_FLAGS: [(&str, &str); 27] = [
+    ("predictable", HASH_SEED_REASON),
+    ("random-seed", HASH_SEED_REASON),
+    ("hash-seed", HASH_SEED_REASON),
+    ("rehash-snapshot", HASH_SEED_REASON),
+    ("allow-natives-syntax", INTRINSICS_REASON),
+    ("allow-natives-for-differential-fuzzing", INTRINSICS_REASON),
+    ("expose-", INTRINSICS_REASON),
+    ("wasm-bounds-checks", MEMORY_SAFETY_REASON),
+    ("wasm-stack-checks", MEMORY_SAFETY_REASON),
+    ("experimental-wasm-skip-", MEMORY_SAFETY_REASON),
+    (
+        "experimental-wasm-assume-ref-cast-succeeds",
+        MEMORY_SAFETY_REASON,
+    ),
+    ("experimental-wasm-ref-cast-nop", MEMORY_SAFETY_REASON),
+    ("fuzzing", TEST_ONLY_REASON),
+    ("sandbox-testing", TEST_ONLY_REASON),
+    ("sandbox-fuzzing", TEST_ONLY_REASON),
+    ("mock-arraybuffer-allocator", TEST_ONLY_REASON),
+    ("abort-on-uncaught-exception", TEST_ONLY_REASON),
+    ("test-only-unsafe", TEST_ONLY_REASON),
+    ("sandbox-trap-fuzzing", TEST_ONLY_REASON),
+    ("run-as-security-poc", TEST_ONLY_REASON),
+    ("run-as-sandbox-security-poc", TEST_ONLY_REASON),
+    ("disallow-unsafe-flags", TEST_ONLY_REASON),
+    ("verify-predictable", HASH_SEED_REASON),
+    ("wasm-unsafe-fast-api-wrapper", MEMORY_SAFETY_REASON),
+    ("allow-unsafe-function-constructor", INTRINSICS_REASON),
+    ("wasm-generate-compilation-hints", TEST_ONLY_REASON),
+    ("trace-wasm-generate-compilation-hints", TEST_ONLY_REASON),
+];
+
+const HASH_SEED_REASON: &str = "makes V8's string hash seed predictable, which lets crafted \
+     request data flood hash tables";
+const INTRINSICS_REASON: &str = "exposes engine internals to application code (some of them \
+     end the process)";
+const MEMORY_SAFETY_REASON: &str = "removes WebAssembly memory-safety checks";
+const TEST_ONLY_REASON: &str = "a V8 test configuration: it weakens memory safety or makes \
+     application errors end the process";
+
+/// The flag's name with `_` read as `-` (as V8 reads it), and the name
+/// without a `no`/`no-` negation.
+fn v8_flag_names(flag: &str) -> (String, String) {
+    let name = flag.trim_start_matches('-').replace('_', "-");
+    let name = name.split('=').next().unwrap_or_default().to_owned();
+    let base = name
+        .strip_prefix("no-")
+        .or_else(|| name.strip_prefix("no"))
+        .unwrap_or(&name)
+        .to_owned();
+    (name, base)
+}
+
+/// Classifies one `--v8-flags` entry (see [`V8FlagClass`]).
+pub fn classify_v8_flag(flag: &str) -> V8FlagClass {
+    // V8 reads a flag up to a NUL: what follows it would escape the checks.
+    if flag.contains('\0') {
+        return V8FlagClass::Refused("contains a NUL byte");
+    }
+    if !flag.starts_with('-') || flag.trim_start_matches('-').is_empty() {
+        return V8FlagClass::NotAFlag;
+    }
+    let (name, base) = v8_flag_names(flag);
+    let matches = |pattern: &str| {
+        [&name, &base]
+            .into_iter()
+            .any(|n| match pattern.strip_suffix('-') {
+                Some(prefix) => n.starts_with(prefix) && n.len() > prefix.len(),
+                None => n == pattern,
+            })
+    };
+    if let Some((_, reason)) = REFUSED_V8_FLAGS
+        .iter()
+        .find(|(pattern, _)| matches(pattern))
+    {
+        return V8FlagClass::Refused(reason);
+    }
+    if TUNING_V8_FLAGS.iter().any(|tuning| matches(tuning)) {
+        V8FlagClass::Tuning
+    } else {
+        V8FlagClass::Unsafe
+    }
+}
+
+/// Checks the operator's `--v8-flags` before any is applied. Refused flags
+/// and words that are not flags are errors; flags outside the tuning set
+/// are errors unless `allow_unsafe` (`--allow-unsafe-v8-flags`). Returns the
+/// accepted flags outside the tuning set, for the caller to log.
+pub fn check_v8_flags(flags: &[String], allow_unsafe: bool) -> Result<Vec<String>, String> {
+    let mut unsafe_flags = Vec::new();
+    for flag in flags {
+        match classify_v8_flag(flag) {
+            V8FlagClass::Tuning => {}
+            V8FlagClass::Unsafe => unsafe_flags.push(flag.clone()),
+            V8FlagClass::Refused(reason) => {
+                return Err(format!(
+                    "V8 flag not allowed: {} ({reason})",
+                    flag.replace('\0', "\\0")
+                ));
+            }
+            V8FlagClass::NotAFlag => {
+                return Err(format!(
+                    "--v8-flags: '{flag}' is not a flag; give values as --flag=value"
+                ));
+            }
+        }
+    }
+    if !allow_unsafe && !unsafe_flags.is_empty() {
+        return Err(format!(
+            "V8 flags outside the heap and garbage-collector tuning set need \
+             --allow-unsafe-v8-flags: {} (they change how V8 compiles or checks code, \
+             can write files, and some end the process; see docs/configuration.md)",
+            unsafe_flags.join(" ")
+        ));
+    }
+    Ok(unsafe_flags)
+}
+
+/// Gives every isolate its own random string hash seed. V8's embedded
+/// snapshot carries the seed it was built with, and V8 keeps it unless
+/// `--rehash-snapshot` is set, so without this every NextRS isolate (and
+/// every process built from the same V8) hashes strings the same way and
+/// colliding input can be computed in advance. `--hash-seed=0` draws the
+/// seed from each isolate's random generator. Runs once, after any
+/// `--v8-flags` (so these win) and before the first isolate exists (V8
+/// freezes its flags when it initializes).
+pub(crate) fn randomize_hash_seed() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let args = ["nextrs", "--rehash-snapshot", "--hash-seed=0"].map(str::to_owned);
+        let unknown = deno_core::v8_set_flags(args.to_vec());
+        debug_assert_eq!(unknown, ["nextrs"], "V8 refused the hash seed flags");
+    });
 }
 
 /// The Node.js version the runtime reports in `process.version`: the
@@ -271,6 +508,10 @@ pub struct Limits {
     /// within a minute, up to `restart_backoff_max`.
     pub restart_backoff_initial: Duration,
     pub restart_backoff_max: Duration,
+    /// How long an isolate's thread may take to end after its termination
+    /// before it is left running and the slot replaced (an isolate blocked
+    /// in native code that termination cannot reach). Default 30 s.
+    pub wedge_timeout: Duration,
     /// On shutdown, how long in-flight requests may run before their
     /// isolates are terminated.
     pub shutdown_grace: Duration,
@@ -323,6 +564,7 @@ impl Default for Limits {
             response_buffer_bytes: 64 * 1024,
             restart_backoff_initial: Duration::from_millis(100),
             restart_backoff_max: Duration::from_secs(30),
+            wedge_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(10),
             memory_admission: None,
             external_memory_limit_bytes: None,
@@ -389,6 +631,21 @@ pub struct RouteMeta {
     pub rewrite: Option<Rewrite>,
     /// With Next's i18n config: the locale meta routing found.
     pub locale: Option<LocaleMeta>,
+    /// A dynamic route requested by its own template path
+    /// (`/blog/%5Bslug%5D`): the route's page and the pathname (without
+    /// basePath or locale) its params come from. next start passes a dynamic
+    /// route its params from the path; without them Next's handler takes a
+    /// param left as its placeholder from a same-named query parameter.
+    pub template: Option<TemplateParams>,
+}
+
+/// See [`RouteMeta::template`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateParams {
+    /// The route's page, e.g. `/blog/[slug]`.
+    pub page: String,
+    /// The requested pathname, without basePath or locale.
+    pub pathname: String,
 }
 
 /// next start's locale request meta (`locale`, `defaultLocale`,
@@ -522,5 +779,158 @@ impl RenderError {
             Self::MemoryPressure => 2,
             _ => 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod v8_flag_tests {
+    use super::{V8FlagClass, check_v8_flags, classify_v8_flag, refused_v8_flags};
+
+    fn owned(flags: &[&str]) -> Vec<String> {
+        flags.iter().map(|f| (*f).to_owned()).collect()
+    }
+
+    #[test]
+    fn flags_that_make_the_hash_seed_predictable_are_refused() {
+        let flags = owned(&[
+            "--predictable",
+            "--random-seed=42",
+            "--random_seed=1",
+            "--hash-seed=7",
+            "--hash_seed",
+            "--no-rehash-snapshot",
+            "--no_rehash_snapshot",
+            "--rehash-snapshot=false",
+            "--norehash-snapshot",
+            "--norehash_snapshot",
+            "-hash-seed=7",
+            // Negated spellings still store an integer value in V8.
+            "--no-random-seed=7",
+            "--norandom_seed=7",
+            "--no-random-seed",
+            "--no_hash_seed=3",
+            "--nohash-seed=3",
+            "--no-predictable",
+            "--max-old-space-size=64\0--random-seed=7",
+        ]);
+        assert_eq!(refused_v8_flags(&flags), flags);
+    }
+
+    #[test]
+    fn other_flags_are_not_refused() {
+        let flags = owned(&[
+            "--max-old-space-size=64",
+            "--predictable-gc-schedule",
+            "--expose-gc",
+            "--no-opt",
+            "--stack-size=900",
+            "--nopredictable-gc-schedule",
+            "--no-expose-gc",
+        ]);
+        assert!(refused_v8_flags(&flags).is_empty());
+    }
+
+    #[test]
+    fn tuning_flags_are_accepted_in_either_polarity() {
+        for flag in [
+            "--max-old-space-size=64",
+            "--max-semi-space-size=8",
+            "--min_semi_space_size=8",
+            "--optimize-for-size",
+            "--no-memory-reducer",
+            "--nomemory_reducer",
+            "--trace-gc",
+            "--trace-gc-nvp",
+            "--single-threaded-gc",
+            "--jitless",
+            "-max-old-space-size=64",
+        ] {
+            assert_eq!(classify_v8_flag(flag), V8FlagClass::Tuning, "{flag}");
+        }
+    }
+
+    #[test]
+    fn flags_that_expose_internals_or_remove_checks_are_refused() {
+        for flag in [
+            "--allow-natives-syntax",
+            "--allow_natives_syntax",
+            "--noallow-natives-syntax",
+            "--allow-natives-for-differential-fuzzing",
+            "--expose-gc",
+            "--expose_gc_as=collect",
+            "--expose-trigger-failure",
+            "--expose-externalize-string",
+            "--expose-memory-corruption-api",
+            "--no-expose-wasm",
+            "--no-wasm-bounds-checks",
+            "--nowasm_bounds_checks",
+            "--no-wasm-stack-checks",
+            "--experimental-wasm-skip-bounds-checks",
+            "--experimental-wasm-skip-null-checks",
+            "--fuzzing",
+            "--sandbox-testing",
+            "--abort-on-uncaught-exception",
+            "--mock-arraybuffer-allocator",
+            "--hash-seed=7",
+            "--no-random-seed=7",
+            "--max-old-space-size=64\0--allow-natives-syntax",
+            // Flags that imply a refused one (V8 DEFINE_IMPLICATION).
+            "--run-as-security-poc",
+            "--run-as-sandbox-security-poc",
+            "--disallow-unsafe-flags",
+            "--sandbox-trap-fuzzing",
+            "--verify-predictable",
+            "--test-only-unsafe",
+            "--wasm-unsafe-fast-api-wrapper",
+            "--allow-unsafe-function-constructor",
+            "--wasm-generate-compilation-hints",
+        ] {
+            assert!(
+                matches!(classify_v8_flag(flag), V8FlagClass::Refused(_)),
+                "{flag}: {:?}",
+                classify_v8_flag(flag)
+            );
+        }
+        // Refused even with the acknowledgment.
+        let error = check_v8_flags(&["--expose-gc".to_owned()], true).unwrap_err();
+        assert!(error.contains("--expose-gc"), "{error}");
+    }
+
+    #[test]
+    fn other_flags_need_the_acknowledgment() {
+        let flags: Vec<String> = [
+            "--perf-basic-prof",
+            "--logfile=/dev/null",
+            "--no-opt",
+            "--stack-size=900",
+            "--predictable-gc-schedule",
+            "--max-semi-space-size=8",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for flag in &flags[..5] {
+            assert_eq!(classify_v8_flag(flag), V8FlagClass::Unsafe, "{flag}");
+        }
+        let error = check_v8_flags(&flags, false).unwrap_err();
+        assert!(error.contains("--allow-unsafe-v8-flags"), "{error}");
+        assert!(error.contains("--perf-basic-prof"), "{error}");
+        assert!(!error.contains("--max-semi-space-size"), "{error}");
+        assert_eq!(check_v8_flags(&flags, true).unwrap(), flags[..5].to_vec());
+        assert_eq!(
+            check_v8_flags(&["--max-semi-space-size=8".to_owned()], false).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn values_must_be_attached_to_their_flag() {
+        // V8 would read the separate word as the value of the flag before
+        // it, unseen by the classification of that flag.
+        for word in ["8", "--", "-", "allow-natives-syntax"] {
+            assert_eq!(classify_v8_flag(word), V8FlagClass::NotAFlag, "{word}");
+        }
+        let error = check_v8_flags(&["--max-semi-space-size".to_owned(), "8".to_owned()], true)
+            .unwrap_err();
+        assert!(error.contains("--flag=value"), "{error}");
     }
 }

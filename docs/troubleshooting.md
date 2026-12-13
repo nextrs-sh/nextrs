@@ -13,7 +13,7 @@ serve an application the way `next start` does.
 | Command | What it tells you |
 |---|---|
 | `nextrs inspect <app>` | How each route of the build will be served, and every `[unsupported]` diagnostic. NextRS refuses at startup what it cannot serve correctly. |
-| `nextrs doctor <app>` (from 0.1.0-rc.3) | Read-only checks of the environment, the installed Next.js, Node.js API use in the server code and the planned options, each with what to change. See [doctor](cli/doctor.md). |
+| `nextrs doctor <app>` (from 0.1.0-rc.3) | Read-only checks of the environment, the installed Next.js, Node.js API use in the server code and the planned options (pass your `nextrs start` options, and `--container-memory` for the deployment's limit), each with what to change. See [doctor](cli/doctor.md). |
 | `nextrs start --help` | Every option of the binary you are running. |
 | `--log-format json` | Structured logs; executor errors are logged under `nextrs::executor` with the route. |
 | `--metrics-addr` | Prometheus metrics; [deployment](deployment.md#what-to-watch) lists the ones that explain overload, isolate restarts and memory. |
@@ -40,6 +40,11 @@ proxies, see [`release/README.md`, Troubleshooting](../release/README.md#16-trou
 | Situation | Steps |
 |---|---|
 | Startup refused, `unsupported-next-version` | Rebuild the application with Next.js 16.4.x. `--allow-unsupported` starts it anyway, with undefined behaviour |
+| Startup refused: `--js-heap-limit auto: … cannot hold N isolate(s)` | The container's memory limit cannot hold the isolates' minimum heaps beside NextRS's reserve; the message says how much is needed. Use fewer `--isolates`, smaller caches, or more memory. `nextrs doctor --container-memory <MiB>` shows the same decision before deploying. An explicit `--js-heap-limit MIB` starts anyway, at the risk of an out-of-memory kill |
+| Startup refused: `pass --skip-middleware as well` or `pass --ignore-skip-proxy-url-normalize as well` | The build has edge middleware, or sets `skipProxyUrlNormalize` with a proxy. `--allow-unsupported` alone no longer skips them: the middleware would not run at all, or the proxy's matchers would see normalized URLs. Use a Node.js `proxy.ts`, or remove the setting; the extra flags start the build without that protection |
+| Startup refused: `V8 flag not allowed` or `need --allow-unsafe-v8-flags` | `--v8-flags` accepts heap and garbage-collector tuning flags only. Remove the others in production |
+| Redirects and absolute URLs use `http://`, the wrong host, or one client address for everyone, behind a proxy | Forwarded headers are removed unless the connection comes from `--trusted-proxy`. List the proxy's address (`127.0.0.1` for a proxy on the same host); the first request with such headers logs a warning naming the option |
+| Rewrites to another origin answer `502` with `x-nextrs-error: external-rewrite-denied` | The destination is not allowed by `--net-allow`, or its host resolves to a private address not in `--net-allow-addr`. The warning in the log names the origin and the reason; the client sees a fixed text |
 | Startup fails with an application error | Usually a missing `--js-env` variable: startup names unset ones. Run the build under `next start` with the same environment to compare |
 | Server Actions answer 500 behind a proxy | The public host is not reaching Next. Add the proxy with `--trusted-proxy` and make it set `X-Forwarded-Host` and `-Proto` |
 | `fetch` fails in the application | The destination or its address is not allowed. Logs name the refused host. Add `--net-allow` (and `--net-allow-addr` for private ranges) |

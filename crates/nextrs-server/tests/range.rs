@@ -297,7 +297,10 @@ async fn empty_and_missing_files() {
 
 /// A range from a large file is read alone and lands at the right offset;
 /// the full gzip response of a file above the cache's entry limit is still
-/// compressed (per request, not held).
+/// compressed (per request, not held). Above 4 MiB the file is streamed
+/// from disk even without a native buffer budget (RC6-05, RES-02), so the
+/// compression cache never sees it (as with a budget): not counted as
+/// bypassed.
 #[tokio::test]
 async fn large_files() {
     let f = fixture("large").await;
@@ -316,7 +319,7 @@ async fn large_files() {
     assert_eq!(header(&response, "content-encoding"), Some("gzip"));
     assert_eq!(gunzip(&body), file);
     assert_eq!(cache_stat(&f.cache, "entries"), 0);
-    assert_eq!(cache_stat(&f.cache, "bypassed"), 1);
+    assert_eq!(cache_stat(&f.cache, "bypassed"), 0);
 }
 
 /// RFC 9110 section 14.2: GET is the only method with ranges. HEAD

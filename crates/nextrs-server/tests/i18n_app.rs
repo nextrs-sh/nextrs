@@ -24,7 +24,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use nextrs_adapter::Severity;
-use nextrs_server::ServerOptions;
+use nextrs_server::{ServerOptions, StartError};
 use tower::ServiceExt;
 
 fn snapshot() -> PathBuf {
@@ -257,4 +257,70 @@ async fn missing_static_asset_under_a_locale_is_plain_text() {
     let (status, body) = get(&app, "/FR/_next/static/chunks/missing.js").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_ne!(body, "Not Found");
+}
+
+/// A build that sets `skipProxyUrlNormalize` with a proxy: NextRS would
+/// give the proxy normalized URLs, so `--allow-unsupported` alone does not
+/// start it; `--ignore-skip-proxy-url-normalize` (named after the setting)
+/// must acknowledge it, as `--skip-middleware` does for edge middleware.
+#[tokio::test]
+async fn skip_proxy_url_normalize_needs_its_own_acknowledgment() {
+    let dir = std::env::temp_dir().join(format!(
+        "nextrs-server-i18n-app-skip-normalize-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&snapshot(), &dir);
+    let path = dir.join(".next/required-server-files.json");
+    let mut required: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    required["config"]["skipProxyUrlNormalize"] = serde_json::Value::Bool(true);
+    std::fs::write(&path, serde_json::to_vec(&required).unwrap()).unwrap();
+    let info = nextrs_adapter::inspect(&dir).unwrap();
+    assert!(info.config.skip_proxy_url_normalize);
+
+    match nextrs_server::app(&info, &ServerOptions::default()).await {
+        Err(StartError::Unsupported(diagnostics)) => {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == "skip-proxy-url-normalize")
+            );
+        }
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("started without --allow-unsupported"),
+    }
+    let allowed = ServerOptions {
+        allow_unsupported: true,
+        ..ServerOptions::default()
+    };
+    match nextrs_server::app(&info, &allowed).await {
+        Err(error @ StartError::ProxyUrlNormalizeIgnored(_)) => {
+            let message = error.to_string();
+            assert!(message.contains("skipProxyUrlNormalize"), "{message}");
+            assert!(
+                message.contains("--ignore-skip-proxy-url-normalize"),
+                "{message}"
+            );
+        }
+        Err(other) => panic!("unexpected error {other}"),
+        Ok(_) => panic!("normalized proxy URLs served without the acknowledgment"),
+    }
+    // --skip-middleware is about edge middleware, not this.
+    let other_ack = ServerOptions {
+        allow_unsupported: true,
+        skip_middleware: true,
+        ..ServerOptions::default()
+    };
+    assert!(matches!(
+        nextrs_server::app(&info, &other_ack).await,
+        Err(StartError::ProxyUrlNormalizeIgnored(_))
+    ));
+    let acknowledged = ServerOptions {
+        allow_unsupported: true,
+        ignore_skip_proxy_url_normalize: true,
+        ..ServerOptions::default()
+    };
+    assert!(nextrs_server::app(&info, &acknowledged).await.is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -164,3 +164,128 @@ async fn process_and_container_figures_appear_once() {
         }
     }
 }
+
+fn empty_sources(http: Arc<HttpMetrics>) -> nextrs_server::MetricsSources {
+    nextrs_server::MetricsSources {
+        executor: None,
+        images: None,
+        compression: None,
+        http,
+        ready_min_isolates: 0,
+        reclaim: None,
+        native_buffers: None,
+        prerender: None,
+    }
+}
+
+/// One request over a fresh connection; the response text (empty when the
+/// connection closed first) and how long it took.
+async fn raw_get(addr: std::net::SocketAddr, path: &str) -> (String, std::time::Duration) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let started = std::time::Instant::now();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_end(&mut out),
+    )
+    .await;
+    (
+        String::from_utf8_lossy(&out).into_owned(),
+        started.elapsed(),
+    )
+}
+
+/// The metrics listener's production limits (HTTP-07): deadlines and a
+/// low connection cap, unlike plain `axum::serve`, which set none.
+#[test]
+fn the_metrics_listener_has_deadlines_and_a_connection_cap() {
+    let options = nextrs_server::metrics_serve_options();
+    assert!(options.max_connections <= 16, "{}", options.max_connections);
+    assert!(options.header_read_timeout <= std::time::Duration::from_secs(10));
+    assert!(
+        options
+            .write_timeout
+            .is_some_and(|t| t <= std::time::Duration::from_secs(10))
+    );
+    assert!(options.max_buf_size <= 16 * 1024);
+}
+
+/// A client that connects to the metrics port and never completes its
+/// request is disconnected at the header deadline, connections beyond the
+/// cap wait instead of being served at once, and scrapes are not counted in
+/// the application's HTTP metrics (HTTP-07, RES-12).
+#[tokio::test]
+async fn a_stalled_metrics_client_is_disconnected_and_the_cap_holds() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let http = HttpMetrics::new();
+    let deadline = std::time::Duration::from_millis(400);
+    let options = nextrs_server::ServeOptions {
+        max_connections: 2,
+        header_read_timeout: deadline,
+        ..nextrs_server::metrics_serve_options()
+    };
+    tokio::spawn(nextrs_server::serve_metrics_with(
+        listener,
+        empty_sources(http.clone()),
+        options,
+    ));
+
+    // A scrape works.
+    let (response, _) = raw_get(addr, "/metrics").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("nextrs_http_requests_total"),
+        "{response}"
+    );
+
+    // Two clients hold every connection with half a request line each.
+    let mut stalled = Vec::new();
+    for _ in 0..2 {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(b"GET /metr").await.unwrap();
+        stalled.push(stream);
+    }
+    // A third is served only once the deadline has closed one of them.
+    let (response, waited) = raw_get(addr, "/healthz").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        waited >= deadline - std::time::Duration::from_millis(100),
+        "served after {waited:?}, before the stalled clients' deadline"
+    );
+    // And the stalled clients were disconnected.
+    for mut stream in stalled {
+        let mut out = Vec::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read_to_end(&mut out),
+        )
+        .await;
+        assert!(read.is_ok(), "a stalled client is still connected");
+        assert!(
+            !String::from_utf8_lossy(&out).contains("200 OK"),
+            "a stalled client was answered"
+        );
+    }
+
+    // None of this is the application's traffic.
+    let text = http.to_prometheus();
+    assert_eq!(
+        sample(&text, "nextrs_http_connections_total"),
+        0.0,
+        "{text}"
+    );
+    assert_eq!(
+        sample(&text, "nextrs_http_requests_total{class=\"2xx\"}"),
+        0.0,
+        "{text}"
+    );
+}

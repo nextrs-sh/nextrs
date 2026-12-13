@@ -46,6 +46,36 @@ pub(crate) const MAX_KEYS_PER_ISOLATE: usize = 65_536;
 /// single operation far lower, since it runs on the isolate's thread.
 pub(crate) const MAX_DATA_BYTES: usize = 64 * 1024 * 1024;
 
+/// The most PBKDF2 work one call may do, in HMAC iterations over all
+/// output blocks (`iterations × ceil(length / digest length)`). PBKDF2 runs
+/// synchronously on the isolate's thread, where the stall watchdog cannot
+/// interrupt it: unbounded, one call (Node accepts 2^31 - 1 iterations)
+/// would hold the isolate, and every request in it, for many minutes.
+/// 2^23 covers Next.js's Preview Mode key (100 000 × 1) and common
+/// password-hashing settings (OWASP: 600 000 for SHA-256, 210 000 for
+/// SHA-512) many times over, at a few seconds of CPU at most.
+pub(crate) const MAX_PBKDF2_WORK: u64 = 1 << 23;
+
+/// Refuses PBKDF2 parameters above [`MAX_PBKDF2_WORK`].
+pub(crate) fn check_pbkdf2_work(
+    iterations: u32,
+    output_len: usize,
+    digest_len: usize,
+) -> Result<(), JsErrorBox> {
+    let blocks = output_len.div_ceil(digest_len.max(1)) as u64;
+    if u64::from(iterations).saturating_mul(blocks) > MAX_PBKDF2_WORK {
+        return Err(error(
+            "OperationError",
+            &format!(
+                "PBKDF2 work ({iterations} iterations × {blocks} output blocks) is above NextRS's \
+                 limit of {MAX_PBKDF2_WORK} per call: it runs on the request's isolate and \
+                 could not be interrupted"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn error(name: &str, message: &str) -> JsErrorBox {
     JsErrorBox::generic(format!("{name}: {message}"))
 }
@@ -653,11 +683,11 @@ pub(crate) fn op_nextrs_pbkdf2(
     #[smi] keylen: u32,
 ) -> Result<Vec<u8>, JsErrorBox> {
     check_data_len(password.len() + salt.len(), "PBKDF2")?;
-    let algorithm = match digest {
-        "sha1" => ring::pbkdf2::PBKDF2_HMAC_SHA1,
-        "sha256" => ring::pbkdf2::PBKDF2_HMAC_SHA256,
-        "sha384" => ring::pbkdf2::PBKDF2_HMAC_SHA384,
-        "sha512" => ring::pbkdf2::PBKDF2_HMAC_SHA512,
+    let (algorithm, digest_len) = match digest {
+        "sha1" => (ring::pbkdf2::PBKDF2_HMAC_SHA1, 20),
+        "sha256" => (ring::pbkdf2::PBKDF2_HMAC_SHA256, 32),
+        "sha384" => (ring::pbkdf2::PBKDF2_HMAC_SHA384, 48),
+        "sha512" => (ring::pbkdf2::PBKDF2_HMAC_SHA512, 64),
         _ => return Err(error("NotSupportedError", "unsupported PBKDF2 digest")),
     };
     let iterations = std::num::NonZeroU32::new(iterations)
@@ -666,6 +696,7 @@ pub(crate) fn op_nextrs_pbkdf2(
     if keylen as usize > MAX_DATA_BYTES {
         return Err(error("OperationError", "PBKDF2 key length is too large"));
     }
+    check_pbkdf2_work(iterations.get(), keylen as usize, digest_len)?;
     let mut out = vec![0u8; keylen as usize];
     ring::pbkdf2::derive(algorithm, iterations, salt, password, &mut out);
     Ok(out)

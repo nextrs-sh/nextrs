@@ -53,6 +53,15 @@ use crate::{ExecutorConfig, ExecutorError, RenderError, RenderRequest, ResponseS
 
 /// How often supervisors check heartbeats and shutdown progress.
 const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+// `Limits::wedge_timeout` (30 s by default): how long an isolate may take
+// to end after its termination was requested (or after it failed).
+// JavaScript stops within a turn; a thread that takes longer is blocked in
+// native code the termination cannot reach (a hung filesystem, a stalled
+// log pipe, a synchronous native operation, or its runtime waiting for
+// blocking tasks). Past it the slot is replaced and the thread left to end
+// on its own (RES-06): at most one such thread per slot, so memory stays
+// bounded.
 /// Turn-start heartbeats closer together than this are skipped
 /// (`WorkerShared::beat_turn`).
 const HEARTBEAT_GRANULARITY_MS: u64 = 5;
@@ -219,6 +228,13 @@ pub(crate) struct WorkerShared {
     /// Of those, overdraft slots of nested requests (`NESTED_OVERDRAFT`).
     /// Changed only under the pool lock.
     overdraft: AtomicUsize,
+    /// Requests cancelled (client gone, deadline) whose handler or
+    /// `waitUntil` work had not settled: their slot was given back, but
+    /// their JavaScript may still run (RES-03). An isolate whose live and
+    /// abandoned requests together reach twice `max_active_per_isolate`
+    /// takes no new request until some settle or expire. Changed only under
+    /// the pool lock.
+    abandoned: AtomicUsize,
     inbox: Mutex<Option<mpsc::UnboundedSender<Box<Job>>>>,
     epoch: Instant,
     heartbeat_ms: AtomicU64,
@@ -268,6 +284,9 @@ pub(crate) struct WorkerShared {
     termination: Mutex<Option<Termination>>,
     stop: Notify,
     stopping: AtomicBool,
+    /// The thread did not end within `Limits::wedge_timeout` of its termination:
+    /// the supervisor leaves it instead of waiting for it.
+    wedged: AtomicBool,
     /// Memory reclamation asked of this isolate, taken by its thread
     /// between turns of the event loop.
     reclaim: Mutex<Option<ReclaimRequest>>,
@@ -284,6 +303,7 @@ impl WorkerShared {
             state: AtomicU8::new(STARTING),
             active: AtomicUsize::new(0),
             overdraft: AtomicUsize::new(0),
+            abandoned: AtomicUsize::new(0),
             inbox: Mutex::new(Some(inbox)),
             epoch: Instant::now(),
             heartbeat_ms: AtomicU64::new(0),
@@ -310,6 +330,7 @@ impl WorkerShared {
             termination: Mutex::new(None),
             stop: Notify::new(),
             stopping: AtomicBool::new(false),
+            wedged: AtomicBool::new(false),
             reclaim: Mutex::new(None),
             reclaim_signal: Notify::new(),
             #[cfg(feature = "fault-injection")]
@@ -604,6 +625,12 @@ impl WorkerShared {
         *self.termination.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The supervisor asked this isolate to stop for a shutdown (not a
+    /// failure).
+    pub(crate) fn is_stopping_for_shutdown(&self) -> bool {
+        self.termination() == Some(Termination::Shutdown)
+    }
+
     /// Asks the isolate thread to collect garbage at `level` (or the
     /// stronger level already pending) and to report on `done`.
     fn request_reclaim(&self, level: ReclaimLevel, done: oneshot::Sender<Reclaimed>) {
@@ -729,6 +756,65 @@ impl Slot {
                 responding,
             );
         }
+    }
+}
+
+impl Slot {
+    /// The request was cancelled while its JavaScript may still run: gives
+    /// the slot back, as a drop does, and returns the isolate's
+    /// [`Abandoned`] count for it, held until that work settles (or the
+    /// isolate is dropped). `None` for a slot already released.
+    pub(crate) fn abandon(mut self) -> Option<Abandoned> {
+        // A nested request (Next.js fetching its own server) keeps its
+        // whole slot, its overdraft and its internal-request permit: their
+        // pool-wide bounds (NESTED_OVERDRAFT, MAX_INTERNAL_REQUESTS) hold
+        // for as long as its render runs. They are few by those bounds.
+        if self.overdraft || self.internal.is_some() {
+            self.pool.as_ref()?;
+            return Some(Abandoned::Held(self));
+        }
+        let pool = self.pool.take()?;
+        let responding = std::mem::take(&mut self.responding);
+        {
+            let mut state = pool.lock();
+            self.worker.abandoned.fetch_add(1, Ordering::Relaxed);
+            pool.release_locked(
+                &mut state,
+                &self.worker,
+                self.commitment.take(),
+                self.overdraft,
+                responding,
+            );
+        }
+        Some(Abandoned::Counted(AbandonedCount {
+            pool,
+            worker: self.worker.clone(),
+        }))
+    }
+}
+
+/// One cancelled request's JavaScript that may still be running, until
+/// dropped: counted against its isolate ([`WorkerShared::abandoned`]), or
+/// for a nested request its whole slot, still held.
+// The variants' contents are never read: they are held for their `Drop`.
+#[allow(dead_code)]
+pub(crate) enum Abandoned {
+    Counted(AbandonedCount),
+    Held(Slot),
+}
+
+pub(crate) struct AbandonedCount {
+    pool: Arc<PoolInner>,
+    worker: Arc<WorkerShared>,
+}
+
+impl Drop for AbandonedCount {
+    fn drop(&mut self) {
+        let mut state = self.pool.lock();
+        self.worker.abandoned.fetch_sub(1, Ordering::Relaxed);
+        // The isolate may have been at its allowance: queued requests can
+        // use it again.
+        self.pool.dispatch_waiters(&mut state);
     }
 }
 
@@ -862,6 +948,13 @@ impl PoolInner {
         for worker in state.workers.iter().flatten() {
             let active = worker.active.load(Ordering::Relaxed);
             if worker.state() != READY || active >= limit {
+                continue;
+            }
+            // Live requests and cancelled ones still running together
+            // within twice the limit: past it, no new work until some
+            // settle (RES-03).
+            if active + worker.abandoned.load(Ordering::Relaxed) >= limit.saturating_mul(2) {
+                metrics::add(&self.counters.abandoned_skips, 1);
                 continue;
             }
             // With memory admission: an isolate about to reach its heap
@@ -1068,6 +1161,18 @@ impl PoolInner {
         responding: bool,
     ) {
         let mut state = self.lock();
+        self.release_locked(&mut state, worker, commitment, overdraft, responding);
+    }
+
+    /// [`Self::release`] with the pool lock held.
+    fn release_locked(
+        &self,
+        state: &mut PoolState,
+        worker: &Arc<WorkerShared>,
+        commitment: Option<CommitmentId>,
+        overdraft: bool,
+        responding: bool,
+    ) {
         worker.active.fetch_sub(1, Ordering::Relaxed);
         if responding {
             state.responding -= 1;
@@ -1079,7 +1184,7 @@ impl PoolInner {
         if let (Some(gate), Some(id)) = (state.gate.as_mut(), commitment) {
             gate.complete(id);
         }
-        self.dispatch_waiters(&mut state);
+        self.dispatch_waiters(state);
     }
 
     /// A slot for `ticket`. Called in the requesting task: a nested
@@ -1299,6 +1404,7 @@ impl PoolInner {
                     generation: history.generation,
                     state: worker.map_or("restarting", |w| state_name(w.state())),
                     active: worker.map_or(0, |w| w.active.load(Ordering::Relaxed)),
+                    abandoned: worker.map_or(0, |w| w.abandoned.load(Ordering::Relaxed)),
                     heap_used_bytes: worker.map_or(0, |w| w.heap_used.load(Ordering::Relaxed)),
                     heap_total_bytes: worker.map_or(0, |w| w.heap_total.load(Ordering::Relaxed)),
                     external_bytes: worker.map_or(0, |w| w.heap_external.load(Ordering::Relaxed)),
@@ -1392,6 +1498,7 @@ impl Executor {
     /// Returns once all of them accept requests, or the first bootstrap
     /// error (a broken build fails at startup, not on the first request).
     pub fn start(config: ExecutorConfig) -> Result<Arc<Self>, ExecutorError> {
+        crate::randomize_hash_seed();
         let isolates = config.limits.isolates.max(1);
         let counters = Arc::new(Counters::default());
         let net = match &config.network {
@@ -1686,7 +1793,10 @@ impl Executor {
 
     /// Stops admitting requests, lets in-flight requests finish for up to
     /// `shutdown_grace`, then terminates whatever still runs. Blocks until
-    /// every isolate thread has exited. Idempotent.
+    /// every isolate thread has exited, except a thread blocked in native
+    /// code that does not end within `Limits::wedge_timeout` of its
+    /// termination: that one is left running (the process is ending).
+    /// Idempotent.
     pub fn shutdown(&self) {
         self.inner.begin_shutdown();
         let supervisors =
@@ -1736,6 +1846,8 @@ fn supervise(
 ) {
     let limits = inner.config.limits.clone();
     let mut recent_failures: VecDeque<Instant> = VecDeque::new();
+    // A previous generation's thread left running (`Limits::wedge_timeout`).
+    let mut left_running: Option<std::thread::JoinHandle<()>> = None;
     let mut generation = 0;
     // When the previous isolate's heap-limit termination was requested.
     let mut heap_limit_at: Option<Instant> = None;
@@ -1799,7 +1911,7 @@ fn supervise(
                     if let Some(first) = first_boot.take() {
                         worker.terminate(Termination::Shutdown);
                         if let Some(thread) = thread {
-                            let _ = thread.join();
+                            join_isolate(&inner, thread, &worker, &mut left_running);
                         }
                         let _ = first.send(Err(error));
                         return;
@@ -1822,7 +1934,7 @@ fn supervise(
             });
         }
         worker.close_inbox();
-        let panicked = thread.is_some_and(|t| t.join().is_err());
+        let panicked = thread.is_some_and(|t| join_isolate(&inner, t, &worker, &mut left_running));
         let terminated_ms = worker.near_limit_terminated_ms.load(Ordering::Relaxed);
         if terminated_ms > 0 {
             let unwind = worker
@@ -1924,6 +2036,58 @@ fn supervise(
     }
 }
 
+/// Waits for an ended (or terminated) isolate's thread; returns whether it
+/// panicked. A thread still running `Limits::wedge_timeout` after its termination
+/// (`worker.wedged`, set by [`watch`]) or after this wait began is left
+/// running instead, so the slot can be replaced, unless the slot already
+/// left one that has not ended: then this waits, bounding the threads (and
+/// isolates' memory) per slot at two. During shutdown it is always left:
+/// the process is ending.
+fn join_isolate(
+    inner: &PoolInner,
+    thread: std::thread::JoinHandle<()>,
+    worker: &WorkerShared,
+    left_running: &mut Option<std::thread::JoinHandle<()>>,
+) -> bool {
+    let waited = Instant::now();
+    let mut reported = false;
+    while !thread.is_finished() {
+        let overdue = worker.wedged.load(Ordering::Acquire)
+            || waited.elapsed() >= inner.config.limits.wedge_timeout;
+        if overdue {
+            let room = left_running.as_ref().is_none_or(|t| t.is_finished());
+            if room || inner.is_shutting_down() {
+                metrics::add(&inner.counters.isolates_wedged, 1);
+                tracing::error!(
+                    target: "nextrs::executor",
+                    slot = worker.slot,
+                    generation = worker.generation,
+                    "the isolate thread is blocked in native code and did not end after its \
+                     termination; replacing the isolate and leaving the thread to end on its \
+                     own (its memory stays in use until it does)"
+                );
+                *left_running = Some(thread);
+                return false;
+            }
+            if !reported {
+                reported = true;
+                tracing::error!(
+                    target: "nextrs::executor",
+                    slot = worker.slot,
+                    generation = worker.generation,
+                    "the isolate thread is blocked in native code, and an earlier one of this \
+                     slot still is: waiting for one of them before replacing the isolate"
+                );
+            }
+        }
+        worker.interrupt();
+        // Short: an isolate that is ending normally is usually done within
+        // a few milliseconds of its exit report.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().is_err()
+}
+
 /// Whether the supervisor trims the native allocator after an isolate
 /// failed for `reason`: only when configured (`trim_after_replacement`), and
 /// never after a failed bootstrap, which frees little and can repeat at the
@@ -1944,6 +2108,8 @@ fn wait_ready(
 ) -> Result<(), String> {
     let limit = inner.config.limits.bootstrap_timeout;
     let mut expired = false;
+    // When a termination was first seen requested (see `watch`).
+    let mut terminated_at: Option<Instant> = None;
     let deadline = || {
         format!(
             "the isolate did not finish its bootstrap within {:.1} s (--js-bootstrap-timeout)",
@@ -1967,6 +2133,19 @@ fn wait_ready(
         // A termination already requested (the deadline, shutdown, the
         // heap limit) is repeated until the thread reports.
         worker.interrupt();
+        if worker.termination().is_some() {
+            let since = *terminated_at.get_or_insert_with(Instant::now);
+            if since.elapsed() >= inner.config.limits.wedge_timeout {
+                // Blocked in native code during its bootstrap: left to
+                // `join_isolate`, which does not wait for it.
+                worker.wedged.store(true, Ordering::Release);
+                return Err(if expired {
+                    deadline()
+                } else {
+                    "the isolate did not stop during its bootstrap (blocked in native code)".into()
+                });
+            }
+        }
         if let Some(limit) = limit
             && !expired
             && started.elapsed() > limit
@@ -2039,6 +2218,8 @@ fn watch(inner: &PoolInner, worker: &WorkerShared, exit: &Receiver<WorkerExit>) 
     let mut draining_since: Option<Instant> = None;
     // The heartbeat of the turn last reported as blocked.
     let mut blocked_turn: Option<u64> = None;
+    // When a termination was first seen requested.
+    let mut terminated_at: Option<Instant> = None;
     loop {
         match exit.recv_timeout(WATCH_INTERVAL) {
             Ok(result) => return result,
@@ -2049,6 +2230,17 @@ fn watch(inner: &PoolInner, worker: &WorkerShared, exit: &Receiver<WorkerExit>) 
         // A termination already requested is repeated until the thread
         // exits (see `interrupt`).
         worker.interrupt();
+        if worker.termination().is_some() {
+            let since = *terminated_at.get_or_insert_with(Instant::now);
+            if since.elapsed() >= limits.wedge_timeout {
+                worker.wedged.store(true, Ordering::Release);
+                return Err(format!(
+                    "the isolate did not stop within {} ms of its termination (blocked in \
+                     native code)",
+                    limits.wedge_timeout.as_millis()
+                ));
+            }
+        }
         // One reading of each: the turn may end between a second call and
         // the log, which then showed the stall as busy_ms=0.
         let busy = worker.busy_for();

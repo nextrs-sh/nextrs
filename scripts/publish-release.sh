@@ -18,6 +18,9 @@
 # version, this channel and the same archive. --dry-run verifies, then
 # prints the publish command instead of running it.
 #
+# With EXPECT_ARCHIVE_SHA256 / EXPECT_TARBALL_SHA256 set (release.yml: the
+# build job's outputs), verify also requires those exact files.
+#
 # DIR (default dist) holds what release.yml's build job uploads:
 #   nextrs-v<v>-linux-x86_64.tar.gz{,.sha256}, nextrs-v<v>-linux-x86_64.manifest.json
 #   npm/nextrs-cli-<v>.tgz{,.sha256}, npm/nextrs-cli-<v>.npm.json
@@ -48,10 +51,24 @@ verify() {
   done
   checksum_ok "$ARCHIVE" || die "$(basename "$ARCHIVE") does not match its .sha256"
   checksum_ok "$TARBALL" || die "$(basename "$TARBALL") does not match its .sha256"
+  # The hashes the build job reported (job outputs, not files of the same
+  # artifact): a replaced artifact with matching .sha256 files is refused.
+  if [[ -n ${EXPECT_ARCHIVE_SHA256:-} ]]; then
+    [[ $(sha256sum "$ARCHIVE" | cut -d' ' -f1) == "$EXPECT_ARCHIVE_SHA256" ]] || die "$(basename "$ARCHIVE") is not the archive the build job made"
+  fi
+  if [[ -n ${EXPECT_TARBALL_SHA256:-} ]]; then
+    [[ $(sha256sum "$TARBALL" | cut -d' ' -f1) == "$EXPECT_TARBALL_SHA256" ]] || die "$(basename "$TARBALL") is not the tarball the build job made"
+  fi
 
   [[ $(json "$MANIFEST" version) == "$V" ]] || die "$(basename "$MANIFEST"): version is $(json "$MANIFEST" version), not $V"
   [[ $(json "$MANIFEST" prerelease) == "$PRERELEASE" ]] || die "$(basename "$MANIFEST"): prerelease is $(json "$MANIFEST" prerelease), $V needs $PRERELEASE"
   [[ $(json "$MANIFEST" archive_sha256) == "$(cut -d' ' -f1 "$ARCHIVE.sha256")" ]] || die "$(basename "$MANIFEST"): archive_sha256 is not the archive's"
+  # The binary must be linked with the pinned V8 library (seeded hash).
+  local pinned
+  # V8_PIN_FILE: tests only (test-publish-release.sh uses a fixture pin).
+  pinned=$(sed -n 's/^ARCHIVE_SHA256=//p' "${V8_PIN_FILE:-scripts/v8-seeded/pin.env}")
+  [[ $pinned =~ ^[0-9a-f]{64}$ ]] || die "${V8_PIN_FILE:-scripts/v8-seeded/pin.env} pins no V8 library"
+  [[ $(json "$MANIFEST" v8_library_sha256) == "$pinned" ]] || die "$(basename "$MANIFEST"): v8_library_sha256 is $(json "$MANIFEST" v8_library_sha256), not the pinned V8 library $pinned"
 
   [[ $(json "$NPM_JSON" version) == "$V" ]] || die "$(basename "$NPM_JSON"): version is $(json "$NPM_JSON" version), not $V"
   [[ $(json "$NPM_JSON" dist_tag) == "$NPM_TAG" ]] || die "$(basename "$NPM_JSON"): dist_tag is $(json "$NPM_JSON" dist_tag), $V needs $NPM_TAG"

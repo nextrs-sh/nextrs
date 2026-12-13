@@ -75,13 +75,13 @@ Download the archive and its checksum from the GitHub release, verify the
 checksum, and put the binary on your `PATH`:
 
 ```bash
-V=0.1.0-rc.5
+V=0.1.0-rc.6
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/nextrs-sh/nextrs/releases/download/v$V/nextrs-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c nextrs-v$V-linux-x86_64.tar.gz.sha256
 tar -xzf nextrs-v$V-linux-x86_64.tar.gz
 sudo install -m 0755 nextrs-v$V-linux-x86_64/nextrs /usr/local/bin/nextrs
-nextrs --version        # nextrs 0.1.0-rc.5
+nextrs --version        # nextrs 0.1.0-rc.6
 ```
 
 The archive contains:
@@ -101,7 +101,7 @@ The archive contains:
 Next.js application as a development dependency:
 
 ```bash
-npm install -D @nextrs/cli@0.1.0-rc.5      # or: pnpm add -D @nextrs/cli@0.1.0-rc.5
+npm install -D @nextrs/cli@0.1.0-rc.6      # or: pnpm add -D @nextrs/cli@0.1.0-rc.6
 npx next build                              # Node.js builds the application
 npx nextrs start . --js-runtime embedded-v8
 ```
@@ -240,28 +240,40 @@ and for absolute URLs.
 | Clients connect to NextRS directly | `--strip-forwarded-headers` |
 | Behind a reverse proxy or load balancer | `--trusted-proxy <CIDR of the proxy that connects to NextRS>` |
 | Behind a chain of proxies | `--trusted-proxy` with the last hop, the one that connects to NextRS |
+| Behind a proxy that overwrites every forwarded header, when its address cannot be listed | `--pass-forwarded-headers` (`next start`'s behaviour) |
 
 - **With `--trusted-proxy`,** forwarded headers are kept only on
   connections from the listed addresses. They are removed from every other
   connection.
 - **With `--strip-forwarded-headers`,** they are removed from every request.
+- **With `--pass-forwarded-headers`,** they pass through from every client,
+  as on `next start`.
 - **Configure the proxy as well.** It should overwrite these headers, not
   append to them.
 
-**Do not rely on the default.** Without either flag, forwarded headers
-pass through from any client, as on `next start`. NextRS logs a warning
-when you combine that with a non-loopback `--host`.
+**The default removes them** (from 0.1.0-rc.6). Without any of these
+flags, `X-Forwarded-*`, `Forwarded`, `X-Real-IP` and the client-address
+headers CDNs set are removed from every request, and the first request
+that had any logs a warning. **This differs from `next start`**, which
+passes them through. Behind a proxy that is not listed with
+`--trusted-proxy`, Next.js then sees the scheme `http` (absolute URLs and
+redirects use `http://`), the proxy's address as every client's, and the
+`Host` the proxy sends: Server Actions keep working only if the proxy
+forwards the public `Host`. See
+[Upgrading](../docs/upgrading.md) and the
+[configuration reference](../docs/configuration.md#reverse-proxies).
 
-What the default allows: a non-browser client can send `Origin:
-https://evil.example` together with `X-Forwarded-Host: evil.example`. That
-request then passes Next's Server Action origin check, on `next start` and
-on NextRS alike.
+What `--pass-forwarded-headers` allows: a non-browser client can send
+`Origin: https://evil.example` together with `X-Forwarded-Host:
+evil.example`. That request then passes Next's Server Action origin check,
+on `next start` and on NextRS alike.
 
 - **Browsers are not affected.** A browser cannot add that header to a
   cross-site request without a CORS preflight.
 - **No victim cookies are exposed.** Clients that can add the header do
   not carry a victim's cookies.
-- **Either flag closes the case.**
+- **The default, `--trusted-proxy` and `--strip-forwarded-headers` close
+  the case.**
 
 What the flags never do:
 
@@ -366,15 +378,19 @@ data in the repository, `benchmarks/results/phase3c/soak-i1/` and
 | 4 | about 0.8–1.2 GiB |
 | 1 | about 0.47 GiB |
 
-**Containers (from 0.1.0-rc.3).** V8 sizes its heaps from the machine's
-memory, not the container's. `--js-heap-limit auto` sizes them from the
-container's limit instead, and `--memory-reclaim-idle` and
-`--memory-pressure-reclaim` return memory after load and under pressure;
-`--profile balanced` and `--profile low-memory` set all three. Further
-resource controls (memory-aware admission, buffer budgets, file-backed
-prerendering) are experimental and off by default and in every profile.
-None of them is a process memory limit, and no container size is
-validated yet. See the
+**Containers (from 0.1.0-rc.6).** Under a container memory limit below
+the machine's memory, and without `--profile` or `--js-heap-limit`, V8
+sizes its heaps from the container's limit (as `--js-heap-limit auto`), and
+`nextrs start` refuses to start when the limit is too small for the
+isolates. The image budgets also follow the limit. `nextrs doctor
+--container-memory MIB` applies the same sizing without starting anything,
+and reports the sum of the configured budgets beside the limit.
+`--memory-reclaim-idle` and `--memory-pressure-reclaim` return memory after
+load and under pressure; `--profile balanced` and `--profile low-memory`
+set them with `auto`. Further resource controls (memory-aware admission,
+buffer budgets, file-backed prerendering) are experimental and off by
+default and in every profile. None of them is a process memory limit, and
+no container size is validated yet. See the
 [configuration reference](../docs/configuration.md#memory).
 
 **State is per isolate.** Module-level JavaScript state, such as an
@@ -508,7 +524,8 @@ NextRS does not claim compatibility with every Next.js application.
    - If an isolate is replaced while a Server Action runs, the client gets
      a `502`. The mutation may or may not have been applied.
    - Use idempotency keys for effects that must happen exactly once.
-6. **Forwarded headers are permissive by default** (§8).
+6. **Forwarded headers are removed by default** (from 0.1.0-rc.6): behind
+   a reverse proxy, list it with `--trusted-proxy` (§8).
 7. **Pages Router tail latency.** Proxied Pages Router p99 is higher than
    that of an earlier build (`964995c`) under open-loop load, a measured
    GC trade-off.
@@ -572,7 +589,7 @@ through GitHub's private vulnerability reporting on the repository
 Verify the download against the published checksum:
 
 ```bash
-sha256sum -c nextrs-v0.1.0-rc.5-linux-x86_64.tar.gz.sha256
+sha256sum -c nextrs-v0.1.0-rc.6-linux-x86_64.tar.gz.sha256
 ```
 
 `BUILD-INFO.json` records the commit, compiler and profile the binary was
@@ -580,7 +597,7 @@ built from, and the binary's own SHA-256. To build the same source
 yourself:
 
 ```bash
-git checkout v0.1.0-rc.5
+git checkout v0.1.0-rc.6
 cargo +1.98.0 build --locked --profile dist -p nextrs-cli
 ```
 

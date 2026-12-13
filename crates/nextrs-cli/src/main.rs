@@ -70,9 +70,23 @@ enum Command {
         host: IpAddr,
         #[arg(long, short, default_value_t = 3000)]
         port: u16,
-        /// Start even if the build uses features NextRS would serve incorrectly.
+        /// Start even if the build uses features NextRS cannot apply. They are
+        /// skipped, not implemented, and each is logged at error level. Edge
+        /// middleware and skipProxyUrlNormalize also need their own flag.
         #[arg(long)]
         allow_unsupported: bool,
+        /// With --allow-unsupported: start even though the build's
+        /// edge-runtime middleware will not run. Every request is then
+        /// served without it, so any authorization it performs is skipped.
+        #[arg(long, requires = "allow_unsupported")]
+        skip_middleware: bool,
+        /// With --allow-unsupported: start even though the build sets
+        /// skipProxyUrlNormalize, which NextRS does not apply. The proxy then
+        /// sees normalized URLs, so a matcher written for the raw form does
+        /// not run for those requests and any authorization it performs is
+        /// skipped.
+        #[arg(long, requires = "allow_unsupported")]
+        ignore_skip_proxy_url_normalize: bool,
         #[arg(long)]
         ignore_adapter_output: bool,
         /// How to execute dynamic routes.
@@ -135,17 +149,20 @@ struct ImageArgs {
     image_max_input_pixels: u64,
     /// Longest transformation; then the source is served unchanged.
     /// Default: the build's experimental.imgOptTimeoutInSeconds (7).
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     image_timeout: Option<f64>,
     /// Memory image transformations may hold at once. Each reserves what
     /// its source's header says it will allocate before it starts; work
-    /// larger than the whole budget is served unchanged.
-    #[arg(long, value_name = "MIB", default_value_t = 1024)]
-    image_memory_budget: u64,
+    /// larger than the whole budget is served unchanged. Default: 1024, or
+    /// a quarter of a container's memory limit when that is less. One
+    /// decode may allocate at most this much (and at most 512 MiB).
+    #[arg(long, value_name = "MIB")]
+    image_memory_budget: Option<u64>,
     /// Source image bytes held in memory at once (downloading, waiting,
-    /// being transformed); beyond it, new image work answers 503.
-    #[arg(long, value_name = "MIB", default_value_t = 512)]
-    image_source_budget: u64,
+    /// being transformed); beyond it, new image work answers 503. Default:
+    /// 512, or an eighth of a container's memory limit when that is less.
+    #[arg(long, value_name = "MIB")]
+    image_source_budget: Option<u64>,
     /// glibc's mmap threshold: allocations of at least this many KiB are
     /// returned to the system when freed (image buffers otherwise stay
     /// resident in malloc's arenas). 0 leaves glibc's adaptive default;
@@ -156,13 +173,67 @@ struct ImageArgs {
     /// 0700; outside the project). Without it they are cached in memory.
     #[arg(long, value_name = "DIR")]
     image_cache_dir: Option<PathBuf>,
-    /// Optimized image bytes kept in memory.
-    #[arg(long, value_name = "MIB", default_value_t = 64)]
-    image_cache_max_memory: u64,
+    /// Optimized image bytes kept in memory. Default: 64, or a sixteenth
+    /// of a container's memory limit when that is less.
+    #[arg(long, value_name = "MIB")]
+    image_cache_max_memory: Option<u64>,
     /// Optimized image bytes kept on disk (with --image-cache-dir); the
     /// build's images.maximumDiskCacheSize applies when lower.
     #[arg(long, value_name = "MIB", default_value_t = 1024)]
     image_cache_max_disk: u64,
+}
+
+/// The image optimizer's memory figures: what its budgets and one decode
+/// may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImageBudgets {
+    memory: u64,
+    source: u64,
+    decode: u64,
+    /// Optimized images kept in memory.
+    cache: u64,
+    /// A default was lowered to fit a container's memory limit.
+    clamped: bool,
+}
+
+/// The image budgets: the flags as given (MiB), else the defaults, lowered
+/// under a container memory limit below the machine's memory to a quarter
+/// (transformations), an eighth (sources) and a sixteenth (the in-memory
+/// cache of optimized images) of it. One decode may never
+/// allocate more than the memory budget. Work above the memory budget is
+/// served unchanged and sources above the source budget answer 503, so a
+/// lower default trades optimisation for staying inside the container.
+fn image_budgets(
+    memory_mib: Option<u64>,
+    source_mib: Option<u64>,
+    cache_mib: Option<u64>,
+    container_limit: Option<u64>,
+    physical: Option<u64>,
+    defaults: &nextrs_server::ImageOptions,
+) -> ImageBudgets {
+    let mib = |value: u64| value.max(1).saturating_mul(1024 * 1024);
+    let container = container_limit.filter(|l| physical.is_none_or(|p| *l < p));
+    let mut clamped = false;
+    let mut default = |given: Option<u64>, default: u64, share: u64| match given {
+        Some(value) => mib(value),
+        None => match container.map(|c| (c / share).max(1024 * 1024)) {
+            Some(fit) if fit < default => {
+                clamped = true;
+                fit
+            }
+            _ => default,
+        },
+    };
+    let memory = default(memory_mib, defaults.memory_budget, 4);
+    let source = default(source_mib, defaults.source_budget, 8);
+    let cache = default(cache_mib, defaults.cache.max_memory_bytes, 16);
+    ImageBudgets {
+        memory,
+        source,
+        decode: defaults.max_decode_bytes.min(memory),
+        cache,
+        clamped,
+    }
 }
 
 impl ImageArgs {
@@ -171,7 +242,42 @@ impl ImageArgs {
         network: Option<NetworkConfig>,
         project_dir: &std::path::Path,
     ) -> Result<nextrs_server::ImageOptions, Box<dyn std::error::Error>> {
+        self.options_with(
+            network,
+            project_dir,
+            nextrs_runtime::CgroupMemory::current().and_then(|m| m.limit),
+            nextrs_runtime::physical_memory(),
+        )
+    }
+
+    fn options_with(
+        &self,
+        network: Option<NetworkConfig>,
+        project_dir: &std::path::Path,
+        container_limit: Option<u64>,
+        physical: Option<u64>,
+    ) -> Result<nextrs_server::ImageOptions, Box<dyn std::error::Error>> {
         let defaults = nextrs_server::ImageOptions::default();
+        let budgets = image_budgets(
+            self.image_memory_budget,
+            self.image_source_budget,
+            self.image_cache_max_memory,
+            container_limit,
+            physical,
+            &defaults,
+        );
+        if budgets.clamped {
+            tracing::info!(
+                container_limit_mib = container_limit.unwrap_or_default() / (1024 * 1024),
+                memory_budget_mib = budgets.memory / (1024 * 1024),
+                source_budget_mib = budgets.source / (1024 * 1024),
+                decode_limit_mib = budgets.decode / (1024 * 1024),
+                cache_mib = budgets.cache / (1024 * 1024),
+                "image budgets sized from the container's memory limit (set \
+                 --image-memory-budget, --image-source-budget and \
+                 --image-cache-max-memory to override)"
+            );
+        }
         let dir = match &self.image_cache_dir {
             Some(dir) => Some(checked_dir(
                 dir,
@@ -180,7 +286,7 @@ impl ImageArgs {
             )?),
             None => None,
         };
-        let mib = |value: u64| value.max(1) * 1024 * 1024;
+        let mib = |value: u64| value.max(1).saturating_mul(1024 * 1024);
         Ok(nextrs_server::ImageOptions {
             network,
             concurrency: self
@@ -193,11 +299,12 @@ impl ImageArgs {
                 Some(value) => Some(seconds(value).ok_or("--image-timeout must be positive")?),
                 None => None,
             },
-            memory_budget: mib(self.image_memory_budget),
-            source_budget: mib(self.image_source_budget),
+            memory_budget: budgets.memory,
+            source_budget: budgets.source,
+            max_decode_bytes: budgets.decode,
             cache: nextrs_server::ImageCacheOptions {
                 dir,
-                max_memory_bytes: mib(self.image_cache_max_memory),
+                max_memory_bytes: budgets.cache,
                 max_disk_bytes: mib(self.image_cache_max_disk),
                 ..defaults.cache
             },
@@ -247,12 +354,13 @@ fn checked_dir(
 #[command(next_help_heading = "Reverse proxy")]
 struct ProxyArgs {
     /// Address or CIDR range of a reverse proxy (repeatable). Then only
-    /// connections from these addresses keep X-Forwarded-Host/-Proto/-Port/
-    /// -For and Forwarded; they are removed from every other request before
-    /// Next.js (which uses them for Server Action origin checks, redirects
-    /// and absolute URLs) sees it. Without this or --strip-forwarded-headers
-    /// they are passed through from every client, as next start does, and
-    /// the proxy in front must overwrite them.
+    /// connections from these addresses keep X-Forwarded-*, Forwarded,
+    /// X-Real-IP and the client-address headers CDNs set (True-Client-IP,
+    /// CF-Connecting-IP and the like); they are removed from every other
+    /// request before Next.js (which uses them for Server Action origin
+    /// checks, redirects and absolute URLs) or the application sees it.
+    /// The proxy must overwrite these headers, not append to them. Without
+    /// any forwarded-header option they are removed from every request.
     #[arg(
         long = "trusted-proxy",
         value_name = "CIDR",
@@ -262,6 +370,15 @@ struct ProxyArgs {
     /// Remove forwarded headers from every request (no proxy in front).
     #[arg(long)]
     strip_forwarded_headers: bool,
+    /// Pass forwarded headers through from every client, as next start
+    /// does. Only behind a proxy that overwrites all of them on every
+    /// request; any client that reaches NextRS directly can then claim
+    /// another host or scheme to Next.js.
+    #[arg(
+        long,
+        conflicts_with_all = ["trusted_proxy", "strip_forwarded_headers"]
+    )]
+    pass_forwarded_headers: bool,
 }
 
 impl ProxyArgs {
@@ -269,8 +386,11 @@ impl ProxyArgs {
         if self.strip_forwarded_headers {
             return Ok(ForwardedHeaders::Strip);
         }
-        if self.trusted_proxy.is_empty() {
+        if self.pass_forwarded_headers {
             return Ok(ForwardedHeaders::Pass);
+        }
+        if self.trusted_proxy.is_empty() {
+            return Ok(ForwardedHeaders::Unconfigured);
         }
         let ranges = self
             .trusted_proxy
@@ -353,7 +473,7 @@ impl CacheArgs {
                 Some(resolved)
             }
         };
-        let mib = |value: u64| value.max(1) * 1024 * 1024;
+        let mib = |value: u64| value.max(1).saturating_mul(1024 * 1024);
         Ok(Some(CacheConfig {
             dir,
             max_memory_bytes: mib(self.cache_max_memory),
@@ -398,12 +518,13 @@ struct NetArgs {
     #[arg(long = "net-allow-addr", value_name = "CIDR")]
     allow_addr: Vec<String>,
     /// From sending a request to its response head, redirects included.
-    #[arg(long = "net-timeout", value_name = "SECONDS", default_value_t = 30.0)]
+    #[arg(long = "net-timeout", value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 30.0)]
     timeout: f64,
     /// Longest wait for the next chunk of a response body.
     #[arg(
         long = "net-body-timeout",
         value_name = "SECONDS",
+        value_parser = parse_seconds,
         default_value_t = 30.0
     )]
     body_timeout: f64,
@@ -424,6 +545,7 @@ struct NetArgs {
     #[arg(
         long = "net-connect-timeout",
         value_name = "SECONDS",
+        value_parser = parse_seconds,
         default_value_t = 10.0
     )]
     connect_timeout: f64,
@@ -482,7 +604,7 @@ impl NetArgs {
             limits: NetworkLimits {
                 headers_timeout: positive(self.timeout, "--net-timeout")?,
                 body_idle_timeout: positive(self.body_timeout, "--net-body-timeout")?,
-                max_response_bytes: self.max_response.max(1) * 1024 * 1024,
+                max_response_bytes: self.max_response.max(1).saturating_mul(1024 * 1024),
                 ..defaults
             },
             sockets: SocketLimits {
@@ -527,30 +649,31 @@ struct LimitArgs {
     #[arg(long, default_value_t = 512)]
     max_queued: usize,
     /// Longest wait for an isolate before a 503.
-    #[arg(long, value_name = "SECONDS", default_value_t = 10.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 10.0)]
     queue_timeout: f64,
     /// Deadline per dynamic request, including waitUntil/after() work.
     /// Expiry gives a 504 (or aborts a started response).
-    #[arg(long, value_name = "SECONDS", default_value_t = 60.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 60.0)]
     request_timeout: f64,
     /// Terminate and replace an isolate whose JavaScript runs this long on
     /// the CPU without yielding (thread CPU time; a turn blocked off the CPU,
     /// as on a slow disk or under CPU throttling, is ended only after 6
     /// times this in wall time). Affects every request in that isolate.
-    #[arg(long, value_name = "SECONDS", default_value_t = 10.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 10.0)]
     js_stall_timeout: f64,
     /// Longest an isolate may take to start (loading Next's bundles); 0
     /// disables it. Expiry fails startup, or restarts the isolate with
     /// backoff after a failure.
-    #[arg(long, value_name = "SECONDS", default_value_t = 60.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 60.0)]
     js_bootstrap_timeout: f64,
     /// V8 heap limit per isolate; reaching it replaces the isolate. A
     /// number of MiB, or `auto`: budget the container's memory limit (or
     /// the machine's memory) over all --isolates after reserving NextRS's
     /// native memory, and size the rest of each heap as V8 would for that
-    /// share. Default: V8's own limit, from the machine's memory (`auto`
-    /// with --profile balanced or low-memory). Bounds the JavaScript heap
-    /// only, not the process.
+    /// share. Default: `auto` under a container memory limit, else V8's
+    /// own limit from the machine's memory (`auto` with --profile balanced
+    /// or low-memory; V8's own with --profile performance). Bounds the
+    /// JavaScript heap only, not the process.
     #[arg(long, value_name = "MIB|auto")]
     js_heap_limit: Option<HeapLimit>,
     /// Response bytes buffered per request before backpressure applies.
@@ -585,19 +708,34 @@ struct LimitArgs {
     #[arg(long, default_value_t = 1024)]
     max_connections: usize,
     /// Close connections whose client stops reading for this long.
-    #[arg(long, value_name = "SECONDS", default_value_t = 30.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 30.0)]
     write_timeout: f64,
+    /// While a request body is being read, fail it (and close the
+    /// connection) when the client sends nothing for this long. 0 turns it
+    /// off.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 30.0)]
+    request_body_idle_timeout: f64,
     /// On SIGINT/SIGTERM, how long in-flight requests may finish.
-    #[arg(long, value_name = "SECONDS", default_value_t = 10.0)]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds, default_value_t = 10.0)]
     shutdown_grace: f64,
-    /// Experimental: V8 flags, space-separated (e.g.
-    /// "--max-semi-space-size=8"). Apply to every isolate. Some flags
-    /// weaken the sandbox; for tuning experiments only.
+    /// Experimental: V8 flags, space-separated, values as --flag=value
+    /// (e.g. "--max-semi-space-size=8"). Apply to every isolate. Heap and
+    /// garbage-collector sizing and tracing flags are accepted; any other
+    /// flag needs --allow-unsafe-v8-flags; flags that expose engine
+    /// internals, remove WebAssembly bounds checks or fix the hash seed
+    /// are refused. For tuning experiments only.
     #[arg(long, value_name = "FLAGS", allow_hyphen_values = true)]
     v8_flags: Option<String>,
+    /// Accept --v8-flags outside the heap and garbage-collector tuning set
+    /// (profiling, compiler and diagnostic flags). They change how V8
+    /// compiles or checks code, can write files, and some end the process:
+    /// for diagnosis, not production.
+    #[arg(long, requires = "v8_flags")]
+    allow_unsafe_v8_flags: bool,
     /// Serve metrics and health on this address: /metrics (Prometheus),
-    /// /metrics.json, /healthz (liveness) and /readyz (readiness). Keep it
-    /// on loopback or a private network.
+    /// /metrics.json, /healthz (liveness) and /readyz (readiness). No
+    /// authentication: keep it on loopback or a private network. At most 16
+    /// connections, with 10 s header and write deadlines.
     #[arg(long, value_name = "ADDR")]
     metrics_addr: Option<SocketAddr>,
     /// /readyz reports ready only with at least this many isolates ready
@@ -606,8 +744,9 @@ struct LimitArgs {
     ready_min_isolates: usize,
     /// Preset values for the memory settings below and for
     /// --js-heap-limit and --compression-cache; flags given explicitly
-    /// win. `performance` is the default behaviour. See
-    /// docs/configuration.md#memory for what each profile sets.
+    /// win. Without a profile, `performance`'s settings apply, except that
+    /// the heaps are sized from a container's memory limit when there is
+    /// one. See docs/configuration.md#memory for what each profile sets.
     #[arg(long, value_enum, value_name = "PROFILE")]
     profile: Option<Profile>,
     /// After this long without requests, every isolate collects garbage
@@ -615,7 +754,7 @@ struct LimitArgs {
     /// once per idle period. Up to about one request per 3 s (health
     /// checks) still counts as idle. 0 disables it; at most 86400. [default: 0;
     /// 30 with --profile balanced, 10 with low-memory]
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     memory_reclaim_idle: Option<f64>,
     /// The same, also under load (at most every 10 s), while the
     /// container's working set is at least this percentage of its memory
@@ -709,6 +848,7 @@ struct ResourceArgs {
     #[arg(
         long,
         value_name = "SECONDS",
+        value_parser = parse_seconds,
         default_value_t = 2.0,
         requires = "memory_admission"
     )]
@@ -727,6 +867,7 @@ struct ResourceArgs {
     #[arg(
         long,
         value_name = "SECONDS",
+        value_parser = parse_seconds,
         default_value_t = 5.0,
         requires = "memory_admission_emergency"
     )]
@@ -762,6 +903,7 @@ struct ResourceArgs {
     #[arg(
         long,
         value_name = "SECONDS",
+        value_parser = parse_seconds,
         default_value_t = 2.0,
         requires = "native_buffer_budget"
     )]
@@ -869,6 +1011,9 @@ impl ResourceArgs {
 enum HeapLimit {
     Auto,
     Mib(usize),
+    /// The default without a profile: `auto` under a container memory
+    /// limit (below the machine's memory), V8's own sizing otherwise.
+    Container,
 }
 
 impl std::str::FromStr for HeapLimit {
@@ -888,8 +1033,10 @@ impl std::str::FromStr for HeapLimit {
 /// `--profile`: documented presets for the memory settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Profile {
-    /// Today's defaults: V8's own heap sizing, no reclamation, glibc's
-    /// arenas, a 32 MiB compression cache.
+    /// V8's own heap sizing (from the machine's memory, also inside a
+    /// container), no reclamation, glibc's arenas, a 32 MiB compression
+    /// cache. Without a profile the same, except that the heaps are sized
+    /// from a container's memory limit when there is one.
     Performance,
     /// Heap sized from the container's memory, idle (30 s) and pressure
     /// (90 %) reclamation.
@@ -960,51 +1107,135 @@ fn apply_reclamation(limits: &mut Limits, memory: &MemorySettings) {
 
 /// Applies `--js-heap-limit` (or the profile's) to the executor's limits.
 /// `auto` budgets the container's memory over the whole isolate pool
-/// ([`nextrs_runtime::heap_budget`]); a number is a per-isolate limit, as
-/// given. Logs what was decided and warns when the heaps cannot fit.
-fn apply_heap_limit(limits: &mut Limits, memory: &MemorySettings) {
+/// ([`nextrs_runtime::heap_budget`]), after reserving `native_caches` bytes
+/// of bounded native caches; a number is a per-isolate limit, as given (the
+/// operator's override). Logs what was decided and warns when the heaps
+/// cannot fit. Refuses `auto` when the memory cannot hold even the minimum
+/// heaps beside the process's fixed reserve: that configuration ends in a
+/// container OOM kill, not in an isolate replacement.
+fn apply_heap_limit(
+    limits: &mut Limits,
+    memory: &MemorySettings,
+    native_caches: u64,
+) -> Result<Option<HeapWarning>, String> {
+    let cgroup = nextrs_runtime::Cgroup::locate();
+    let probe = MemoryProbe {
+        cgroup_memory: cgroup.as_ref().and_then(nextrs_runtime::Cgroup::read),
+        cgroup_dir: cgroup.map(|c| c.dir),
+        physical: nextrs_runtime::physical_memory(),
+    };
+    apply_heap_limit_with(limits, memory, native_caches, &probe)
+}
+
+/// What [`apply_heap_limit`] read about the machine and its container.
+struct MemoryProbe {
+    cgroup_memory: Option<nextrs_runtime::CgroupMemory>,
+    cgroup_dir: Option<PathBuf>,
+    physical: Option<u64>,
+}
+
+/// The warning [`apply_heap_limit`] logged, for tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeapWarning {
+    /// An explicit `--js-heap-limit` whose pool, with the reserve, exceeds
+    /// the available memory.
+    ExplicitExceeds,
+    /// `auto` gave every isolate the minimum heap.
+    Clamped,
+    /// `auto` without any memory figure: V8's sizing applies.
+    NoMemoryFigure,
+}
+
+fn apply_heap_limit_with(
+    limits: &mut Limits,
+    memory: &MemorySettings,
+    native_caches: u64,
+    probe: &MemoryProbe,
+) -> Result<Option<HeapWarning>, String> {
     const MIB: u64 = 1024 * 1024;
     let isolates = limits.isolates.max(1);
-    let cgroup = nextrs_runtime::Cgroup::locate();
-    let cgroup_memory = cgroup.as_ref().and_then(nextrs_runtime::Cgroup::read);
+    let cgroup_memory = probe.cgroup_memory;
     let container_limit = cgroup_memory.and_then(|m| m.limit);
-    match memory.heap_limit {
+    let physical = probe.physical;
+    let available = match (container_limit, physical) {
+        (Some(l), Some(p)) => Some(l.min(p)),
+        (l, p) => l.or(p),
+    };
+    let budget = available.map(|a| nextrs_runtime::heap_budget(a, isolates, native_caches));
+    // The default without a profile: `auto` under a container limit below
+    // the machine's memory, V8's own sizing otherwise (RES-07).
+    let implicit = memory.heap_limit == Some(HeapLimit::Container);
+    let heap_limit = match memory.heap_limit {
+        Some(HeapLimit::Container) => container_limit
+            .filter(|l| physical.is_none_or(|p| *l < p))
+            .map(|_| HeapLimit::Auto),
+        other => other,
+    };
+    match heap_limit {
         Some(HeapLimit::Mib(mib)) => {
             limits.heap_limit_bytes = Some(mib.saturating_mul(1024 * 1024));
-            let pool = u64::try_from(mib)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(MIB)
-                .saturating_mul(u64::try_from(isolates).unwrap_or(u64::MAX));
-            if let Some(limit) = container_limit
-                && pool >= limit
+            let heap = u64::try_from(mib).unwrap_or(u64::MAX).saturating_mul(MIB);
+            // The operator's number is applied as given; the warning names
+            // the reserve the pool needs beside it.
+            if let Some(budget) = budget
+                && budget.pool_bytes(heap) > budget.available
             {
                 tracing::warn!(
                     heap_limit_mib = mib,
                     isolates,
-                    container_limit_mib = limit / MIB,
-                    "--js-heap-limit: the isolates' heaps together may grow past the container's \
-                     memory limit, which the kernel enforces by killing the process; \
-                     consider --js-heap-limit auto"
+                    available_mib = budget.available / MIB,
+                    reserved_mib = budget.reserved / MIB,
+                    auto_heap_limit_mib = budget.heap_limit / MIB,
+                    source = if container_limit.is_some() {
+                        "cgroup limit"
+                    } else {
+                        "physical memory"
+                    },
+                    "--js-heap-limit: the isolates' heaps together, with NextRS's native reserve, \
+                     may grow past the memory available; the kernel enforces a container's \
+                     limit by killing the process. Consider --js-heap-limit auto or fewer \
+                     --isolates"
                 );
+                return Ok(Some(HeapWarning::ExplicitExceeds));
             }
         }
         Some(HeapLimit::Auto) => {
-            let physical = nextrs_runtime::physical_memory();
-            let available = match (container_limit, physical) {
-                (Some(l), Some(p)) => Some(l.min(p)),
-                (l, p) => l.or(p),
-            };
-            let Some(available) = available else {
+            let Some(budget) = budget else {
                 tracing::warn!(
                     "--js-heap-limit auto: neither a container limit nor the machine's memory \
                      could be read; V8's default heap sizing applies"
                 );
-                return;
+                return Ok(Some(HeapWarning::NoMemoryFigure));
             };
-            let cache = u64::try_from(memory.compression_cache_mib)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(MIB);
-            let budget = nextrs_runtime::heap_budget(available, isolates, cache);
+            if budget.insufficient() {
+                return Err(format!(
+                    "--js-heap-limit auto: {available} MiB of memory ({source}) cannot hold \
+                     {isolates} isolate(s): their minimum heaps ({min} MiB each) and NextRS's \
+                     fixed native reserve ({fixed} MiB, caches included) need at least \
+                     {minimum} MiB, so heap growth would end in an out-of-memory kill of the \
+                     whole process. Use fewer --isolates, a smaller --compression-cache, \
+                     --prerender-cache or --native-buffer-budget, more memory, or set \
+                     --js-heap-limit <MiB> to choose the heap size yourself{implicit}",
+                    implicit = if implicit {
+                        " (the heaps are sized from the container by default; --profile \
+                         performance keeps V8's own sizing)"
+                    } else {
+                        ""
+                    },
+                    available = budget.available / MIB,
+                    source = if container_limit.is_some_and(|l| physical.is_none_or(|p| l <= p)) {
+                        "the container's limit"
+                    } else {
+                        "the machine's memory"
+                    },
+                    min = nextrs_runtime::HEAP_BUDGET_MIN / MIB,
+                    fixed = budget.minimum.saturating_sub(
+                        nextrs_runtime::HEAP_BUDGET_MIN
+                            .saturating_mul(u64::try_from(isolates).unwrap_or(u64::MAX))
+                    ) / MIB,
+                    minimum = budget.minimum.div_ceil(MIB),
+                ));
+            }
             limits.heap_memory_bytes = Some(budget.sizing_memory);
             limits.heap_limit_bytes =
                 Some(usize::try_from(budget.heap_limit).unwrap_or(usize::MAX));
@@ -1015,11 +1246,12 @@ fn apply_heap_limit(limits: &mut Limits, memory: &MemorySettings) {
                     (Some(l), _) if physical.is_none_or(|p| l <= p) => "cgroup limit",
                     _ => "physical memory",
                 },
-                cgroup = %cgroup.as_ref().map_or_else(|| "none".into(), |c| c.dir.display().to_string()),
+                cgroup = %probe.cgroup_dir.as_ref().map_or_else(|| "none".into(), |d| d.display().to_string()),
                 isolates,
                 reserved_mib = budget.reserved / MIB,
                 heap_limit_mib = budget.heap_limit / MIB,
                 sizing_memory_mib = budget.sizing_memory / MIB,
+                default = implicit,
                 "V8 heaps budgeted from the available memory (--js-heap-limit auto)"
             );
             if budget.clamped {
@@ -1028,23 +1260,139 @@ fn apply_heap_limit(limits: &mut Limits, memory: &MemorySettings) {
                     isolates,
                     reserved_mib = budget.reserved / MIB,
                     heap_limit_mib = budget.heap_limit / MIB,
+                    pool_mib = budget.pool_bytes(budget.heap_limit) / MIB,
                     "--js-heap-limit auto: the memory left after NextRS's native reserve is too \
                      small for this many isolates; each gets the minimum heap and the process \
-                     may not fit the container (use fewer --isolates or more memory)"
+                     may not fit the container under load (use fewer --isolates or more memory)"
                 );
+                return Ok(Some(HeapWarning::Clamped));
             }
         }
+        Some(HeapLimit::Container) => unreachable!("resolved above"),
+        // V8 sizes each heap itself; checked once the isolates have started
+        // ([`default_heap_exceeds`]), against the limit V8 applied.
         None => {}
+    }
+    Ok(None)
+}
+
+/// Without a heap limit, V8 sizes each heap from the machine's memory, not
+/// from a container's limit: whether `isolates` heaps at the limit V8
+/// applied (`v8_heap`), with NextRS's native reserve, can grow past a
+/// container limit below the machine's memory. Heap growth there ends in
+/// an OOM kill of the whole process, not an isolate replacement (RES-07).
+fn default_heap_exceeds(
+    container_limit: Option<u64>,
+    physical: Option<u64>,
+    isolates: usize,
+    native_caches: u64,
+    v8_heap: u64,
+) -> bool {
+    match (container_limit, physical) {
+        (Some(limit), Some(physical)) if limit < physical => {
+            nextrs_runtime::heap_budget(limit, isolates, native_caches).pool_bytes(v8_heap) > limit
+        }
+        _ => false,
     }
 }
 
+/// Logs [`default_heap_exceeds`] once the isolates have started (their
+/// heap limits are then known).
+fn warn_default_heap(executor: &Executor, memory: &MemorySettings, native_caches: u64) {
+    const MIB: u64 = 1024 * 1024;
+    if memory.heap_limit.is_some() {
+        return;
+    }
+    let isolates = executor.limits().isolates;
+    let v8_heap = executor
+        .metrics()
+        .executors
+        .iter()
+        .map(|e| e.heap_limit_bytes as u64)
+        .max()
+        .unwrap_or(0);
+    let container_limit = nextrs_runtime::CgroupMemory::current().and_then(|m| m.limit);
+    if v8_heap > 0
+        && default_heap_exceeds(
+            container_limit,
+            nextrs_runtime::physical_memory(),
+            isolates,
+            native_caches,
+            v8_heap,
+        )
+    {
+        tracing::warn!(
+            container_limit_mib = container_limit.unwrap_or_default() / MIB,
+            isolates,
+            v8_heap_limit_mib = v8_heap / MIB,
+            "V8 sizes each isolate's heap from the machine's memory, not from the container's \
+             limit: heap growth can end in an out-of-memory kill of the whole process instead \
+             of an isolate replacement. Use --js-heap-limit auto (or --profile balanced or \
+             low-memory) to size the heaps from the container"
+        );
+    }
+}
+
+/// Bytes of the bounded native caches and buffers the operator configured,
+/// reserved before the V8 heaps are budgeted: the compression cache, and
+/// the larger of the prerender cache and the native buffer budget (with
+/// both, the prerender cache's bodies are part of the budget).
+fn native_cache_bytes(
+    memory: &MemorySettings,
+    prerender_mib: Option<u64>,
+    buffers_mib: Option<u64>,
+) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    let compression = u64::try_from(memory.compression_cache_mib).unwrap_or(u64::MAX);
+    compression
+        .saturating_add(prerender_mib.unwrap_or(0).max(buffers_mib.unwrap_or(0)))
+        .saturating_mul(MIB)
+}
+
+/// The longest duration a `SECONDS` option accepts: one year. Beyond the
+/// range of `Duration` (`1e30`, `inf`) conversion used to panic at start.
+const MAX_SECONDS: f64 = 31_536_000.0;
+
+/// Parses a `SECONDS` option: a finite number from 0 to [`MAX_SECONDS`].
+/// Refused rather than read as 0, because 0 turns a timeout off: a negative
+/// or NaN value used to disable the deadline it was meant to set.
+fn parse_seconds(value: &str) -> Result<f64, String> {
+    let seconds: f64 = value
+        .trim()
+        .parse()
+        .map_err(|_| format!("'{value}' is not a number of seconds"))?;
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(format!(
+            "'{value}': expected a finite number of seconds, 0 or more"
+        ));
+    }
+    // Below a millisecond a deadline is effectively zero: every request
+    // would time out at once.
+    if seconds > 0.0 && seconds < 0.001 {
+        return Err(format!(
+            "'{value}': at least 0.001 seconds (or 0 to turn a timeout off)"
+        ));
+    }
+    if seconds > MAX_SECONDS {
+        return Err(format!(
+            "'{value}': at most {MAX_SECONDS} seconds (one year); 0 turns a timeout off"
+        ));
+    }
+    Ok(seconds)
+}
+
+/// A positive `SECONDS` value as a duration; `None` for 0. Values reach it
+/// only through [`parse_seconds`] (finite, 0 to one year).
 fn seconds(value: f64) -> Option<Duration> {
-    (value > 0.0).then(|| Duration::from_secs_f64(value))
+    (value > 0.0).then(|| Duration::from_secs_f64(value.min(MAX_SECONDS)))
 }
 
 impl LimitArgs {
     fn memory(&self) -> Result<MemorySettings, String> {
         let mut m = MemorySettings::profile(self.profile.unwrap_or(Profile::Performance));
+        if self.profile.is_none() {
+            m.heap_limit = Some(HeapLimit::Container);
+        }
         if let Some(limit) = self.js_heap_limit {
             m.heap_limit = Some(limit);
         }
@@ -1081,7 +1429,7 @@ impl LimitArgs {
             stall_timeout: seconds(self.js_stall_timeout),
             bootstrap_timeout: seconds(self.js_bootstrap_timeout),
             // `--js-heap-limit` (or the profile) is applied by the caller.
-            response_buffer_bytes: self.response_buffer.max(1) * 1024,
+            response_buffer_bytes: self.response_buffer.max(1).saturating_mul(1024),
             shutdown_grace: seconds(self.shutdown_grace).unwrap_or(Duration::ZERO),
             ..Limits::default()
         }
@@ -1091,6 +1439,7 @@ impl LimitArgs {
         ServeOptions {
             max_connections: self.max_connections.max(1),
             write_timeout: seconds(self.write_timeout),
+            body_idle_timeout: seconds(self.request_body_idle_timeout),
             shutdown_grace: seconds(self.shutdown_grace).unwrap_or(Duration::ZERO),
             metrics,
             ..ServeOptions::default()
@@ -1191,6 +1540,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             host,
             port,
             allow_unsupported,
+            skip_middleware,
+            ignore_skip_proxy_url_normalize,
             ignore_adapter_output,
             js_runtime,
             js_env,
@@ -1236,16 +1587,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             let forwarded = proxy.policy()?;
             match &forwarded {
-                // Reachable from other hosts with no forwarded-header
-                // policy: any client can claim another host or scheme to
-                // Next.js (redirect targets, absolute URLs, the Server
-                // Action origin check). Kept as next start behaves, but said
-                // loudly.
+                // --pass-forwarded-headers on an address other hosts reach:
+                // any client can claim another host or scheme to Next.js
+                // (redirect targets, absolute URLs, the Server Action origin
+                // check), as with next start. Said loudly.
                 ForwardedHeaders::Pass if !host.is_loopback() => tracing::warn!(
                     %host,
-                    "X-Forwarded-* headers are passed through from every client (as next start): \
-                     use --trusted-proxy <proxy address> behind a reverse proxy, or \
-                     --strip-forwarded-headers when clients connect directly"
+                    "--pass-forwarded-headers: X-Forwarded-* headers are passed through from \
+                     every client (as next start); prefer --trusted-proxy <proxy address>"
                 ),
                 ForwardedHeaders::Pass => tracing::info!(
                     "X-Forwarded-* headers are passed through from every client (as next start); \
@@ -1258,6 +1607,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 ForwardedHeaders::Strip => {
                     tracing::info!("X-Forwarded-* headers removed from every request")
                 }
+                ForwardedHeaders::Unconfigured => tracing::info!(
+                    "X-Forwarded-* headers removed from every request (no forwarded-header \
+                     policy): behind a reverse proxy, pass --trusted-proxy <its address or CIDR>"
+                ),
+            }
+            if nextrs_runtime::TEST_HOOKS_COMPILED {
+                tracing::error!(
+                    "this binary was built with test-only runtime hooks (a cargo test or \
+                     --all-targets build): do not serve traffic with it; use a release build"
+                );
             }
             let network = net.config()?;
             if let Some(network) = &network {
@@ -1265,6 +1624,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     tracing::warn!(
                         %destination,
                         "--net-tls-insecure: TLS connections to this destination may skip certificate verification when the application asks (rejectUnauthorized: false)"
+                    );
+                }
+                for (range, address, service) in network.policy.allowed_metadata_addresses() {
+                    tracing::warn!(
+                        %range,
+                        %address,
+                        service,
+                        "--net-allow-addr covers a cloud instance-metadata address: on a host that \
+                         serves it, application code can read the instance's credentials through \
+                         any --net-allow destination that resolves to it; narrow the range unless \
+                         this is intended"
                     );
                 }
             }
@@ -1315,7 +1685,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     let mut config =
                         ExecutorConfig::new(info.project_dir.clone(), info.dist_dir.clone());
                     config.limits = limits.executor_limits();
-                    apply_heap_limit(&mut config.limits, &memory);
+                    let native_caches = native_cache_bytes(
+                        &memory,
+                        limits.prerender_cache,
+                        resources.native_buffer_budget,
+                    );
+                    apply_heap_limit(&mut config.limits, &memory, native_caches)?;
                     apply_reclamation(&mut config.limits, &memory);
                     resources.apply(&mut config.limits)?;
                     config.build_route_cache = info.route_cache_files();
@@ -1426,13 +1801,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(flags) = &limits.v8_flags {
                         let flags: Vec<String> =
                             flags.split_whitespace().map(str::to_owned).collect();
+                        let unsafe_flags =
+                            nextrs_runtime::check_v8_flags(&flags, limits.allow_unsafe_v8_flags)?;
                         let unknown = nextrs_runtime::set_v8_flags(&flags);
                         if !unknown.is_empty() {
                             return Err(format!("unknown V8 flags: {}", unknown.join(" ")).into());
                         }
                         tracing::warn!(flags = %flags.join(" "), "experimental V8 flags set");
+                        if !unsafe_flags.is_empty() {
+                            tracing::error!(
+                                flags = %unsafe_flags.join(" "),
+                                "V8 flags outside the tuning set accepted \
+                                 (--allow-unsafe-v8-flags): not for production"
+                            );
+                        }
                         // V8 applies these after the embedder's constraints.
-                        if memory.heap_limit.is_some()
+                        // Only a limit actually applied is overridden: the
+                        // default under no container leaves V8's own sizing.
+                        if (config.limits.heap_limit_bytes.is_some()
+                            || config.limits.heap_memory_bytes.is_some())
                             && flags.iter().any(|f| {
                                 let f = f.trim_start_matches('-').replace('_', "-");
                                 ["max-old-space-size", "max-semi-space-size", "max-heap-size"]
@@ -1452,13 +1839,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         isolates = executor.limits().isolates,
                         "embedded V8 executor ready"
                     );
+                    warn_default_heap(&executor, &memory, native_caches);
                     Some(executor)
                 }
             };
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
-            let max_request_body = limits.max_request_body * 1024 * 1024;
+            let max_request_body = limits.max_request_body.saturating_mul(1024 * 1024);
             // A custom handler's module state is per isolate, as next
             // start's is per process: N isolates are N instances to it.
             if let Some(executor) = &executor
@@ -1557,6 +1945,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 });
                 let options = ServerOptions {
                     allow_unsupported,
+                    skip_middleware,
+                    ignore_skip_proxy_url_normalize,
                     executor: executor.clone(),
                     max_request_body,
                     forwarded: forwarded.clone(),
@@ -1593,8 +1983,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let listener = tokio::net::TcpListener::bind(metrics_addr).await?;
                     tracing::info!(%metrics_addr, "metrics listening");
+                    // Bounded like the main listener (header and write
+                    // deadlines, a small connection cap), not plain
+                    // `axum::serve`, which sets no deadline at all.
                     tokio::spawn(async move {
-                        let _ = axum::serve(listener, nextrs_server::metrics_app(sources)).await;
+                        let _ = nextrs_server::serve_metrics(listener, sources).await;
                     });
                 }
                 let addr = SocketAddr::new(host, port);
@@ -1928,6 +2321,40 @@ fn listen_env(host: IpAddr, port: u16) -> Vec<(&'static str, String)> {
 mod tests {
     use super::*;
 
+    // HTTP-04 (defaults): no flag means nobody's forwarded headers are
+    // trusted; trusting every client must be spelled out.
+    #[test]
+    fn forwarded_headers_are_untrusted_unless_configured() {
+        let policy = |trusted: &[&str], strip: bool, pass: bool| {
+            ProxyArgs {
+                trusted_proxy: trusted.iter().map(|s| (*s).to_owned()).collect(),
+                strip_forwarded_headers: strip,
+                pass_forwarded_headers: pass,
+            }
+            .policy()
+            .unwrap()
+        };
+        assert!(matches!(
+            policy(&[], false, false),
+            ForwardedHeaders::Unconfigured
+        ));
+        assert!(matches!(policy(&[], true, false), ForwardedHeaders::Strip));
+        assert!(matches!(policy(&[], false, true), ForwardedHeaders::Pass));
+        assert!(matches!(
+            policy(&["10.0.0.0/8"], false, false),
+            ForwardedHeaders::TrustedProxies(r) if r.len() == 1
+        ));
+        // The flags exclude each other.
+        for args in [
+            &["--pass-forwarded-headers", "--strip-forwarded-headers"][..],
+            &["--pass-forwarded-headers", "--trusted-proxy", "10.0.0.1"],
+        ] {
+            let mut argv = vec!["nextrs", "start", "."];
+            argv.extend_from_slice(args);
+            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
+        }
+    }
+
     /// next start 16.4.6 (`start-server.js`): `-H 127.0.0.1 -p 5801` gives
     /// `PORT=5801` and `__NEXT_PRIVATE_ORIGIN=http://127.0.0.1:5801`.
     #[test]
@@ -2030,6 +2457,69 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// R5-6: SECONDS options take finite values from 0 to one year. Values
+    /// past the range of `Duration` panicked at start; negative and NaN
+    /// values turned the timeout off.
+    #[test]
+    fn seconds_options_are_validated() {
+        for value in ["0", "0.001", "0.5", "60", "31536000", "-0"] {
+            assert!(parse_seconds(value).is_ok(), "{value}");
+        }
+        for value in [
+            "-1", "NaN", "nan", "inf", "-inf", "1e30", "31536001", "", "ten", "1e-12", "0.0009",
+        ] {
+            assert!(parse_seconds(value).is_err(), "{value}");
+        }
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["nextrs", "start", "."];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        for flag in [
+            "--request-timeout",
+            "--queue-timeout",
+            "--js-stall-timeout",
+            "--js-bootstrap-timeout",
+            "--write-timeout",
+            "--shutdown-grace",
+            "--net-timeout",
+            "--net-body-timeout",
+            "--net-connect-timeout",
+            "--image-timeout",
+            "--memory-reclaim-idle",
+            "--native-buffer-wait",
+        ] {
+            // --native-buffer-wait needs the budget it waits for.
+            let with: &[&str] = if flag == "--native-buffer-wait" {
+                &["--native-buffer-budget", "8"]
+            } else {
+                &[]
+            };
+            assert!(parse(&[&[flag, "5"], with].concat()).is_ok(), "{flag}");
+            for bad in ["1e30", "inf", "NaN", "-1"] {
+                let value = format!("{flag}={bad}");
+                let error = parse(&[&[value.as_str()], with].concat()).unwrap_err();
+                assert!(error.contains("seconds"), "{flag} {bad}: {error}");
+            }
+        }
+        assert!(seconds(0.0).is_none());
+        assert_eq!(seconds(2.5), Some(Duration::from_millis(2500)));
+    }
+
+    /// RT-03: the acknowledgment flag exists only with --v8-flags.
+    #[test]
+    fn unsafe_v8_flags_acknowledgment_needs_v8_flags() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["nextrs", "start", "."];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).map(|_| ())
+        };
+        assert!(parse(&["--allow-unsafe-v8-flags"]).is_err());
+        assert!(parse(&["--v8-flags=--perf-basic-prof", "--allow-unsafe-v8-flags"]).is_ok());
+    }
+
     mod resource_controls {
         use super::super::{Cli, Command};
         use clap::Parser;
@@ -2121,7 +2611,7 @@ mod tests {
                 };
                 let mut l = Limits::default();
                 resources.apply(&mut l).unwrap();
-                super::super::apply_heap_limit(&mut l, &args.memory().unwrap());
+                super::super::apply_heap_limit(&mut l, &args.memory().unwrap(), 0).unwrap();
                 assert!(
                     l.memory_admission.is_none(),
                     "{profile:?}: memory admission"
@@ -2289,6 +2779,289 @@ mod tests {
         }
     }
 
+    /// RES-07: the heap decision for the validation matrix, from synthetic
+    /// container figures (the host's own cgroup plays no part).
+    mod image_budgets {
+        use super::super::{Cli, Command, image_budgets};
+        use clap::Parser;
+
+        const MIB: u64 = 1024 * 1024;
+        const MACHINE: Option<u64> = Some(16 * 1024 * MIB);
+
+        fn defaults() -> nextrs_server::ImageOptions {
+            nextrs_server::ImageOptions::default()
+        }
+
+        /// `nextrs start` with `flags`, its image options under `container`.
+        fn options(flags: &[&str], container: Option<u64>) -> nextrs_server::ImageOptions {
+            let mut argv = vec!["nextrs", "start", "."];
+            argv.extend_from_slice(flags);
+            let Command::Start { images, .. } = Cli::try_parse_from(argv).unwrap().command else {
+                unreachable!("parsed a start command")
+            };
+            images
+                .options_with(None, std::path::Path::new("."), container, MACHINE)
+                .unwrap()
+        }
+
+        #[test]
+        fn without_a_container_the_defaults_apply() {
+            let d = defaults();
+            for (container, physical) in [
+                (None, MACHINE),
+                (None, None),
+                (Some(32 * 1024 * MIB), MACHINE),
+            ] {
+                let b = image_budgets(None, None, None, container, physical, &d);
+                assert_eq!(
+                    (b.memory, b.source, b.decode, b.cache, b.clamped),
+                    (1024 * MIB, 512 * MIB, 512 * MIB, 64 * MIB, false),
+                    "{container:?} {physical:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_container_lowers_the_defaults_to_a_quarter_an_eighth_and_a_sixteenth() {
+            let d = defaults();
+            for (limit, memory, source, cache) in [
+                (256, 64, 32, 16),
+                (512, 128, 64, 32),
+                (1024, 256, 128, 64),
+                (2048, 512, 256, 64),
+                (4096, 1024, 512, 64),
+                (8192, 1024, 512, 64),
+            ] {
+                let b = image_budgets(None, None, None, Some(limit * MIB), MACHINE, &d);
+                assert_eq!(
+                    (b.memory, b.source, b.cache),
+                    (memory * MIB, source * MIB, cache * MIB),
+                    "{limit} MiB"
+                );
+                // One decode never allocates more than the memory budget.
+                assert_eq!(b.decode, (512 * MIB).min(memory * MIB), "{limit} MiB");
+                assert_eq!(b.clamped, limit < 4096, "{limit} MiB");
+            }
+            // A tiny limit still leaves 1 MiB budgets, not zero.
+            let b = image_budgets(None, None, None, Some(2 * MIB), MACHINE, &d);
+            assert_eq!(
+                (b.memory, b.source, b.decode, b.cache),
+                (MIB, MIB, MIB, MIB)
+            );
+        }
+
+        #[test]
+        fn the_flags_override_the_clamp() {
+            // Under a 256 MiB container, explicit values are used as given.
+            let o = options(
+                &[
+                    "--image-memory-budget",
+                    "2048",
+                    "--image-source-budget",
+                    "700",
+                    "--image-cache-max-memory",
+                    "128",
+                ],
+                Some(256 * MIB),
+            );
+            assert_eq!((o.memory_budget, o.source_budget), (2048 * MIB, 700 * MIB));
+            assert_eq!(o.max_decode_bytes, 512 * MIB);
+            assert_eq!(o.cache.max_memory_bytes, 128 * MIB);
+            // One flag given: the others are still clamped.
+            let o = options(&["--image-memory-budget", "100"], Some(256 * MIB));
+            assert_eq!((o.memory_budget, o.source_budget), (100 * MIB, 32 * MIB));
+            assert_eq!(o.max_decode_bytes, 100 * MIB);
+            assert_eq!(o.cache.max_memory_bytes, 16 * MIB);
+            // No flags.
+            let o = options(&[], Some(256 * MIB));
+            assert_eq!(
+                (o.memory_budget, o.source_budget, o.max_decode_bytes),
+                (64 * MIB, 32 * MIB, 64 * MIB)
+            );
+            let o = options(&[], None);
+            assert_eq!(
+                (o.memory_budget, o.source_budget, o.max_decode_bytes),
+                (1024 * MIB, 512 * MIB, 512 * MIB)
+            );
+            assert_eq!(o.cache.max_memory_bytes, 64 * MIB);
+            // The profiles do not change the image budgets.
+            let o = options(&["--profile", "performance"], Some(512 * MIB));
+            assert_eq!((o.memory_budget, o.source_budget), (128 * MIB, 64 * MIB));
+        }
+    }
+
+    mod heap_budgeting {
+        use super::super::{
+            HeapLimit, HeapWarning, Limits, MemoryProbe, MemorySettings, Profile,
+            apply_heap_limit_with, native_cache_bytes,
+        };
+
+        const MIB: u64 = 1024 * 1024;
+        const HOST: u64 = 16 * 1024 * MIB;
+
+        fn container(limit_mib: Option<u64>) -> MemoryProbe {
+            MemoryProbe {
+                cgroup_memory: Some(nextrs_runtime::CgroupMemory {
+                    limit: limit_mib.map(|m| m * MIB),
+                    limit_kind: limit_mib.map(|_| nextrs_runtime::LimitKind::Max),
+                    usage: 0,
+                    inactive_file: 0,
+                }),
+                cgroup_dir: None,
+                physical: Some(HOST),
+            }
+        }
+
+        fn decide(
+            heap_limit: Option<HeapLimit>,
+            limit_mib: Option<u64>,
+            isolates: usize,
+        ) -> (Result<Option<HeapWarning>, String>, Limits) {
+            let mut memory = MemorySettings::profile(Profile::Performance);
+            memory.heap_limit = heap_limit;
+            let mut limits = Limits {
+                isolates,
+                ..Limits::default()
+            };
+            let caches = native_cache_bytes(&memory, None, None);
+            let result = apply_heap_limit_with(&mut limits, &memory, caches, &container(limit_mib));
+            (result, limits)
+        }
+
+        #[test]
+        fn auto_over_the_validation_matrix() {
+            // (container MiB or unlimited, isolates, expected)
+            let cases: [(Option<u64>, usize, &str); 14] = [
+                (Some(256), 1, "ok"),
+                (Some(256), 2, "clamped"),
+                (Some(256), 4, "refused"),
+                (Some(512), 1, "ok"),
+                (Some(512), 2, "ok"),
+                (Some(512), 4, "clamped"),
+                (Some(1024), 1, "ok"),
+                (Some(1024), 2, "ok"),
+                (Some(1024), 4, "ok"),
+                (Some(2048), 1, "ok"),
+                (Some(2048), 2, "ok"),
+                (Some(2048), 4, "ok"),
+                (None, 4, "ok"),
+                (Some(128), 1, "refused"),
+            ];
+            for (limit, isolates, expected) in cases {
+                let (result, l) = decide(Some(HeapLimit::Auto), limit, isolates);
+                let got = match &result {
+                    Err(_) => "refused",
+                    Ok(Some(HeapWarning::Clamped)) => "clamped",
+                    Ok(None) => "ok",
+                    Ok(other) => panic!("{limit:?}/{isolates}: {other:?}"),
+                };
+                assert_eq!(
+                    got, expected,
+                    "{limit:?} MiB, {isolates} isolates: {result:?}"
+                );
+                if let Err(message) = &result {
+                    // Says what it needs and how to proceed, and sets nothing.
+                    assert!(message.contains("--isolates"), "{message}");
+                    assert!(message.contains("--js-heap-limit <MiB>"), "{message}");
+                    assert_eq!(l.heap_limit_bytes, None);
+                    continue;
+                }
+                let heap = l.heap_limit_bytes.unwrap() as u64;
+                assert!(heap >= nextrs_runtime::HEAP_BUDGET_MIN);
+                // Unless clamped, the pool and its reserve fit the memory.
+                let available = limit.map_or(HOST, |m| m * MIB);
+                let b = nextrs_runtime::heap_budget(available, isolates, 32 * MIB);
+                if expected == "ok" {
+                    assert!(b.pool_bytes(heap) <= available, "{limit:?}/{isolates}");
+                }
+            }
+        }
+
+        #[test]
+        fn an_explicit_limit_is_the_operators_override() {
+            // Applied as given even where auto would refuse; warned about.
+            let (result, l) = decide(Some(HeapLimit::Mib(64)), Some(256), 4);
+            assert_eq!(result, Ok(Some(HeapWarning::ExplicitExceeds)));
+            assert_eq!(l.heap_limit_bytes, Some(64 * 1024 * 1024));
+            assert_eq!(l.heap_memory_bytes, None);
+            // The warning counts the reserve: 200 MiB heaps in 256 MiB with
+            // one isolate do not fit beside 144 MiB of reserve.
+            let (result, _) = decide(Some(HeapLimit::Mib(200)), Some(256), 1);
+            assert_eq!(result, Ok(Some(HeapWarning::ExplicitExceeds)));
+            let (result, _) = decide(Some(HeapLimit::Mib(100)), Some(256), 1);
+            assert_eq!(result, Ok(None));
+            // Without a container, against the machine's memory.
+            let (result, _) = decide(Some(HeapLimit::Mib(8192)), None, 4);
+            assert_eq!(result, Ok(Some(HeapWarning::ExplicitExceeds)));
+        }
+
+        #[test]
+        fn the_default_warns_only_where_v8s_sizing_cannot_fit() {
+            // Without a heap setting nothing is configured.
+            let (result, l) = decide(None, Some(256), 1);
+            assert_eq!(result, Ok(None));
+            assert_eq!((l.heap_limit_bytes, l.heap_memory_bytes), (None, None));
+            // The check after start, with the limit V8 applied on a 16 GiB
+            // machine (1,496 MiB per heap, measured in the RC6-05 matrix).
+            let v8 = 1496 * MIB;
+            let exceeds = |limit: Option<u64>, isolates| {
+                super::super::default_heap_exceeds(
+                    limit.map(|m| m * MIB),
+                    Some(HOST),
+                    isolates,
+                    32 * MIB,
+                    v8,
+                )
+            };
+            for (limit, isolates) in [(256, 1), (512, 4), (1024, 1), (1024, 2), (2048, 2)] {
+                assert!(exceeds(Some(limit), isolates), "{limit}/{isolates}");
+            }
+            // Room for V8's own heap and the reserve (1,496 + 144 MiB), no
+            // container, or a limit above the machine's memory: silent.
+            assert!(!exceeds(Some(2048), 1));
+            assert!(!exceeds(None, 4));
+            assert!(!exceeds(Some(32 * 1024), 4));
+        }
+
+        #[test]
+        fn the_default_sizes_from_the_container_only_when_there_is_one() {
+            // No profile, no flag: the container's limit decides.
+            let (result, l) = decide(Some(HeapLimit::Container), Some(512), 2);
+            assert_eq!(result, Ok(None));
+            assert_eq!(l.heap_limit_bytes, Some(160 * 1024 * 1024));
+            // Refused where auto is, and the message names the way back.
+            let (result, _) = decide(Some(HeapLimit::Container), Some(256), 4);
+            assert!(result.unwrap_err().contains("--profile performance"));
+            // No container limit (or one above the machine's memory): V8's
+            // own sizing, silently.
+            for limit in [None, Some(32 * 1024)] {
+                let (result, l) = decide(Some(HeapLimit::Container), limit, 4);
+                assert_eq!(result, Ok(None));
+                assert_eq!((l.heap_limit_bytes, l.heap_memory_bytes), (None, None));
+            }
+        }
+
+        #[test]
+        fn configured_caches_are_reserved_before_the_heaps() {
+            let memory = MemorySettings::profile(Profile::LowMemory);
+            assert_eq!(native_cache_bytes(&memory, None, None), 8 * MIB);
+            // Prerender bodies are part of the native buffer budget when
+            // both are set: the larger one counts.
+            assert_eq!(native_cache_bytes(&memory, Some(64), None), 72 * MIB);
+            assert_eq!(native_cache_bytes(&memory, Some(64), Some(128)), 136 * MIB);
+            // 512 MiB, four isolates: fits (clamped) with the cache, refused once a
+            // 256 MiB prerender cache is reserved too.
+            let mut limits = Limits {
+                isolates: 4,
+                ..Limits::default()
+            };
+            let probe = container(Some(512));
+            assert!(apply_heap_limit_with(&mut limits, &memory, 8 * MIB, &probe).is_ok());
+            let caches = native_cache_bytes(&memory, Some(256), None);
+            assert!(apply_heap_limit_with(&mut limits, &memory, caches, &probe).is_err());
+        }
+    }
+
     mod memory_settings {
         use super::super::{Cli, Command, HeapLimit, MemorySettings, Profile};
         use clap::Parser;
@@ -2305,10 +3078,25 @@ mod tests {
         }
 
         #[test]
-        fn without_a_profile_nothing_changes() {
+        fn without_a_profile_only_the_heap_sizing_differs() {
+            // The default: the heaps follow a container
+            // limit; everything else is performance's. Explicit
+            // `--profile performance` keeps V8's own sizing.
             let m = settings(&[]).unwrap();
-            assert_eq!(m, MemorySettings::profile(Profile::Performance));
-            assert_eq!(m.heap_limit, None);
+            assert_eq!(m.heap_limit, Some(HeapLimit::Container));
+            assert_eq!(
+                MemorySettings {
+                    heap_limit: None,
+                    ..m
+                },
+                MemorySettings::profile(Profile::Performance)
+            );
+            let p = settings(&["--profile", "performance"]).unwrap();
+            assert_eq!(p.heap_limit, None);
+            assert_eq!(
+                settings(&["--js-heap-limit", "auto"]).unwrap().heap_limit,
+                Some(HeapLimit::Auto)
+            );
             assert_eq!(m.compression_cache_mib, 32);
             assert_eq!(m.reclaim_idle, None);
             assert_eq!(m.pressure_percent, None);

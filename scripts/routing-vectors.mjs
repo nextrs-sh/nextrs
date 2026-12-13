@@ -170,6 +170,36 @@ for (const [i, c] of matcherCases.entries()) {
   }
 }
 
+// Non-ASCII input against class escapes: Next compiles without the `u`
+// flag, so `\\d` and `\\w` are ASCII (a `missing` value with `\\w` that
+// Rust read as Unicode skipped the proxy where Next runs it). Header
+// values are Latin-1 strings, as Node gives them.
+const unicodeCases = [
+  {
+    matchers: [{ regexp: "^(?:\\/(_next\\/data\\/[^/]{1,}))?\\/user(?:\\/(\\d+))(\\.json|\\.rsc|\\.segments\\/.+\\.segment\\.rsc)?[\\/#\\?]?$" }],
+    paths: ["/user/42", "/user/\u0663", "/user/\uff14\uff12", "/user/4\u0662"],
+    requests: [{ headers: {}, query: {} }],
+  },
+  {
+    matchers: [{ regexp: "^\\/gate(?:\\/(\\w+))?$", missing: [{ type: "header", key: "x-k", value: "\\w{3}" }] }],
+    paths: ["/gate", "/gate/abc", "/gate/caf\u00e9"],
+    requests: [{ headers: {}, query: {} }, { headers: { "x-k": "abc" }, query: {} }, { headers: { "x-k": "\u00e9\u00e9\u00e9" }, query: {} }],
+  },
+  {
+    matchers: [{ regexp: "^\\/space(?:\\/(.+))?$", has: [{ type: "header", key: "x-s", value: "a\\sb" }] }],
+    paths: ["/space"],
+    requests: [{ headers: { "x-s": "a b" }, query: {} }, { headers: { "x-s": "a\u0085b" }, query: {} }, { headers: { "x-s": "a\u00a0b" }, query: {} }],
+  },
+];
+for (const [j, c] of unicodeCases.entries()) {
+  const fn = getMiddlewareRouteMatcher(c.matchers);
+  for (const path of c.paths) {
+    for (const req of c.requests) {
+      matchers.push({ set: matcherCases.length + j, matchers: c.matchers, path, requestHeaders: req.headers, matches: fn(path, { headers: req.headers }, req.query) });
+    }
+  }
+}
+
 const relatives = [
   ["http://localhost:3000/target?x=1#h", "http://localhost:3000/proxy/rewrite"],
   ["http://127.0.0.1:3000/target", "http://localhost:3000/a"],

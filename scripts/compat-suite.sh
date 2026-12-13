@@ -11,6 +11,11 @@
 # With --next the fixture is copied to a temporary directory and that
 # version is installed there, so the pinned baseline is never modified.
 #
+# NextRS runs with --pass-forwarded-headers in every comparison: next start
+# passes X-Forwarded-* through from every client, and several suites send
+# them. NextRS's own default (removed unless --trusted-proxy) is tested in
+# crates/nextrs-server/tests/proxy.rs.
+#
 # Needs target/release/nextrs (cargo build --release -p nextrs-cli), Node.js
 # and npm. --browser also runs the browser-driven Server Action suite
 # (tests/browser: npm ci there, and a Chromium for playwright-core).
@@ -64,7 +69,8 @@
 # tests/compat/pages-i18n.mjs on each and, with --browser,
 # tests/browser/pages-i18n.mjs on the default build; then
 # fixtures/next-i18n-app (the same i18n config beside App Router routes)
-# three times (default; domains; basePath with trailingSlash) with tests/compat/i18n-app.mjs and, with
+# four times (default; domains; basePath with trailingSlash; a single
+# locale) with tests/compat/i18n-app.mjs and, with
 # --browser, tests/browser/i18n-app.mjs on the default build
 # (--only-i18n runs this last part alone). With --adapter, the next-pages default build and
 # next-hybrid are also built with the NextRS deployment adapter
@@ -225,7 +231,7 @@ start_servers() {
   pids+=($next_pid)
   # Short stall and request deadlines: the Server Action suite checks what
   # happens to a mutation when they fire. No other suite comes near them.
-  "$nextrs" start "$project" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+  "$nextrs" start "$project" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
     --js-stall-timeout 3 --request-timeout 15 \
     --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" \
     --net-allow "http://127.0.0.1:$closed_port" --net-allow-addr 127.0.0.1 \
@@ -373,7 +379,7 @@ if [[ $cache_components == 1 ]]; then
     pids+=($next_pid)
     # The stall timeout and metrics listener serve the recycling step below.
     handlers_metrics="http://127.0.0.1:$((base_port + 4))/metrics.json"
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates 1 \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates 1 \
       --js-stall-timeout 2 --metrics-addr "127.0.0.1:$((base_port + 4))" \
       --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" --net-allow-addr 127.0.0.1 \
       >> "$out/nextrs-cache-handlers.log" 2>&1 &
@@ -448,7 +454,7 @@ if [[ $intercept == 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-intercept.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-intercept.log" 2>&1 &
     nextrs_pid=$!
     pids+=($nextrs_pid)
@@ -495,7 +501,7 @@ if [[ $proxy == 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 0.0.0.0 -p "$next_port") >> "$out/next-start-proxy.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 \
       --js-env NEXTRS_UPSTREAM --js-env NEXTRS_CLOSED_PORT --net-allow "http://127.0.0.1:$upstream_port" \
       --net-allow-addr 127.0.0.1 >> "$out/nextrs-proxy.log" 2>&1 &
@@ -557,7 +563,7 @@ if [[ $pages == 1 && $only_i18n != 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 0.0.0.0 -p "$next_port") >> "$out/next-start-pages.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 \
       --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" \
       --net-allow-addr 127.0.0.1 >> "$out/nextrs-pages.log" 2>&1 &
@@ -609,7 +615,7 @@ if [[ $pages == 1 && $only_i18n != 1 ]]; then
     (cd "$project" && exec env ${variant_env:+NEXTRS_VARIANT="$variant_env"} NEXT_TELEMETRY_DISABLED=1 setsid npx next start -H 0.0.0.0 -p "$next_port") >> "$out/next-start-$name.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-$name.log" 2>&1 &
     nextrs_pid=$!
     pids+=($nextrs_pid)
@@ -641,7 +647,7 @@ if [[ $pages == 1 && $only_i18n != 1 ]]; then
   (cd "$project" && NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-app-gip.log" 2>&1 &
   next_pid=$!
   pids+=($next_pid)
-  "$nextrs" start "$project/.next" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+  "$nextrs" start "$project/.next" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
     --js-stall-timeout 3 --request-timeout 15 --js-env NEXTRS_UPSTREAM --net-allow "http://127.0.0.1:$upstream_port" \
     --net-allow-addr 127.0.0.1 >> "$out/nextrs-app-gip.log" 2>&1 &
   nextrs_pid=$!
@@ -692,7 +698,7 @@ if [[ $pages == 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXTRS_SIDE=baseline NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 0.0.0.0 -p "$next_port") >> "$out/next-start-i18n.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    NEXTRS_SIDE=candidate "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    NEXTRS_SIDE=candidate "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 \
       --js-env NEXTRS_UPSTREAM --js-env NEXTRS_SIDE --net-allow "http://127.0.0.1:$upstream_port" \
       --net-allow-addr 127.0.0.1 >> "$out/nextrs-i18n.log" 2>&1 &
@@ -722,7 +728,7 @@ if [[ $pages == 1 ]]; then
     (cd "$root/fixtures/next-i18n-app" && cp -r app pages lib proxy.ts next.config.ts tsconfig.json package.json package-lock.json "$project/")
     (cd "$project" && npm install --no-audit --no-fund --loglevel=error --save-exact "next@$next_version")
   fi
-  for variant in default domains base-path-slash; do
+  for variant in default domains base-path-slash single-locale; do
     dist=".next"; [[ $variant != default ]] && dist=".next-$variant"
     health="/api/health"; [[ $variant == base-path-slash ]] && health="/base/api/health/"
     (cd "$project" && rm -rf "$dist" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 npx next build > "$out/build-i18n-app-$variant.log" 2>&1) || {
@@ -734,7 +740,7 @@ if [[ $pages == 1 ]]; then
     (cd "$project" && NEXTRS_VARIANT="$variant" NEXT_TELEMETRY_DISABLED=1 exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-i18n-app.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --js-stall-timeout 3 --request-timeout 15 >> "$out/nextrs-i18n-app.log" 2>&1 &
     nextrs_pid=$!
     pids+=($nextrs_pid)
@@ -790,7 +796,7 @@ if [[ $images == 1 ]]; then
       exec setsid npx next start -H 127.0.0.1 -p "$next_port") >> "$out/next-start-image.log" 2>&1 &
     next_pid=$!
     pids+=($next_pid)
-    "$nextrs" start "$project/$dist" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+    "$nextrs" start "$project/$dist" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
       --net-allow "http://127.0.0.1:$image_port" --net-allow "https://localhost:$https_port" \
       --net-allow "https://127.0.0.1:$https_port" --net-allow "https://localhost:$((https_port + 1))" \
       --net-allow "http://127.0.0.1:$cdn_port" --net-allow-addr 127.0.0.1 --net-allow-addr ::1 --net-ca-file "$certs/test-ca.pem" \
@@ -862,7 +868,7 @@ if [[ $og == 1 ]]; then
   # past the stall timeout). The default stall timeout: the renders of
   # concurrent requests in one isolate run one after another without
   # yielding, and the burst of 16 counts as one turn.
-  "$nextrs" start "$project" --port "$nextrs_port" --js-runtime embedded-v8 --isolates "$isolates" \
+  "$nextrs" start "$project" --port "$nextrs_port" --pass-forwarded-headers --js-runtime embedded-v8 --isolates "$isolates" \
     --js-stall-timeout 10 --request-timeout 60 --metrics-addr "127.0.0.1:$og_metrics_port" >> "$out/nextrs-og.log" 2>&1 &
   nextrs_pid=$!
   pids+=($nextrs_pid)

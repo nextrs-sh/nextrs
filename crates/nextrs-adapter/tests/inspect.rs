@@ -276,3 +276,22 @@ fn features_that_change_responses_are_flagged() {
         Rendering::Revalidated { seconds: 60 }
     );
 }
+
+/// `skipMiddlewareUrlNormalize`, the setting's former name, counts in both
+/// metadata sources: in adapter output as in the internal manifests.
+#[test]
+fn the_former_skip_url_normalize_name_counts_in_both_sources() {
+    for name in ["next-16.4.3-adapter", "next-16.4.3-default"] {
+        let dir = scratch_copy(name, &format!("skip-normalize-{name}"));
+        let path = dir.join(".next/required-server-files.json");
+        let mut required: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let config = required["config"].as_object_mut().unwrap();
+        config.remove("skipProxyUrlNormalize");
+        config.insert("skipMiddlewareUrlNormalize".into(), true.into());
+        std::fs::write(&path, serde_json::to_vec(&required).unwrap()).unwrap();
+        let info = inspect(&dir).unwrap();
+        assert!(info.config.skip_proxy_url_normalize, "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -51,6 +51,12 @@ pub struct ServeOptions {
     pub write_timeout: Option<Duration>,
     /// Time allowed to receive a request's headers (also idle keep-alive).
     pub header_read_timeout: Duration,
+    /// Longest wait for the next part of a request body while something is
+    /// reading it: past it the body fails (the reader sees an aborted
+    /// body) and the connection closes. Covers bodies streamed into
+    /// JavaScript, which no other deadline does once the request's own has
+    /// passed (HTTP-01c). `None`: no limit.
+    pub body_idle_timeout: Option<Duration>,
     /// hyper's read and write buffer limit per connection.
     pub max_buf_size: usize,
     pub shutdown_grace: Duration,
@@ -64,6 +70,7 @@ impl Default for ServeOptions {
             max_connections: 1024,
             write_timeout: Some(Duration::from_secs(30)),
             header_read_timeout: Duration::from_secs(30),
+            body_idle_timeout: Some(Duration::from_secs(30)),
             max_buf_size: 64 * 1024,
             shutdown_grace: Duration::from_secs(10),
             metrics: HttpMetrics::new(),
@@ -150,12 +157,13 @@ async fn serve_connection(
     let metrics = options.metrics.clone();
     metrics.connection_opened();
     let _open = scopeguard(metrics.clone());
+    let body_idle = options.body_idle_timeout;
     let service = hyper::service::service_fn(move |mut request: hyper::Request<Incoming>| {
         request.extensions_mut().insert(ClientAddr(peer));
         let mut app = app.clone();
         let timer = metrics.start();
         async move {
-            let (request, read) = track_body(request);
+            let (request, read) = track_body(request, body_idle);
             let mut response = app.call(request).await?;
             close_if_unread(&read, &mut response);
             Ok::<_, std::convert::Infallible>(timer.respond(response))
@@ -204,7 +212,10 @@ struct BodyRead {
     http10: bool,
 }
 
-fn track_body(request: hyper::Request<Incoming>) -> (hyper::Request<axum::body::Body>, BodyRead) {
+fn track_body(
+    request: hyper::Request<Incoming>,
+    idle: Option<Duration>,
+) -> (hyper::Request<axum::body::Body>, BodyRead) {
     let http10 = request.version() <= hyper::Version::HTTP_10;
     if http_body::Body::is_end_stream(request.body()) {
         let request = request.map(axum::body::Body::new);
@@ -215,6 +226,9 @@ fn track_body(request: hyper::Request<Incoming>) -> (hyper::Request<axum::body::
         axum::body::Body::new(ReadToEnd {
             inner,
             read: read.clone(),
+            idle,
+            stalled: None,
+            armed: false,
         })
     });
     let read = BodyRead {
@@ -246,20 +260,80 @@ fn close_if_unread(body: &BodyRead, response: &mut axum::response::Response) {
 
 /// A request body that records reaching its end: the last data frame of a
 /// body whose length is known, its trailers, or the end of a chunked one.
+/// With an idle limit, it fails once a reader has waited that long for the
+/// next frame.
 struct ReadToEnd {
     inner: Incoming,
     read: Arc<AtomicBool>,
+    idle: Option<Duration>,
+    /// The idle timer: created at the first read that found no frame
+    /// ready, then reset (not reallocated) for each later wait.
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// The timer runs for the current wait (cleared by each frame).
+    armed: bool,
 }
+
+/// The client sent no part of the request body for the idle limit.
+#[derive(Debug)]
+pub(crate) struct BodyIdle(Duration);
+
+/// Whether `error` (or an error it wraps) is a [`BodyIdle`]: the body
+/// failed because the client stopped sending it, not because it was too
+/// large or malformed.
+pub(crate) fn is_body_idle(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if error.is::<BodyIdle>() {
+            return true;
+        }
+        current = error.source();
+    }
+    false
+}
+
+impl std::fmt::Display for BodyIdle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no request body data for {} s while it was being read",
+            self.0.as_secs_f64()
+        )
+    }
+}
+
+impl std::error::Error for BodyIdle {}
 
 impl http_body::Body for ReadToEnd {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Bytes>, hyper::Error>>> {
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
         let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        if polled.is_pending() {
+            if let Some(idle) = self.idle {
+                let this = &mut *self;
+                if !this.armed {
+                    this.armed = true;
+                    let deadline = tokio::time::Instant::now() + idle;
+                    match this.stalled.as_mut() {
+                        Some(timer) => timer.as_mut().reset(deadline),
+                        None => this.stalled = Some(Box::pin(tokio::time::sleep_until(deadline))),
+                    }
+                }
+                if let Some(timer) = this.stalled.as_mut()
+                    && timer.as_mut().poll(cx).is_ready()
+                {
+                    this.armed = false;
+                    return Poll::Ready(Some(Err(Box::new(BodyIdle(idle)))));
+                }
+            }
+            return Poll::Pending;
+        }
+        self.armed = false;
+        let polled = polled.map(|frame| frame.map(|r| r.map_err(Into::into)));
         let ended = match &polled {
             Poll::Ready(None) => true,
             Poll::Ready(Some(Ok(frame))) => frame.is_trailers() || self.inner.is_end_stream(),

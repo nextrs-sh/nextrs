@@ -479,13 +479,13 @@ impl Optimizer {
             etag,
             upstream_etag: source.etag.clone(),
             max_age,
-            expire_at_ms: now_ms() + max_age.max(min_ttl) * 1000,
+            expire_at_ms: now_ms().saturating_add(max_age.max(min_ttl).saturating_mul(1000)),
         };
         let upstream_type = match nextrs_image::detect_content_type(&source.buffer) {
             Err(_) => return Err(Failure::Internal),
             Ok(Some(t)) if t.mime().starts_with("image/") => t,
             Ok(_) => {
-                tracing::error!(href = %params.href, "the requested resource isn't a valid image");
+                tracing::error!(href = %logged_href(&params.href), "the requested resource isn't a valid image");
                 return Err(Failure::Image(
                     400,
                     "The requested resource isn't a valid image.",
@@ -533,7 +533,7 @@ impl Optimizer {
             };
             return Ok(Entry {
                 content_type: output.mime().to_owned(),
-                expire_at_ms: now_ms() + max_age.max(min_ttl) * 1000,
+                expire_at_ms: now_ms().saturating_add(max_age.max(min_ttl).saturating_mul(1000)),
                 max_age,
                 ..previous.clone()
             });
@@ -575,7 +575,7 @@ impl Optimizer {
                 self.counters
                     .transform_failures
                     .fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(href = %params.href, %error, "image not optimized; serving the source");
+                tracing::warn!(href = %logged_href(&params.href), %error, "image not optimized; serving the source");
                 return Err(Failure::Internal);
             }
         };
@@ -584,7 +584,7 @@ impl Optimizer {
                 .memory_rejected
                 .fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
-                href = %params.href,
+                href = %logged_href(&params.href),
                 estimate_mib = estimate / (1024 * 1024),
                 budget_mib = self.memory.total_bytes() / (1024 * 1024),
                 "image not optimized: it would need more than the whole image memory budget; serving the source"
@@ -719,7 +719,7 @@ impl Optimizer {
                 self.counters
                     .transform_failures
                     .fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(href = %params.href, %error, "image not optimized; serving the source");
+                tracing::warn!(href = %logged_href(&params.href), %error, "image not optimized; serving the source");
                 Err(Failure::Internal)
             }
         }
@@ -791,4 +791,30 @@ fn now_ms() -> u64 {
 /// An image source request that routing sent back to `/_next/image`.
 pub(crate) fn loop_detected() -> Response {
     response::text(508, "\"url\" parameter cannot be recursive")
+}
+
+/// An image source as log lines show it: without its query or fragment,
+/// which can carry tokens (signed storage URLs, session parameters). Remote
+/// fetch failures log the origin only (`fetch.rs`).
+fn logged_href(href: &str) -> &str {
+    href.split(['?', '#']).next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::logged_href;
+
+    #[test]
+    fn logged_image_sources_have_no_query_or_fragment() {
+        assert_eq!(
+            logged_href("/photos/a.png?v=1&token=s3cr3t"),
+            "/photos/a.png"
+        );
+        assert_eq!(
+            logged_href("https://bucket.example/a.jpg?X-Amz-Signature=s3cr3t#f"),
+            "https://bucket.example/a.jpg"
+        );
+        assert_eq!(logged_href("/plain.webp"), "/plain.webp");
+        assert_eq!(logged_href("?only=query"), "");
+    }
 }

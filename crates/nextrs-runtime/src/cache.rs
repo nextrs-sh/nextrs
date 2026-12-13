@@ -48,9 +48,27 @@ const TAG_LOG: usize = 4096;
 /// (key and time only) so that a later read misses instead of falling back
 /// to the older build-time prerender; at most this many.
 const MAX_EVICTED_MARKERS: usize = 100_000;
-/// Next's keys are 64-character hashes; anything far larger is refused, so
-/// keys cannot outgrow the byte budgets (which count values).
+/// Next's keys are 64-character hashes; anything far larger is refused.
 const MAX_KEY_BYTES: usize = 4096;
+/// What an entry costs in memory besides its value: the entry itself, its
+/// map slot and its recency slot, approximately. Its key is counted twice
+/// ([`index_bytes`]), as it is stored in both maps.
+const ENTRY_OVERHEAD_BYTES: u64 = 160;
+
+/// Memory an entry's key and bookkeeping take while the store keeps it in
+/// memory: counted against `max_memory_bytes` for an entry with its value
+/// in memory and for an evicted-entry marker, so that neither many small
+/// values nor many markers can hold memory outside the budget. An entry
+/// that is only on disk is bounded by `max_disk_bytes` (its file holds the
+/// key too).
+fn index_bytes(key: &str) -> u64 {
+    2 * key.len() as u64 + ENTRY_OVERHEAD_BYTES
+}
+
+/// Markers may hold at most this share of `max_memory_bytes` (1/8). A
+/// response entry evicted when they hold more is dropped entirely, so
+/// that every eviction frees memory: a marker frees only its value.
+const MARKER_SHARE: u64 = 8;
 /// Next allows 128 tags of 256 characters per entry.
 const MAX_ENTRY_TAGS: usize = 256;
 const MAX_TAG_BYTES: usize = 1024;
@@ -147,6 +165,8 @@ struct State {
     tag_log: VecDeque<(u64, String)>,
     tag_log_base: u64,
     evicted_markers: usize,
+    /// [`index_bytes`] of the markers (part of `memory_bytes`).
+    marker_bytes: u64,
 }
 
 impl State {
@@ -164,13 +184,15 @@ impl State {
         let entry = self.entries.remove(key)?;
         self.lru.remove(&entry.lru);
         if entry.value.is_some() {
-            self.memory_bytes -= entry.size;
+            self.memory_bytes -= entry.size + index_bytes(key);
         }
         if entry.on_disk {
             self.disk_bytes -= entry.size;
         }
         if entry.value.is_none() && !entry.on_disk {
             self.evicted_markers -= 1;
+            self.memory_bytes -= index_bytes(key);
+            self.marker_bytes -= index_bytes(key);
         }
         Some(entry)
     }
@@ -734,7 +756,7 @@ impl CacheStore {
         if entry.value.is_none() {
             entry.value = Some(value.clone());
             let size = entry.size;
-            state.memory_bytes += size;
+            state.memory_bytes += size + index_bytes(key);
         }
         state.touch(key);
         let removed = self.enforce_limits(&mut state);
@@ -817,7 +839,7 @@ impl CacheStore {
                 header,
                 value: value.clone(),
             });
-        state.memory_bytes += size;
+        state.memory_bytes += size + index_bytes(key);
         state.lru.insert(stamp, key.to_owned());
         state.entries.insert(
             key.to_owned(),
@@ -865,6 +887,14 @@ impl CacheStore {
         let size = (write.header.len() + write.value.len()) as u64;
         match state.entries.get_mut(&write.key) {
             Some(entry) if entry.generation == write.generation => {
+                // Evicted from memory while the file was written: it was a
+                // marker, and is an entry on disk from now on.
+                if entry.value.is_none() && !entry.on_disk {
+                    state.evicted_markers -= 1;
+                    state.memory_bytes -= index_bytes(&write.key);
+                    state.marker_bytes -= index_bytes(&write.key);
+                }
+                let entry = state.entries.get_mut(&write.key).expect("present");
                 // The file is the value plus a small header; account the file.
                 if entry.value.is_some() {
                     state.memory_bytes -= entry.size;
@@ -915,7 +945,10 @@ impl CacheStore {
             if with_durations {
                 entry.stale = Some(now);
                 if let Some(expire) = expire_seconds {
-                    entry.expired = Some(now + (expire.max(0.0) * 1000.0) as u64);
+                    // `as` saturates (Infinity: never); the sum must too:
+                    // an overflow aborted debug builds inside the op and
+                    // wrapped "never" to "already expired" in release.
+                    entry.expired = Some(now.saturating_add((expire.max(0.0) * 1000.0) as u64));
                 }
             } else {
                 entry.expired = Some(now);
@@ -1104,27 +1137,46 @@ impl CacheStore {
     /// Returns keys whose files must be deleted.
     fn enforce_limits(&self, state: &mut State) -> Vec<String> {
         let mut delete = Vec::new();
-        let mut stamps: Vec<u64> = Vec::new();
-        if state.memory_bytes > self.config.max_memory_bytes
-            || state.disk_bytes > self.config.max_disk_bytes
-            || state.evicted_markers > MAX_EVICTED_MARKERS
-        {
-            stamps.extend(state.lru.keys().copied());
+        // Two passes at most: values evicted to markers in the first still
+        // count their keys, and the second drops those markers, oldest
+        // first, if that is what it takes.
+        for _ in 0..2 {
+            if state.memory_bytes <= self.config.max_memory_bytes
+                && state.disk_bytes <= self.config.max_disk_bytes
+                && state.evicted_markers <= MAX_EVICTED_MARKERS
+            {
+                break;
+            }
+            self.evict(state, &mut delete);
         }
-        for stamp in stamps {
+        delete
+    }
+
+    /// One pass of [`Self::enforce_limits`], least recently used first. It
+    /// walks the recency index from a cursor, so it visits only what it
+    /// evicts or skips, not every entry.
+    fn evict(&self, state: &mut State, delete: &mut Vec<String>) {
+        let mut cursor = 0;
+        loop {
             let over_memory = state.memory_bytes > self.config.max_memory_bytes;
             let over_disk = state.disk_bytes > self.config.max_disk_bytes;
             let over_markers = state.evicted_markers > MAX_EVICTED_MARKERS;
             if !over_memory && !over_disk && !over_markers {
                 break;
             }
-            let Some(key) = state.lru.get(&stamp).cloned() else {
-                continue;
+            let Some((&stamp, key)) = state.lru.range(cursor..).next() else {
+                break;
             };
+            cursor = stamp + 1;
+            let key = key.clone();
             let entry = state.entries.get_mut(&key).expect("lru and entries agree");
             let marker = entry.value.is_none() && !entry.on_disk;
             if marker {
-                if over_markers {
+                // A marker's key counts as memory too: dropped when the
+                // markers are too many or the memory too full (a later read
+                // may then fall back to the build-time prerender, as after
+                // any marker is dropped).
+                if over_markers || over_memory {
                     state.remove(&key);
                 }
             } else if over_disk && entry.on_disk {
@@ -1136,7 +1188,9 @@ impl CacheStore {
                 }
             } else if over_memory && !entry.on_disk {
                 metrics::add(&self.counters.cache_evictions, 1);
-                if entry.kind == EntryKind::Response {
+                let index = index_bytes(&key);
+                let room = self.config.max_memory_bytes / MARKER_SHARE;
+                if entry.kind == EntryKind::Response && state.marker_bytes + index <= room {
                     // Keep the key and time: a later read misses rather
                     // than serving the older build-time prerender.
                     let size = entry.size;
@@ -1144,16 +1198,17 @@ impl CacheStore {
                     entry.size = 0;
                     state.memory_bytes -= size;
                     state.evicted_markers += 1;
+                    state.marker_bytes += index;
                 } else {
                     state.remove(&key);
                 }
             } else if over_memory && entry.on_disk && entry.value.take().is_some() {
-                // Still on disk; only the in-memory copy goes.
+                // Still on disk; only the in-memory copy goes (with its key,
+                // which the disk budget now bounds).
                 let size = entry.size;
-                state.memory_bytes -= size;
+                state.memory_bytes -= size + index_bytes(&key);
             }
         }
-        delete
     }
 
     fn delete_files(&self, keys: Vec<String>) {
@@ -1194,6 +1249,12 @@ mod tests {
             Arc::new(Counters::default()),
         )
         .unwrap()
+    }
+
+    /// A memory budget of `values` bytes of values plus the bookkeeping of
+    /// entries with these keys.
+    fn with_index(values: u64, keys: &[&str]) -> u64 {
+        values + keys.iter().map(|k| index_bytes(k)).sum::<u64>()
     }
 
     fn set_kind(store: &CacheStore, key: &str, value: &str, tags: &[&str], kind: EntryKind) {
@@ -1287,6 +1348,15 @@ mod tests {
         // Up to date: nothing to send.
         let current = s.tag_sync(0).version as u64;
         assert!(s.tag_sync(current).tags.is_empty());
+        // An unbounded expiry (Infinity, as a handler may pass) saturates
+        // to "never": it overflowed inside the op (an abort in debug
+        // builds) and wrapped to "already expired" in release.
+        for expire in [f64::INFINITY, f64::MAX, 1e300] {
+            let version = s.tag_sync(0).version as u64;
+            s.revalidate(&["t3".into()], Some(expire), true);
+            let (stale, expired) = tag_map(&s.tag_sync(version))["t3"];
+            assert!(expired.unwrap() > stale.unwrap() + 1e15, "{expire}");
+        }
     }
 
     #[test]
@@ -1307,16 +1377,21 @@ mod tests {
 
     #[test]
     fn evicted_response_entries_are_remembered_not_forgotten() {
-        let s = store(None, "ns", 10, 1 << 20);
+        // 1,400 bytes: page and fetch (4 bytes each, and their keys) fit;
+        // with other's 1,000 they do not. Markers may hold 175 bytes, room
+        // for page's key (168).
+        let s = store(None, "ns", 1400, 1 << 20);
         set_kind(&s, "page", "aaaa", &[], EntryKind::Response);
         set(&s, "fetch", "bbbb", &[]);
-        set(&s, "other", "cccccccc", &[]);
-        // Over 10 bytes: the oldest go. The page leaves a marker (a hit
+        let other = "c".repeat(1000);
+        set(&s, "other", &other, &[]);
+        // Over the budget: the oldest go. The page leaves a marker (a hit
         // without a value); the fetch entry is simply gone.
         let page = hit(&s, "page").expect("marker");
         assert!(page.value.is_none());
         assert!(hit(&s, "fetch").is_none());
-        assert_eq!(get(&s, "other", &[]).as_deref(), Some("cccccccc"));
+        assert_eq!(get(&s, "other", &[]).as_deref(), Some(other.as_str()));
+        assert!(s.entries().1 <= 1400);
         // A new value replaces the marker.
         s.delete("other");
         set_kind(&s, "page", "new", &[], EntryKind::Response);
@@ -1382,10 +1457,12 @@ mod tests {
     /// the store no longer vouches for it.
     #[test]
     fn an_evicted_entry_is_never_unchanged() {
-        let s = store(None, "ns", 10, 1 << 20);
-        set_kind(&s, "page", "aaaa", &[], EntryKind::Response);
+        // page (500 bytes) and other (800) do not fit in 1,400 with their
+        // keys; page's marker and other do.
+        let s = store(None, "ns", 1400, 1 << 20);
+        set_kind(&s, "page", &"a".repeat(500), &[], EntryKind::Response);
         let generation = hit(&s, "page").unwrap().generation as u64;
-        set(&s, "other", "cccccccc", &[]);
+        set(&s, "other", &"c".repeat(800), &[]);
         let marker = lookup_known(&s, "page", generation).expect("marker");
         assert!(!marker.unchanged);
         assert!(marker.value.is_none());
@@ -1396,7 +1473,8 @@ mod tests {
     #[test]
     fn an_unchanged_entry_on_disk_is_not_read() {
         let dir = temp_dir("reuse-disk");
-        let s = store(Some(dir.clone()), "ns", 10, 1 << 20);
+        // Room for the page until its file (value and header) is counted.
+        let s = store(Some(dir.clone()), "ns", with_index(4, &["page"]), 1 << 20);
         set_kind(&s, "page", "aaaa", &[], EntryKind::Response);
         let generation = hit(&s, "page").unwrap().generation as u64;
         // Pushed out of memory; still on disk.
@@ -1439,15 +1517,89 @@ mod tests {
 
     #[test]
     fn memory_limit_evicts_least_recently_used() {
-        let s = store(None, "ns", 10, 1 << 20);
+        let budget = with_index(10, &["a", "b"]);
+        let s = store(None, "ns", budget, 1 << 20);
         set(&s, "a", "aaaa", &[]);
         set(&s, "b", "bbbb", &[]);
         assert!(get(&s, "a", &[]).is_some()); // a is now most recent
-        set(&s, "c", "cccc", &[]); // 12 bytes > 10: b goes
+        set(&s, "c", "cccc", &[]); // 12 bytes and 3 entries: b goes
         assert!(get(&s, "b", &[]).is_none());
         assert!(get(&s, "a", &[]).is_some());
         assert!(get(&s, "c", &[]).is_some());
-        assert!(s.entries().1 <= 10);
+        assert!(s.entries().1 <= budget);
+    }
+
+    /// Keys count against the memory budget, markers' too: many entries
+    /// with long keys and small values (an ISR route with dynamic params)
+    /// cannot hold memory outside it. Before, values alone were counted
+    /// and every evicted response entry stayed as a marker (up to 100,000
+    /// keys of up to 4 KiB, twice each).
+    #[test]
+    fn keys_and_markers_count_against_the_memory_budget() {
+        let budget = 64 * 1024;
+        let s = store(None, "ns", budget, 1 << 20);
+        let key = |i: usize| format!("/blog/{i:06}-{}", "x".repeat(MAX_KEY_BYTES - 20));
+        for i in 0..2_000 {
+            set_kind(&s, &key(i), "<html>page</html>", &[], EntryKind::Response);
+        }
+        let (entries, memory, _) = s.entries();
+        assert!(
+            memory <= budget,
+            "{memory} bytes held for a {budget}-byte budget"
+        );
+        let per_entry = index_bytes(&key(0));
+        assert!(
+            entries <= budget / per_entry + 1,
+            "{entries} entries (markers included) kept"
+        );
+        // The newest is still served; the oldest was dropped entirely.
+        assert_eq!(
+            get(&s, &key(1_999), &[]).as_deref(),
+            Some("<html>page</html>")
+        );
+        assert!(hit(&s, &key(0)).is_none());
+    }
+
+    /// A response entry evicted from memory before its file was written
+    /// was a marker; once written it is an entry on disk, counted there
+    /// only, and removing it later leaves every figure at zero.
+    #[test]
+    fn a_marker_whose_file_is_written_becomes_an_entry_on_disk() {
+        let dir = temp_dir("marker-persisted");
+        // page (200 bytes) and other (1,700) do not fit in 2,100 with their
+        // keys; page's marker (168, within the markers' 262) and other do.
+        let s = store(Some(dir.clone()), "v1-ns", 2100, 1 << 20);
+        let page = "a".repeat(200);
+        let write = s.set(
+            "page",
+            Bytes::from(page.clone()),
+            Vec::new(),
+            EntryKind::Response,
+        );
+        // Not persisted: other stays in memory only.
+        let _ = s.set(
+            "other",
+            Bytes::from("c".repeat(1700)),
+            Vec::new(),
+            EntryKind::Fetch,
+        );
+        // Evicted before its file exists: a marker.
+        assert!(matches!(
+            s.lookup("page", None),
+            Lookup::Hit(Hit { value: None, .. })
+        ));
+        s.persist(write.expect("a store with a directory writes"));
+        // Now an entry on disk, its key no longer counted in memory.
+        assert!(matches!(s.lookup("page", None), Lookup::OnDisk { .. }));
+        let (entries, memory, disk) = s.entries();
+        assert_eq!(entries, 2);
+        assert_eq!(memory, 1700 + index_bytes("other"));
+        assert!(disk > 200);
+        assert_eq!(get(&s, "page", &[]).as_deref(), Some(page.as_str()));
+        s.delete("page");
+        s.delete("other");
+        assert_eq!(s.entries(), (0, 0, 0));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1577,7 +1729,12 @@ mod tests {
     #[test]
     fn values_evicted_from_memory_are_reloaded_from_disk() {
         let dir = temp_dir("reload");
-        let s = store(Some(dir.clone()), "v1-ns", 300, 1 << 20);
+        let s = store(
+            Some(dir.clone()),
+            "v1-ns",
+            with_index(300, &["a", "b"]),
+            1 << 20,
+        );
         set(&s, "a", &"a".repeat(200), &[]);
         set(&s, "b", &"b".repeat(200), &[]);
         // a's value left memory but its file remains.

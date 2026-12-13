@@ -273,12 +273,13 @@ pub(crate) fn pbkdf2(
         .ok_or_else(|| error("OperationError", "PBKDF2 needs at least one iteration"))?;
     let len = (bits / 8) as usize;
     check_data_len(len, "PBKDF2 output")?;
-    let algorithm = match hash {
-        Hash::Sha1 => ring::pbkdf2::PBKDF2_HMAC_SHA1,
-        Hash::Sha256 => ring::pbkdf2::PBKDF2_HMAC_SHA256,
-        Hash::Sha384 => ring::pbkdf2::PBKDF2_HMAC_SHA384,
-        Hash::Sha512 => ring::pbkdf2::PBKDF2_HMAC_SHA512,
+    let (algorithm, digest_len) = match hash {
+        Hash::Sha1 => (ring::pbkdf2::PBKDF2_HMAC_SHA1, 20),
+        Hash::Sha256 => (ring::pbkdf2::PBKDF2_HMAC_SHA256, 32),
+        Hash::Sha384 => (ring::pbkdf2::PBKDF2_HMAC_SHA384, 48),
+        Hash::Sha512 => (ring::pbkdf2::PBKDF2_HMAC_SHA512, 64),
     };
+    super::check_pbkdf2_work(iterations.get(), len, digest_len)?;
     let mut out = vec![0u8; len];
     ring::pbkdf2::derive(algorithm, iterations, salt, password, &mut out);
     Ok(out)
@@ -307,6 +308,25 @@ mod tests {
         assert!(pbkdf2(Hash::Sha256, b"p", b"s", 0, 256).is_err());
         assert!(pbkdf2(Hash::Sha256, b"p", b"s", 1, 0).is_err());
         assert!(pbkdf2(Hash::Sha256, b"p", b"s", 1, 12).is_err());
+        // The work cap (RC6-05): refused at once, before any hashing, at
+        // Node's largest iteration count; the boundary itself is allowed
+        // in blocks, so a long key costs as much as many iterations.
+        let started = std::time::Instant::now();
+        let refused = pbkdf2(Hash::Sha512, b"p", b"s", 2_147_483_647, 512).unwrap_err();
+        assert!(refused.to_string().contains("limit"), "{refused}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let cap = super::super::MAX_PBKDF2_WORK as u32;
+        assert!(
+            pbkdf2(Hash::Sha256, b"p", b"s", cap / 2 + 1, 512).is_err(),
+            "2 blocks"
+        );
+        assert!(super::super::check_pbkdf2_work(cap, 32, 32).is_ok());
+        assert!(super::super::check_pbkdf2_work(cap + 1, 32, 32).is_err());
+        assert!(super::super::check_pbkdf2_work(cap / 2, 64, 32).is_ok());
+        // 64 MiB of SHA-1 output at one iteration is 3.4 M blocks: allowed;
+        // at three iterations it is not.
+        assert!(super::super::check_pbkdf2_work(1, 64 << 20, 20).is_ok());
+        assert!(super::super::check_pbkdf2_work(3, 64 << 20, 20).is_err());
     }
 
     pub(crate) fn hex(s: &str) -> Vec<u8> {

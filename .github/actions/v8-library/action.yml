@@ -1,0 +1,25 @@
+name: Pinned V8 library
+description: >-
+  Fetches the V8 library scripts/v8-seeded/pin.env pins (rusty_v8 with V8's
+  seeded array-index hash), verifies it, and points the build at it:
+  RUSTY_V8_ARCHIVE, and NEXTRS_V8_REQUIRE_PINNED=1 so that a build without
+  it fails instead of linking rusty_v8's prebuilt library.
+runs:
+  using: composite
+  steps:
+    # The source is pin.env's ARCHIVE_URL. A repository that holds its own
+    # copy instead (before the library is published) names a branch of
+    # itself with ARCHIVE.gz at its root in the NEXTRS_V8_SOURCE_REF
+    # environment variable. Either way fetch.sh checks both SHA-256s and
+    # check.sh before the build may use it.
+    - shell: bash
+      run: |
+        set -euo pipefail
+        source=()
+        if [ -n "${NEXTRS_V8_SOURCE_REF:-}" ]; then
+          archive=$(sed -n 's/^ARCHIVE=//p' scripts/v8-seeded/pin.env)
+          git fetch --no-tags --depth=1 origin "refs/heads/$NEXTRS_V8_SOURCE_REF"
+          git show "FETCH_HEAD:$archive.gz" > "$RUNNER_TEMP/$archive.gz"
+          source=("$RUNNER_TEMP/$archive.gz")
+        fi
+        scripts/v8-seeded/fetch.sh "$RUNNER_TEMP/nextrs-v8" "${source[@]}"

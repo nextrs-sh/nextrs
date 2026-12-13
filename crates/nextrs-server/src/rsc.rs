@@ -6,6 +6,8 @@
 //! Next.js answers 307 to the URL with the expected value. This keeps CDNs
 //! that ignore `Vary` from serving a payload for the wrong router state.
 
+use std::borrow::Cow;
+
 use axum::http::HeaderMap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,26 +18,53 @@ pub(crate) const STATE_TREE_HEADER: &str = "next-router-state-tree";
 pub(crate) const NEXT_URL_HEADER: &str = "next-url";
 
 pub(crate) struct RouterHeaders<'a> {
-    pub prefetch: Option<&'a str>,
-    pub segment_prefetch: Option<&'a str>,
-    pub state_tree: Option<&'a str>,
-    pub next_url: Option<&'a str>,
+    pub prefetch: Option<Cow<'a, str>>,
+    pub segment_prefetch: Option<Cow<'a, str>>,
+    pub state_tree: Option<Cow<'a, str>>,
+    pub next_url: Option<Cow<'a, str>>,
+}
+
+/// A request header as Node's `req.headers` holds it, which is what Next's
+/// render reads: repeated values joined with `", "`, bytes as Latin-1. The
+/// `_rsc` check reads router headers the same way. One visible-ASCII value
+/// is borrowed.
+fn node_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<Cow<'a, str>> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    if values.next().is_none()
+        && let Ok(text) = first.to_str()
+    {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut joined = String::new();
+    for (i, value) in headers.get_all(name).iter().enumerate() {
+        if i > 0 {
+            joined.push_str(", ");
+        }
+        joined.extend(value.as_bytes().iter().map(|&byte| char::from(byte)));
+    }
+    Some(Cow::Owned(joined))
 }
 
 impl<'a> RouterHeaders<'a> {
     pub fn from_headers(headers: &'a HeaderMap, prefetch: &str, segment: &str) -> Self {
-        let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        let raw_prefetch = node_header(headers, prefetch);
+        // base-server reads `header || meta`: an empty segment header falls
+        // back to the request meta, which holds that (empty) header only for
+        // a prefetch (`next-router-prefetch: 1`); otherwise it is absent.
+        let prefetch_one = raw_prefetch.as_deref() == Some("1");
         Self {
+            segment_prefetch: node_header(headers, segment)
+                .filter(|v| !v.is_empty() || prefetch_one),
             // base-server only forwards the prefetch kinds it understands.
-            prefetch: get(prefetch).filter(|v| matches!(*v, "1" | "2" | "3")),
-            segment_prefetch: get(segment),
-            state_tree: get(STATE_TREE_HEADER),
-            next_url: get(NEXT_URL_HEADER),
+            prefetch: raw_prefetch.filter(|v| matches!(&**v, "1" | "2" | "3")),
+            state_tree: node_header(headers, STATE_TREE_HEADER),
+            next_url: node_header(headers, NEXT_URL_HEADER),
         }
     }
 
     fn input(&self) -> Option<String> {
-        if self.prefetch.is_none_or(|p| p == "0")
+        if self.prefetch.as_deref().is_none_or(|p| p == "0")
             && self.segment_prefetch.is_none()
             && self.state_tree.is_none()
             && self.next_url.is_none()
@@ -44,10 +73,10 @@ impl<'a> RouterHeaders<'a> {
         }
         Some(
             [
-                self.prefetch.unwrap_or("0"),
-                self.segment_prefetch.unwrap_or("0"),
-                self.state_tree.unwrap_or("0"),
-                self.next_url.unwrap_or("0"),
+                self.prefetch.as_deref().unwrap_or("0"),
+                self.segment_prefetch.as_deref().unwrap_or("0"),
+                self.state_tree.as_deref().unwrap_or("0"),
+                self.next_url.as_deref().unwrap_or("0"),
             ]
             .join(","),
         )
@@ -158,11 +187,58 @@ mod tests {
         url: Option<&'a str>,
     ) -> RouterHeaders<'a> {
         RouterHeaders {
-            prefetch,
-            segment_prefetch: segment,
-            state_tree: tree,
-            next_url: url,
+            prefetch: prefetch.map(Cow::Borrowed),
+            segment_prefetch: segment.map(Cow::Borrowed),
+            state_tree: tree.map(Cow::Borrowed),
+            next_url: url.map(Cow::Borrowed),
         }
+    }
+
+    // The hash input is what Node's req.headers holds (Next's
+    // render reads that): repeated values joined, bytes as Latin-1. Hashes
+    // from Next.js 16.4.6 computeCacheBustingSearchParam for the joined
+    // strings ("a, b", "\u{e9}t\u{e9}", "/_tree, /x").
+    #[test]
+    fn router_headers_are_read_as_node_joins_them() {
+        use axum::http::HeaderValue;
+        let mut map = HeaderMap::new();
+        map.append(STATE_TREE_HEADER, HeaderValue::from_static("a"));
+        map.append(STATE_TREE_HEADER, HeaderValue::from_static("b"));
+        let router = RouterHeaders::from_headers(&map, "next-router-prefetch", "seg");
+        assert_eq!(router.state_tree.as_deref(), Some("a, b"));
+        assert_eq!(router.expected_hash(), "BJeZyfM4SwrAISCk");
+        assert_eq!(router.legacy_hash(), "tdcir");
+
+        let mut map = HeaderMap::new();
+        map.insert(
+            STATE_TREE_HEADER,
+            HeaderValue::from_bytes(b"\xe9t\xe9").unwrap(),
+        );
+        let router = RouterHeaders::from_headers(&map, "next-router-prefetch", "seg");
+        assert_eq!(router.state_tree.as_deref(), Some("\u{e9}t\u{e9}"));
+        assert_eq!(router.expected_hash(), "uDy-LCDTrTOqSkSP");
+        assert_eq!(router.legacy_hash(), "ktn3r");
+        assert!(!router.matches(Some("")), "not an absent header");
+
+        let mut map = HeaderMap::new();
+        map.insert("next-router-prefetch", HeaderValue::from_static("1"));
+        map.append("seg", HeaderValue::from_static("/_tree"));
+        map.append("seg", HeaderValue::from_static("/x"));
+        let router = RouterHeaders::from_headers(&map, "next-router-prefetch", "seg");
+        assert_eq!(router.expected_hash(), "r4669-Z61pCpkUxe");
+        assert_eq!(router.legacy_hash(), "k8jer");
+
+        // A repeated prefetch header ("1, 1") is no prefetch kind.
+        let mut map = HeaderMap::new();
+        map.append("next-router-prefetch", HeaderValue::from_static("1"));
+        map.append("next-router-prefetch", HeaderValue::from_static("1"));
+        let router = RouterHeaders::from_headers(&map, "next-router-prefetch", "seg");
+        assert!(router.prefetch.is_none());
+        // One plain value is borrowed, not copied.
+        let mut map = HeaderMap::new();
+        map.insert(STATE_TREE_HEADER, HeaderValue::from_static("tree"));
+        let router = RouterHeaders::from_headers(&map, "next-router-prefetch", "seg");
+        assert!(matches!(router.state_tree, Some(Cow::Borrowed("tree"))));
     }
 
     // Vectors from Next.js 16.4.3 computeCacheBustingSearchParam /
@@ -197,6 +273,44 @@ mod tests {
             assert_eq!(input.legacy_hash(), legacy);
             assert!(input.matches(Some(expected)));
         }
+    }
+
+    // Next.js 16.4.6 base-server: `segmentHeader || meta`, the meta set to
+    // the header only for `next-router-prefetch: 1`. An empty header is
+    // absent otherwise (the hash of no router headers is ""), and hashes as
+    // "" with the prefetch.
+    #[test]
+    fn an_empty_segment_header_counts_only_with_a_prefetch() {
+        use axum::http::HeaderValue;
+        let map = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.append(*name, HeaderValue::from_static(value));
+            }
+            map
+        };
+        let alone = map(&[("seg", "")]);
+        let router = RouterHeaders::from_headers(&alone, "next-router-prefetch", "seg");
+        assert!(router.segment_prefetch.is_none());
+        assert_eq!(router.expected_hash(), "");
+        let with_two = map(&[("seg", ""), ("next-router-prefetch", "2")]);
+        let router = RouterHeaders::from_headers(&with_two, "next-router-prefetch", "seg");
+        assert!(router.segment_prefetch.is_none());
+        assert_eq!(
+            router.expected_hash(),
+            headers(Some("2"), None, None, None).expected_hash()
+        );
+        let with_one = map(&[("seg", ""), ("next-router-prefetch", "1")]);
+        let router = RouterHeaders::from_headers(&with_one, "next-router-prefetch", "seg");
+        assert_eq!(router.segment_prefetch.as_deref(), Some(""));
+        assert_eq!(
+            router.expected_hash(),
+            headers(Some("1"), Some(""), None, None).expected_hash()
+        );
+        assert_ne!(
+            router.expected_hash(),
+            headers(Some("1"), None, None, None).expected_hash()
+        );
     }
 
     #[test]

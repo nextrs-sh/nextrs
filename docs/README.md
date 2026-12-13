@@ -13,8 +13,9 @@ and what it is not.
 | [Installation](installation.md) | npm, pnpm and the standalone binary; requirements, supported platforms, verifying what you installed |
 | [Compatibility](compatibility.md) | Tested Next.js versions and fixtures, the capability matrix, known gaps, unsupported features |
 | [Configuration](configuration.md) | Every `nextrs start` option: runtime limits, memory and resource profiles, network policy, cache, images, reverse proxies, metrics |
-| [Deployment](deployment.md) | Before deploying, the production process model, Docker, probes, shutdown, metrics to watch |
-| [Security](security.md) | Isolation limits, network policy, Server Actions, trusted proxies, the unsupported-feature bypass |
+| [Deployment](deployment.md) | Before deploying, the production process model, reverse proxies, Docker, probes, shutdown, metrics to watch |
+| [Security](security.md) | Threat model, deployment hardening, isolation limits, network policy, Server Actions, trusted proxies, metrics and logs, the unsupported-feature bypass |
+| [Upgrading](upgrading.md) | What changes between releases and what to do, from 0.1.0-rc.5 on |
 | [Troubleshooting](troubleshooting.md) | Diagnostics, installer and launcher errors, runtime problems, reporting a problem |
 | [Command-line interface](cli/README.md) | `inspect`, `start` and `doctor`; the [doctor reference](cli/doctor.md) |
 

@@ -278,7 +278,8 @@ pub fn dimensions(input: &[u8]) -> Result<(u32, u32), Error> {
 
 /// Bytes a transformation of `input` to `output` at `width` is expected to
 /// allocate at its peak: the decoder's buffers (including a progressive
-/// JPEG's coefficients), the decoded pixels, orientation, resize work and
+/// JPEG's coefficients, and the coefficient rows a scaled JPEG decode may
+/// queue for its worker threads), the decoded pixels, orientation, resize work and
 /// destination buffers, colour conversion and the encoder's own memory.
 /// Read from the header alone (no pixel is decoded), so work can be admitted
 /// against a memory budget before it starts. Calibrated against measured
@@ -317,8 +318,16 @@ pub fn estimate(input: &[u8], output: ImageType, width: u32) -> Result<u64, Erro
                 // jpeg-decoder: component planes at the decode scale, held
                 // by its per-component worker threads and again while they
                 // are collected (above 128x128 it decodes each component on
-                // a thread of its own).
-                2 * pixels * components
+                // a thread of its own). It hands those threads the
+                // coefficient rows through unbounded channels, and starts
+                // each thread at its component's first row: a thread that
+                // starts late or is starved lets the rows wait there, up to
+                // every coefficient of the image at full resolution.
+                let queued = match frame {
+                    Some(f) => 2 * f.coefficient_samples(w, h),
+                    None => 2 * components * full,
+                };
+                2 * pixels * components + queued
             } else {
                 // zune-jpeg (through image, which copies the input first):
                 // MCU rows only; CMYK/YCCK through a 4-byte copy.
@@ -991,8 +1000,13 @@ mod tests {
             let diff = mean_diff(&out, &reference(&src, result.width, result.height));
             assert!(diff < 4.0, "width {width}: mean difference {diff}");
         }
-        // Estimated without decoding; the scaled decode is far below it.
-        assert!(estimate(&src, ImageType::Webp, 128).unwrap() < 4 * 1024 * 1024);
+        // Estimated without decoding. The scaled decode stays below the
+        // full-size one, and covers the coefficient rows its worker
+        // threads may leave queued: every coefficient, 2 bytes each.
+        let scaled = estimate(&src, ImageType::Webp, 128).unwrap();
+        let frame = crate::sniff::jpeg_frame(&src).unwrap();
+        assert!(scaled >= 2 * frame.coefficient_samples(1600, 1200));
+        assert!(scaled < estimate(&src, ImageType::Webp, 1600).unwrap());
         assert!(estimate(&src, ImageType::Webp, 1600).unwrap() > 1600 * 1200 * 3);
     }
 

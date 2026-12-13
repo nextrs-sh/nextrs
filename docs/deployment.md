@@ -24,26 +24,80 @@ experimental software and has not run in production; read the
    | Deployment | Flags |
    |---|---|
    | Behind a proxy or load balancer | `--trusted-proxy <proxy CIDR>` |
-   | Clients connect directly | `--strip-forwarded-headers` |
+   | Clients connect directly | `--strip-forwarded-headers` (or nothing: the headers are removed by default) |
 
 5. Size it.
    - `--isolates`: about one per CPU core you give to rendering.
-   - `--js-heap-limit` so that `isolates × limit`, plus a few hundred MiB
-     of native memory, fits the container, or `--js-heap-limit auto` to
-     size the heaps from the container's limit as Node.js does.
-   - In containers of 512 MiB or less, start with `--profile balanced` or
-     `--profile low-memory` ([Memory](configuration.md#memory)).
+   - Give the container a memory limit. Without a profile, NextRS sizes
+     the V8 heaps from it (as `--js-heap-limit auto`), and refuses to
+     start when the limit cannot hold the isolates. An explicit
+     `--js-heap-limit MIB` is applied as given.
+   - In containers of 512 MiB or less, consider `--profile balanced` or
+     `--profile low-memory`, which also reclaim memory after load
+     ([Memory](configuration.md#memory)).
+6. Check the plan with Doctor, using the same options and the container's
+   limit:
+
+   ```bash
+   nextrs doctor /srv/app --host 0.0.0.0 --js-runtime embedded-v8 --isolates 4 \
+     --trusted-proxy 10.0.1.0/24 --metrics-addr 10.0.1.20:9100 --container-memory 2048
+   ```
+
+   It reports what `nextrs start` would refuse, the heap each isolate
+   gets, whether the memory budgets together exceed the limit, and
+   security-relevant options ([Doctor](cli/doctor.md)).
 
 ## Example
 
 ```bash
 nextrs start /srv/app --host 0.0.0.0 --port 3000 \
-  --js-runtime embedded-v8 --isolates 4 --js-heap-limit 1024 \
+  --js-runtime embedded-v8 --isolates 4 \
   --js-env DATABASE_API_URL --net-allow https://api.internal --net-allow-addr 10.0.0.0/8 \
   --trusted-proxy 10.0.1.0/24 \
   --cache-dir /var/cache/nextrs/data --image-cache-dir /var/cache/nextrs/images \
   --metrics-addr 127.0.0.1:9100 --ready-min-isolates 2 --log-format json
 ```
+
+The heaps are sized from the container's memory limit. `--net-allow-addr
+10.0.0.0/8` is needed only because `api.internal` resolves to a private
+address; keep such ranges as narrow as the destinations.
+
+## Behind a reverse proxy
+
+NextRS removes `X-Forwarded-*`, `Forwarded`, `X-Real-IP` and the
+client-address headers CDNs set from every request, unless the
+connection comes from an address listed with `--trusted-proxy`
+([reverse proxies](configuration.md#reverse-proxies)). The proxy must
+overwrite those headers, not append to them, and should forward the
+public `Host`.
+
+nginx on the same host:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    client_max_body_size 10m;
+    proxy_read_timeout 60s;
+}
+```
+
+```bash
+nextrs start /srv/app --port 3000 --js-runtime embedded-v8 --trusted-proxy 127.0.0.1
+```
+
+NextRS listens on loopback by default, so the proxy on the same host is
+the only client, and `--trusted-proxy 127.0.0.1` names it. With the proxy
+on another machine (or a load balancer in front of a container), bind
+`--host` to an address it reaches and list the proxy's address or subnet
+instead. With a chain of proxies, list the one that connects to NextRS.
+Behind a proxy that is not listed, Next.js sees the scheme `http` and the
+proxy's address for every client, and Server Actions answer `500` unless
+the proxy forwards the public `Host`.
 
 ## Running in production
 
@@ -117,6 +171,20 @@ user.
 docker build -t my-app .
 docker run --rm -p 3000:3000 my-app
 ```
+
+In production, give the container a memory limit and lock it down (see
+[deployment hardening](security.md#deployment-hardening)):
+
+```bash
+docker run --rm -p 3000:3000 --memory 1g \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -v nextrs-cache:/var/cache/nextrs my-app
+```
+
+To check the image's command line against the container's limit, run
+Doctor in the same container (the image's entry point is `nextrs`):
+`docker run --rm --memory 1g my-app doctor /app --js-runtime embedded-v8`,
+with the options of your `CMD`.
 
 **Edit the `CMD` for your application:**
 

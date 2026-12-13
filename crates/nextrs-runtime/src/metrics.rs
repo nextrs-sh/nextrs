@@ -46,6 +46,21 @@ pub(crate) struct Counters {
     pub queue_waits: AtomicU64,
     /// Nested requests given a slot above `max_active_per_isolate`.
     pub nested_overdraft: AtomicU64,
+    /// Requests cancelled (client gone, deadline) while their handler or
+    /// `waitUntil` work had not settled (RES-03).
+    pub requests_abandoned: AtomicU64,
+    /// Of those, the ones still unsettled after their grace: no longer
+    /// counted against the isolate, though their JavaScript may still run.
+    pub abandoned_expired: AtomicU64,
+    /// Times admission passed over an isolate at its abandoned-work
+    /// allowance.
+    pub abandoned_skips: AtomicU64,
+    /// Requests whose client had gone before the isolate took them: dropped
+    /// without running.
+    pub requests_skipped_closed: AtomicU64,
+    /// Isolate threads that did not end after their termination (blocked
+    /// in native code) and were left running while the slot was replaced.
+    pub isolates_wedged: AtomicU64,
     pub execution_micros: AtomicU64,
     /// Memory reclamations requested from the isolates, by level
     /// (`ReclaimLevel::index`), the isolates' GC time spent on them, and
@@ -576,6 +591,11 @@ pub struct MetricsSnapshot {
     pub internal_requests_in_flight: usize,
     /// Overdraft slots held now.
     pub nested_overdraft_in_use: usize,
+    pub requests_abandoned: u64,
+    pub abandoned_expired: u64,
+    pub abandoned_skips: u64,
+    pub requests_skipped_closed: u64,
+    pub isolates_wedged: u64,
     pub execution_seconds_total: f64,
     /// Memory reclamations (see `Executor::reclaim_memory`): requested
     /// because the server was idle, and because the container was near its
@@ -687,6 +707,8 @@ pub struct ExecutorSnapshot {
     pub generation: u64,
     pub state: &'static str,
     pub active: usize,
+    /// Cancelled requests whose JavaScript may still run (RES-03).
+    pub abandoned: usize,
     /// V8 heap in use, heap committed (V8's `total_heap_size`: the pages
     /// its spaces hold, with live data, garbage and free space, both
     /// young-generation semispaces included; not the address space it
@@ -816,6 +838,11 @@ impl MetricsSnapshot {
             nested_overdraft: get(&counters.nested_overdraft),
             internal_requests_in_flight: 0,
             nested_overdraft_in_use: 0,
+            requests_abandoned: get(&counters.requests_abandoned),
+            abandoned_expired: get(&counters.abandoned_expired),
+            abandoned_skips: get(&counters.abandoned_skips),
+            requests_skipped_closed: get(&counters.requests_skipped_closed),
+            isolates_wedged: get(&counters.isolates_wedged),
             execution_seconds_total: get(&counters.execution_micros) as f64 / 1e6,
             memory_reclaims_idle: get(&counters.memory_reclaims[0]),
             memory_reclaims_pressure: get(&counters.memory_reclaims[1]),
@@ -1149,6 +1176,31 @@ impl MetricsSnapshot {
                 "Nested requests given a slot above the per-isolate limit.",
                 self.nested_overdraft,
             ),
+            (
+                "nextrs_executor_requests_abandoned_total",
+                "Requests cancelled (client gone, deadline) while their JavaScript had not settled.",
+                self.requests_abandoned,
+            ),
+            (
+                "nextrs_executor_abandoned_expired_total",
+                "Cancelled requests whose JavaScript was still unsettled after their grace.",
+                self.abandoned_expired,
+            ),
+            (
+                "nextrs_executor_abandoned_skips_total",
+                "Times admission passed over an isolate at its allowance of cancelled, still running requests.",
+                self.abandoned_skips,
+            ),
+            (
+                "nextrs_executor_requests_skipped_closed_total",
+                "Requests whose client had gone before an isolate took them; dropped without running.",
+                self.requests_skipped_closed,
+            ),
+            (
+                "nextrs_executor_isolates_wedged_total",
+                "Isolate threads blocked in native code after their termination, left running while their slot was replaced.",
+                self.isolates_wedged,
+            ),
         ] {
             metric(name, "counter", help, value.to_string());
         }
@@ -1201,6 +1253,17 @@ impl MetricsSnapshot {
                 out,
                 "nextrs_executor_slot_active_requests{{slot=\"{}\",state=\"{}\"}} {}",
                 e.slot, e.state, e.active
+            );
+        }
+        let _ = writeln!(
+            out,
+            "# HELP nextrs_executor_slot_abandoned_requests Cancelled requests per isolate slot whose JavaScript may still run.\n# TYPE nextrs_executor_slot_abandoned_requests gauge"
+        );
+        for e in &self.executors {
+            let _ = writeln!(
+                out,
+                "nextrs_executor_slot_abandoned_requests{{slot=\"{}\"}} {}",
+                e.slot, e.abandoned
             );
         }
         for (name, help, value) in [

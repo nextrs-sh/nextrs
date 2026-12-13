@@ -2,7 +2,7 @@
 # Package a NextRS release archive from an already built binary.
 #
 #   scripts/package-release.sh --binary target/dist/nextrs --version 0.1.0-rc.1 [--out dist]
-#     [--built-from COMMIT]
+#     [--built-from COMMIT] [--v8-library FILE]
 #
 # Produces, in --out:
 #   nextrs-v<version>-linux-x86_64.tar.gz          the archive
@@ -23,6 +23,12 @@
 # HEAD. It is accepted only if Cargo.toml, Cargo.lock and crates/ are
 # identical at COMMIT and HEAD; BUILD-INFO.json then records both commits.
 #
+# --v8-library FILE names the V8 static library the binary was linked with
+# (RUSTY_V8_ARCHIVE, from scripts/v8-seeded/fetch.sh): its name and SHA-256
+# are recorded, and the binary must pass scripts/v8-seeded/check.sh (seeded
+# hash, per-process seed flags, glibc floor). Without it they are null, and
+# scripts/publish-release.sh verify refuses the artifacts.
+#
 # Refuses to package when the binary's --version is not exactly
 # "nextrs <version>", when the workspace version differs, when the
 # compiler recorded in the binary is not the --toolchain one, when the
@@ -33,7 +39,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
-BIN="" VERSION="" OUT=dist ALLOW_DIRTY=0 PROFILE=dist TOOLCHAIN="" BUILT_FROM=""
+BIN="" VERSION="" OUT=dist ALLOW_DIRTY=0 PROFILE=dist TOOLCHAIN="" BUILT_FROM="" V8_LIBRARY=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --binary) BIN="$2"; shift 2 ;;
@@ -42,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --profile) PROFILE="$2"; shift 2 ;;
     --toolchain) TOOLCHAIN="$2"; shift 2 ;;
     --built-from) BUILT_FROM="$2"; shift 2 ;;
+    --v8-library) V8_LIBRARY="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
@@ -101,6 +108,13 @@ if ! git diff --quiet HEAD --; then
   [[ $ALLOW_DIRTY == 1 ]] || { echo "tracked files have uncommitted changes (--allow-dirty for a dry run)" >&2; exit 1; }
 fi
 epoch=$(git log -1 --format=%ct HEAD)
+v8_library=null v8_library_sha=null
+if [[ -n $V8_LIBRARY ]]; then
+  [[ -f $V8_LIBRARY ]] || { echo "no V8 library at $V8_LIBRARY" >&2; exit 1; }
+  scripts/v8-seeded/check.sh "$BIN" >&2 || { echo "the binary fails scripts/v8-seeded/check.sh" >&2; exit 1; }
+  v8_library="\"$(basename "$V8_LIBRARY")\""
+  v8_library_sha="\"$(sha256sum "$V8_LIBRARY" | cut -d' ' -f1)\""
+fi
 glibc=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
 
 # 3. Stage.
@@ -134,6 +148,8 @@ cat > "$stage/$name/BUILD-INFO.json" <<EOF
   "min_glibc": "$glibc",
   "runtime_libraries": "$(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort | tr '\n' ' ' | sed 's/ $//')",
   "binary_sha256": "$bin_sha",
+  "v8_library": $v8_library,
+  "v8_library_sha256": $v8_library_sha,
   "source_date_epoch": $epoch
 }
 EOF
@@ -166,6 +182,8 @@ cat > "$OUT/$name.manifest.json" <<EOF
   "cargo_profile": "$PROFILE",
   "rustc": "$rustc_v",
   "min_glibc": "$glibc",
+  "v8_library": $v8_library,
+  "v8_library_sha256": $v8_library_sha,
   "source_date_epoch": $epoch
 }
 EOF

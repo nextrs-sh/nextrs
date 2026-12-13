@@ -78,8 +78,19 @@ fn args(dir: &Path, extra: &[&str]) -> DoctorArgs {
     }
 }
 
+/// A machine with 16 GiB and no container limit, whatever the test runs
+/// on; `--container-memory` sets a limit.
 fn run(dir: &Path, extra: &[&str]) -> Report {
-    diagnose(&args(dir, extra), &|_| EnvVar::Unset).unwrap()
+    let args = args(dir, extra);
+    let probe = if args.runtime.container_memory.is_some() {
+        super::memory::Probe::detect(&args)
+    } else {
+        super::memory::Probe {
+            container: None,
+            physical: Some(16 << 30),
+        }
+    };
+    super::diagnose_with(&args, &|_| EnvVar::Unset, &probe).unwrap()
 }
 
 fn level(report: &Report, code: &str) -> Option<Level> {
@@ -356,8 +367,15 @@ fn invalid_runtime_options_are_reported_as_start_would_refuse_them() {
     assert_eq!(level(&report, "NEXTRS-DOC-406"), Some(Level::Pass));
     assert_eq!(level(&report, "NEXTRS-DOC-415"), Some(Level::Pass));
     assert!(!outside.join("data-cache").exists());
-    // A public bind address without a forwarded-header policy.
+    // A public bind address without a forwarded-header policy: the
+    // headers are removed by default, so this is advice, not a warning.
     let report = run(&dir, &["--host", "0.0.0.0"]);
+    assert_eq!(level(&report, "NEXTRS-DOC-406"), Some(Level::Info));
+    let report = run(&dir, &[]);
+    assert_eq!(level(&report, "NEXTRS-DOC-406"), Some(Level::Info));
+    // Passing them through from everyone is an explicit choice, and warned
+    // about on a public bind address.
+    let report = run(&dir, &["--host", "0.0.0.0", "--pass-forwarded-headers"]);
     assert_eq!(level(&report, "NEXTRS-DOC-406"), Some(Level::Warning));
 }
 
@@ -791,4 +809,309 @@ fn next_og_routes_are_reported_with_their_limits() {
         level(&report, "NEXTRS-DOC-200").is_some(),
         "'no known unsupported' expected"
     );
+}
+
+fn finding<'a>(report: &'a Report, code: &str) -> Vec<&'a super::report::Finding> {
+    report.findings.iter().filter(|f| f.code == code).collect()
+}
+
+/// The heap decision under a container limit is nextrs start's own: the
+/// default sizes the heaps from the limit, too many isolates get the
+/// minimum heap (a warning), too little memory is refused (an error), and
+/// an explicit limit that cannot fit is the operator's override (a warning).
+#[test]
+fn container_memory_sizing_follows_nextrs_start() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    let heap = |extra: &[&str]| {
+        let mut argv = vec!["--js-runtime", "embedded-v8"];
+        argv.extend_from_slice(extra);
+        let report = run(&dir, &argv);
+        let sizing = finding(&report, "NEXTRS-DOC-416")
+            .into_iter()
+            .find(|f| f.level != Level::Info || !f.title.starts_with("Container memory limit"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no heap finding for {extra:?}"));
+        (report, sizing)
+    };
+    // 2048 MiB, 2 isolates: 64 + 32 (compression) + 2 × 48 reserved; the
+    // rest divided.
+    let (report, sizing) = heap(&["--container-memory", "2048", "--isolates", "2"]);
+    assert_eq!(sizing.level, Level::Info, "{sizing:?}");
+    assert!(sizing.title.contains("2 × 928 MiB"), "{sizing:?}");
+    assert!(sizing.message.contains("not the process"), "{sizing:?}");
+    assert_eq!(errors(&report), Vec::<String>::new());
+    // 512 MiB, 4 isolates: the minimum heaps fit, the reserve does not.
+    let (_, sizing) = heap(&["--container-memory", "512", "--isolates", "4"]);
+    assert_eq!(sizing.level, Level::Warning, "{sizing:?}");
+    assert!(sizing.title.contains("minimum heap"), "{sizing:?}");
+    // 256 MiB, 4 isolates: nextrs start refuses to start.
+    let (report, sizing) = heap(&["--container-memory", "256", "--isolates", "4"]);
+    assert_eq!(sizing.level, Level::Error, "{sizing:?}");
+    assert!(
+        sizing.message.contains("cannot hold 4 isolate(s)"),
+        "{sizing:?}"
+    );
+    assert_eq!(report.exit_code, 1);
+    // An explicit limit is applied as given, with a warning.
+    let (report, sizing) = heap(&["--container-memory", "1024", "--js-heap-limit", "2048"]);
+    assert_eq!(sizing.level, Level::Warning, "{sizing:?}");
+    assert!(sizing.title.contains("--js-heap-limit"), "{sizing:?}");
+    assert_eq!(report.exit_code, 0);
+    // V8's own sizing under a container limit.
+    let (_, sizing) = heap(&["--container-memory", "1024", "--profile", "performance"]);
+    assert_eq!(sizing.level, Level::Warning, "{sizing:?}");
+    assert!(sizing.title.contains("machine's memory"), "{sizing:?}");
+    // No container: V8's own sizing is information only.
+    let report = run(&dir, &["--js-runtime", "embedded-v8"]);
+    assert!(
+        finding(&report, "NEXTRS-DOC-416")
+            .iter()
+            .all(|f| f.level == Level::Info),
+        "{:#?}",
+        finding(&report, "NEXTRS-DOC-416")
+    );
+    // Invalid memory flags are refused as nextrs start refuses them.
+    let report = run(&dir, &["--memory-reclaim-idle", "100000"]);
+    assert!(
+        errors(&report)
+            .iter()
+            .any(|e| e.contains("NEXTRS-DOC-416") && e.contains("--memory-reclaim-idle")),
+        "{:?}",
+        errors(&report)
+    );
+}
+
+/// The memory budgets are summed and compared with the limit. Above it:
+/// a warning that names the largest budgets. Within it: information that
+/// says what the sum does not cover, never a pass.
+#[test]
+fn aggregate_memory_budgets_are_compared_with_the_limit_and_never_pass() {
+    let dir = scratch(Some("next-16.4.6-static-params"));
+    installed(&dir, "16.4.6");
+    let common = ["--js-runtime", "embedded-v8", "--container-memory", "1024"];
+    // The defaults: the image budgets and the data cache are outside the
+    // heap reserve, so with images they exceed the container.
+    let report = run(&dir, &common);
+    let sum = finding(&report, "NEXTRS-DOC-417");
+    assert_eq!(sum.len(), 1, "{sum:#?}");
+    let images = report
+        .findings
+        .iter()
+        .any(|f| f.message.contains("image transformations"));
+    if images {
+        assert_eq!(sum[0].level, Level::Warning, "{:#?}", sum[0]);
+        assert!(
+            sum[0].title.contains("above the 1024 MiB limit"),
+            "{:#?}",
+            sum[0]
+        );
+    }
+    // Small explicit budgets fit: information, with what is not bounded.
+    let mut small = common.to_vec();
+    small.extend_from_slice(&[
+        "--js-heap-limit",
+        "256",
+        "--cache-max-memory",
+        "16",
+        "--compression-cache",
+        "8",
+        "--image-memory-budget",
+        "16",
+        "--image-source-budget",
+        "16",
+        "--image-cache-max-memory",
+        "8",
+    ]);
+    let report = run(&dir, &small);
+    let sum = finding(&report, "NEXTRS-DOC-417");
+    assert_eq!(sum[0].level, Level::Info, "{:#?}", sum[0]);
+    assert!(
+        sum[0]
+            .message
+            .contains("does not show that the application fits")
+    );
+    assert!(
+        sum[0].message.contains("ArrayBuffer memory"),
+        "{:#?}",
+        sum[0]
+    );
+    for f in &report.findings {
+        let text = format!("{} {}", f.title, f.message).to_lowercase();
+        assert!(!text.contains("is safe"), "{f:#?}");
+        if ["NEXTRS-DOC-416", "NEXTRS-DOC-417"].contains(&f.code) {
+            assert_ne!(f.level, Level::Pass, "{f:#?}");
+        }
+    }
+}
+
+#[test]
+fn v8_flags_are_checked_with_nextrs_starts_allowlist() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    let v8 = |extra: &[&str]| level(&run(&dir, extra), "NEXTRS-DOC-418");
+    assert_eq!(v8(&[]), None);
+    assert_eq!(v8(&["--v8-flags=--trace-gc"]), Some(Level::Info));
+    assert_eq!(
+        v8(&["--v8-flags=--max-old-space-size=256"]),
+        Some(Level::Warning)
+    );
+    assert_eq!(
+        v8(&["--v8-flags=--allow-natives-syntax"]),
+        Some(Level::Error)
+    );
+    assert_eq!(
+        v8(&["--v8-flags=--expose-gc", "--allow-unsafe-v8-flags"]),
+        Some(Level::Error)
+    );
+    assert_eq!(v8(&["--v8-flags=--turbo-stats"]), Some(Level::Error));
+    assert_eq!(
+        v8(&["--v8-flags=--turbo-stats", "--allow-unsafe-v8-flags"]),
+        Some(Level::Warning)
+    );
+}
+
+#[test]
+fn the_metrics_address_is_classified_by_who_can_reach_it() {
+    let dir = scratch(Some("next-16.4.6-static-params"));
+    installed(&dir, "16.4.6");
+    let metrics = |addr: &str| level(&run(&dir, &["--metrics-addr", addr]), "NEXTRS-DOC-419");
+    assert_eq!(metrics("127.0.0.1:9100"), Some(Level::Pass));
+    assert_eq!(metrics("[::1]:9100"), Some(Level::Pass));
+    assert_eq!(metrics("10.0.0.5:9100"), Some(Level::Info));
+    assert_eq!(metrics("0.0.0.0:9100"), Some(Level::Warning));
+    assert_eq!(metrics("203.0.113.9:9100"), Some(Level::Warning));
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-419"), None);
+}
+
+#[test]
+fn network_exceptions_are_reported() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    let report = run(
+        &dir,
+        &[
+            "--net-allow",
+            "tcp://db.internal:5432",
+            "--net-tls-insecure",
+            "tcp://db.internal:5432",
+        ],
+    );
+    let tls = finding(&report, "NEXTRS-DOC-420");
+    assert!(
+        tls.iter()
+            .any(|f| f.level == Level::Warning && f.title.contains("db.internal")),
+        "{tls:#?}"
+    );
+    let report = run(
+        &dir,
+        &[
+            "--net-allow",
+            "api.example.com",
+            "--net-allow-addr",
+            "169.254.0.0/16",
+        ],
+    );
+    assert!(
+        finding(&report, "NEXTRS-DOC-420")
+            .iter()
+            .any(|f| f.level == Level::Warning && f.title.contains("metadata")),
+        "{:#?}",
+        report.findings
+    );
+    assert_eq!(level(&run(&dir, &[]), "NEXTRS-DOC-420"), None);
+}
+
+/// Edge middleware and skipProxyUrlNormalize are blockers unless each is
+/// acknowledged by name with --allow-unsupported; acknowledged, they are
+/// warnings that say what does not run.
+#[test]
+fn unsupported_features_follow_their_acknowledgments() {
+    let dir = scratch(Some("next-16.4.3-default"));
+    installed(&dir, "16.4.3");
+    write(
+        &dir.join(".next/server/middleware-manifest.json"),
+        r#"{"version":3,"middleware":{"/":{"name":"middleware"}},"sortedMiddleware":["/"],"functions":{}}"#,
+    );
+    let report = run(&dir, &["--allow-unsupported"]);
+    assert_eq!(level(&report, "NEXTRS-DOC-212"), Some(Level::Error));
+    let report = run(&dir, &["--allow-unsupported", "--skip-middleware"]);
+    let middleware = &finding(&report, "NEXTRS-DOC-212")[0];
+    assert_eq!(middleware.level, Level::Warning);
+    assert!(
+        middleware.message.contains("authorization"),
+        "{middleware:#?}"
+    );
+    assert_eq!(level(&report, "NEXTRS-DOC-421"), Some(Level::Warning));
+    assert_eq!(report.exit_code, 0);
+
+    let clean = scratch(Some("next-16.4.6-static-params"));
+    installed(&clean, "16.4.6");
+    assert_eq!(
+        level(&run(&clean, &["--allow-unsupported"]), "NEXTRS-DOC-421"),
+        Some(Level::Info)
+    );
+    assert_eq!(level(&run(&clean, &[]), "NEXTRS-DOC-421"), None);
+}
+
+/// A trusted proxy range that a loopback listener never hears from: the
+/// proxy's forwarded headers would be removed.
+#[test]
+fn trusted_proxies_a_loopback_listener_cannot_hear_are_reported() {
+    let dir = scratch(Some("next-16.4.6-static-params"));
+    installed(&dir, "16.4.6");
+    let check = |extra: &[&str]| level(&run(&dir, extra), "NEXTRS-DOC-422");
+    assert_eq!(
+        check(&["--trusted-proxy", "10.0.0.0/8"]),
+        Some(Level::Warning)
+    );
+    assert_eq!(
+        check(&["--host", "127.0.0.1", "--trusted-proxy", "10.0.0.0/8"]),
+        Some(Level::Warning)
+    );
+    assert_eq!(check(&["--trusted-proxy", "127.0.0.1"]), None);
+    assert_eq!(
+        check(&["--host", "0.0.0.0", "--trusted-proxy", "10.0.0.0/8"]),
+        None
+    );
+    assert_eq!(check(&[]), None);
+}
+
+/// A nextrs start command line's options are accepted as they are.
+#[test]
+fn a_start_command_line_can_be_checked_as_it_is() {
+    let dir = scratch(Some("next-16.4.6-static-params"));
+    installed(&dir, "16.4.6");
+    let report = run(
+        &dir,
+        &[
+            "--port",
+            "8080",
+            "--host",
+            "0.0.0.0",
+            "--js-runtime",
+            "embedded-v8",
+            "--isolates",
+            "2",
+            "--max-concurrent",
+            "64",
+            "--request-timeout",
+            "30",
+            "--allow-traced-files",
+            "--profile",
+            "balanced",
+            "--memory-admission",
+            "--native-buffer-budget",
+            "64",
+            "--prerender-cache",
+            "32",
+            "--image-concurrency",
+            "2",
+            "--cache-max-memory",
+            "32",
+            "--trusted-proxy",
+            "10.0.0.0/8",
+        ],
+    );
+    assert_eq!(errors(&report), Vec::<String>::new());
 }

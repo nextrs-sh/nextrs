@@ -527,8 +527,8 @@ pub const HEAP_BUDGET_MIN: u64 = 64 * MIB;
 pub struct HeapBudget {
     /// Memory the process may use (the container limit, or physical).
     pub available: u64,
-    /// Kept outside the heaps: the base reserve, the compression cache and
-    /// every isolate's reserve.
+    /// Kept outside the heaps: the base reserve, the bounded native caches
+    /// and every isolate's reserve.
     pub reserved: u64,
     pub isolates: usize,
     /// The heap limit of each isolate. V8 may lower it further: it never
@@ -541,19 +541,48 @@ pub struct HeapBudget {
     /// The budget left less than [`HEAP_BUDGET_MIN`] per isolate and the
     /// minimum was used instead: the process may not fit the container.
     pub clamped: bool,
+    /// The least memory this pool needs: the base reserve, the bounded
+    /// native caches and every isolate's heap at [`HEAP_BUDGET_MIN`]
+    /// (without the per-isolate native reserve). Below it, the heaps' limits
+    /// alone exceed the memory: see [`HeapBudget::insufficient`].
+    pub minimum: u64,
+}
+
+impl HeapBudget {
+    /// The memory cannot hold the minimum heaps next to the process's fixed
+    /// reserve: heap growth that every isolate is allowed would take the
+    /// process past `available` (a container OOM kill) before any isolate
+    /// reaches its limit. A configuration error, not a tight fit
+    /// ([`HeapBudget::clamped`] alone: the minimum heaps fit, their
+    /// isolates' native reserve does not).
+    #[must_use]
+    pub fn insufficient(&self) -> bool {
+        self.available < self.minimum
+    }
+
+    /// The pool's heaps and the reserve together at the given per-isolate
+    /// heap limit: what the process may grow to before an isolate reaches
+    /// its limit (not counting the headroom granted while it is replaced).
+    #[must_use]
+    pub fn pool_bytes(&self, heap_limit: u64) -> u64 {
+        let count = u64::try_from(self.isolates).unwrap_or(u64::MAX);
+        heap_limit
+            .saturating_mul(count)
+            .saturating_add(self.reserved)
+    }
 }
 
 /// Divides `available` bytes among `isolates` V8 heaps after reserving the
-/// process's native memory (`compression_cache` bytes of response cache
-/// among it). The whole pool shares one budget: two isolates get half the
-/// heap each, not the container each.
+/// process's native memory (`native_caches` bytes among it: the response
+/// compression cache and any other byte-bounded native cache or buffer
+/// budget the operator configured). The whole pool shares one budget: two
+/// isolates get half the heap each, not the container each.
 #[must_use]
-pub fn heap_budget(available: u64, isolates: usize, compression_cache: u64) -> HeapBudget {
+pub fn heap_budget(available: u64, isolates: usize, native_caches: u64) -> HeapBudget {
     let isolates = isolates.max(1);
     let count = u64::try_from(isolates).unwrap_or(u64::MAX);
-    let reserved = HEAP_BUDGET_BASE_RESERVE
-        .saturating_add(compression_cache)
-        .saturating_add(HEAP_BUDGET_ISOLATE_RESERVE.saturating_mul(count));
+    let fixed = HEAP_BUDGET_BASE_RESERVE.saturating_add(native_caches);
+    let reserved = fixed.saturating_add(HEAP_BUDGET_ISOLATE_RESERVE.saturating_mul(count));
     let per_isolate = available.saturating_sub(reserved) / count;
     HeapBudget {
         available,
@@ -562,6 +591,7 @@ pub fn heap_budget(available: u64, isolates: usize, compression_cache: u64) -> H
         heap_limit: per_isolate.max(HEAP_BUDGET_MIN),
         sizing_memory: (available / count).max(HEAP_BUDGET_MIN),
         clamped: per_isolate < HEAP_BUDGET_MIN,
+        minimum: fixed.saturating_add(HEAP_BUDGET_MIN.saturating_mul(count)),
     }
 }
 
@@ -998,6 +1028,55 @@ mod tests {
         assert_eq!(four.heap_limit, 184 * MIB);
         assert_eq!(four.sizing_memory, 256 * MIB);
         assert!(four.heap_limit * 4 + four.reserved <= four.available);
+    }
+
+    #[test]
+    fn heap_budget_separates_a_tight_fit_from_an_impossible_one() {
+        // The validation matrix (RC6-05), default 32 MiB compression cache.
+        let cases: [(u64, usize, bool, bool); 11] = [
+            // (MiB, isolates, clamped, insufficient)
+            (256, 1, false, false),
+            (256, 2, true, false),
+            (256, 4, true, true),
+            (512, 1, false, false),
+            (512, 2, false, false),
+            (512, 4, true, false),
+            (1024, 1, false, false),
+            (1024, 4, false, false),
+            (2048, 4, false, false),
+            (128, 1, true, true),
+            (64, 1, true, true),
+        ];
+        for (mib, isolates, clamped, insufficient) in cases {
+            let b = heap_budget(mib * MIB, isolates, 32 * MIB);
+            assert_eq!(
+                (b.clamped, b.insufficient()),
+                (clamped, insufficient),
+                "{mib} MiB, {isolates} isolates: {b:?}"
+            );
+            // A budget that is not clamped always fits, reserve included.
+            if !b.clamped {
+                assert!(b.pool_bytes(b.heap_limit) <= b.available, "{b:?}");
+            }
+            // Whatever is insufficient is also clamped.
+            assert!(!b.insufficient() || b.clamped);
+        }
+        // 128 MiB, one isolate: 64 + 32 + 48 reserved leaves nothing, and
+        // even the 64 MiB minimum heap with the fixed reserve is 160 MiB.
+        let b = heap_budget(128 * MIB, 1, 32 * MIB);
+        assert_eq!(b.minimum, 160 * MIB);
+        assert!(b.clamped && b.insufficient());
+        // A smaller cache can make the same memory sufficient.
+        assert!(!heap_budget(128 * MIB, 1, 0).insufficient());
+        // Bounded caches the operator configures count like the compression
+        // cache: a 256 MiB prerender cache in 512 MiB with four isolates.
+        assert!(heap_budget(512 * MIB, 4, (32 + 256) * MIB).insufficient());
+        assert_eq!(
+            heap_budget(512 * MIB, 4, 32 * MIB).pool_bytes(64 * MIB),
+            (64 + 32 + 4 * 48 + 4 * 64) * MIB
+        );
+        let huge = heap_budget(u64::MAX, usize::MAX, u64::MAX);
+        assert_eq!(huge.pool_bytes(u64::MAX), u64::MAX);
     }
 
     #[test]

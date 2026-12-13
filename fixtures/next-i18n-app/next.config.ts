@@ -9,6 +9,8 @@ import type { NextConfig } from "next";
 //   domains   domain locales: example.com (en), example.fr (fr)
 //   base-path-slash  sub-path locales under basePath "/base" with
 //             trailingSlash (combination coverage)
+//   single-locale  one locale, en (CVE-2026-64642: a proxy bypass in
+//             App Router builds with a single locale)
 const variant = process.env.NEXTRS_VARIANT ?? "default";
 
 const nextConfig: NextConfig = {
@@ -16,7 +18,7 @@ const nextConfig: NextConfig = {
   basePath: variant === "base-path-slash" ? "/base" : undefined,
   trailingSlash: variant === "base-path-slash",
   i18n: {
-    locales: ["en", "fr", "de"],
+    locales: variant === "single-locale" ? ["en"] : ["en", "fr", "de"],
     defaultLocale: "en",
     domains:
       variant === "domains"

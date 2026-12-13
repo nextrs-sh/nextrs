@@ -638,3 +638,142 @@ async fn assert_follows_node() {
         assert!(keys.contains(&key), "{key} missing: {keys:?}");
     }
 }
+
+/// Application code cannot reach the runtime's ops: deno_core's bootstrap
+/// object (`globalThis.__bootstrap`, with `core.ops`) is removed when the
+/// server starts, and no op is reachable from the global object or any
+/// built-in module. Loading every built-in also shows that the lazily
+/// compiled ones (net, tls, dns, assert) still work without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn application_code_reaches_no_runtime_op() {
+    let executor = executor();
+    let response = collect(&executor, request("reachable-ops.js", &[])).await;
+    assert_eq!(
+        response.status, 200,
+        "{} {:?}",
+        response.body, response.error
+    );
+    let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(out["bootstrap"], "undefined", "{out}");
+    assert_eq!(out["deno"], "undefined", "{out}");
+    assert_eq!(out["foundCount"], 0, "{out}");
+    // The walk covered the application's world, not an empty graph.
+    assert!(out["visited"].as_u64().unwrap() > 1000, "{out}");
+    assert!(
+        out["loaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|name| !name.as_str().unwrap().contains('!')),
+        "{out}"
+    );
+    assert_eq!(out["net"], "function", "{out}");
+    assert_eq!(out["tls"], "function", "{out}");
+    assert_eq!(out["dns"], "function", "{out}");
+    assert_eq!(out["assert"], "ERR_ASSERTION", "{out}");
+}
+
+/// Integer-like strings that collide under V8's unseeded array-index hash
+/// cost no more to parse than random ones: the runtime must link a V8 built
+/// with `v8_enable_seeded_array_index_hash` (see scripts/v8-seeded/). On a
+/// V8 without it, the colliding body takes seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn colliding_integer_strings_do_not_flood_the_string_table() {
+    let executor = executor();
+    let response = collect(&executor, request("hash-flooding.js", &[])).await;
+    assert_eq!(
+        response.status, 200,
+        "{} {:?}",
+        response.body, response.error
+    );
+    let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let random = out["randomMs"].as_f64().unwrap();
+    let colliding = out["collidingMs"].as_f64().unwrap();
+    assert!(out["bytes"].as_u64().unwrap() > 800_000, "{out}");
+    // A wide margin for a noisy host: the unseeded hash costs 50-600x.
+    assert!(
+        colliding < random * 10.0 + 250.0,
+        "colliding {colliding:.0} ms vs random {random:.0} ms: {out}"
+    );
+}
+
+/// Application code cannot replace Function.prototype.call, apply or bind,
+/// through which deno_core's async op stubs call raw ops: a replaced
+/// `call` received raw ops and the ops object, enough to take another
+/// request off the isolate's queue and answer it. Ordinary use still works,
+/// and so does giving one function its own `bind` (lodash does).
+#[tokio::test(flavor = "multi_thread")]
+async fn application_code_cannot_intercept_how_the_runtime_calls_ops() {
+    let executor = executor();
+    let response = collect(&executor, request("intrinsic-hooks.js", &[])).await;
+    assert_eq!(
+        response.status, 200,
+        "{} {:?}",
+        response.body, response.error
+    );
+    let out: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    for name in ["call", "apply", "bind"] {
+        assert_eq!(
+            out["attempts"][name],
+            serde_json::json!([false, "assigned", "TypeError", false, true]),
+            "{name}: {out}"
+        );
+    }
+    assert_eq!(out["captured"], serde_json::json!([]), "{out}");
+    assert_eq!(out["works"], serde_json::json!([6, 6, 6]), "{out}");
+    assert_eq!(
+        out["sloppy"],
+        serde_json::json!([1, 2, 3, "bind,call,apply"]),
+        "{out}"
+    );
+    assert_eq!(
+        out["strict"],
+        serde_json::json!([true, "own", "bind", "function", true]),
+        "{out}"
+    );
+    assert_eq!(out["frozen"], true, "{out}");
+    assert_eq!(out["polluted"], 2, "{out}");
+}
+
+// A `__proto__` or `constructor` request header made
+// IncomingMessage throw (headersDistinct was an ordinary object), so every
+// such request failed with 502, and `constructor` corrupted `req.headers`.
+// Expected values are Node 24.18's for the same request.
+#[tokio::test(flavor = "multi_thread")]
+async fn header_names_from_object_prototype_are_ordinary_headers() {
+    let executor = executor();
+    let response = collect(
+        &executor,
+        request(
+            "header-names.js",
+            &[
+                ("host", "x"),
+                ("__proto__", "x"),
+                ("constructor", "c1"),
+                ("constructor", "c2"),
+                ("hasOwnProperty", "h"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(
+        response.status, 200,
+        "{:?} {}",
+        response.error, response.body
+    );
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "headersProto": "Object.prototype",
+            "distinctProto": "null",
+            "ownKeys": ["host", "constructor", "hasownproperty"],
+            "distinctKeys": ["host", "__proto__", "constructor", "hasownproperty"],
+            "constructor": "c1, c2",
+            "proto": "(none)",
+            "hasownproperty": "h",
+            "distinctConstructor": ["c1", "c2"],
+            "distinctProto__": ["x"],
+        })
+    );
+}

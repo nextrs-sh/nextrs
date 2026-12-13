@@ -135,6 +135,16 @@ async fn render_in_isolate(
     }
     let init_url =
         (!is_proxy).then(|| format!("{protocol}://{}:{}{url}", listen.host, listen.port));
+    // A route module must not see a client's nxtP*/nxtI* query keys: Next
+    // reads them as route params unless its server wraps the module (next
+    // start removes them; see `is_internal_query_key`). The proxy sees the
+    // request as sent, as in next start, and initURL keeps it too (next
+    // start's is the request's own URL).
+    let url = if is_proxy {
+        url
+    } else {
+        crate::routing::query::without_internal_query(&url).into_owned()
+    };
     let request = RenderRequest {
         method: method.as_str().to_owned(),
         url,
@@ -216,6 +226,23 @@ async fn render_in_isolate(
         }
     };
 
+    // Fail closed above the cap: a response that lost some of its headers
+    // (Set-Cookie, Content-Security-Policy, Location...) must not reach the
+    // client as a success. The cap also keeps every later header insert
+    // (routing headers, compression's Vary) far below the header map's
+    // capacity, where an insert would panic (RC6-05).
+    if response_headers.len() > MAX_RESPONSE_HEADERS {
+        tracing::warn!(
+            headers = response_headers.len(),
+            limit = MAX_RESPONSE_HEADERS,
+            "response has more headers than NextRS sends; answered 502 instead"
+        );
+        return error_response(
+            StatusCode::BAD_GATEWAY,
+            "too-many-response-headers",
+            "the response had more headers than the server sends",
+        );
+    }
     let declared = response_headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
@@ -230,7 +257,15 @@ async fn render_in_isolate(
             HeaderValue::from_str(&value),
         ) {
             (Ok(name), Ok(value)) => {
-                map.append(name, value);
+                // Cannot fail below MAX_RESPONSE_HEADERS; if it ever did,
+                // fail closed as above rather than drop headers.
+                if map.try_append(name, value).is_err() {
+                    return error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "too-many-response-headers",
+                        "the response had more headers than the server sends",
+                    );
+                }
             }
             _ => tracing::warn!(header = %name, "dropping invalid response header from handler"),
         }
@@ -424,6 +459,11 @@ pub(crate) fn frame_for(version: Version, mut response: Response) -> Response {
     }
     response
 }
+
+/// The most header lines a JavaScript response may have (each Set-Cookie
+/// value counts). Far above what applications send, far below the header
+/// map's capacity (24,576 entries before an insert panics).
+pub(crate) const MAX_RESPONSE_HEADERS: usize = 2048;
 
 pub(crate) fn error_response(status: StatusCode, code: &'static str, message: &str) -> Response {
     (

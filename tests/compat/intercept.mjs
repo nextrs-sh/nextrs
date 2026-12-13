@@ -105,6 +105,14 @@ const soft = (path, nextUrl, extra = {}) => ({ path, headers: { rsc: "1", ...(ne
 add("hard-photo-prerendered", "/photo/1", (o) => all(status(o, 200), shows(o, "photo-page"), hides(o, "photo-modal", "feed-photo"), ids(o, "1"), varyNextUrl(o)));
 add("hard-photo-dynamic", "/photo/3", (o) => all(status(o, 200), shows(o, "photo-page"), hides(o, "photo-modal"), ids(o, "3")));
 add("hard-photo-missing", "/photo/99", (o) => all(status(o, 404), hides(o, "photo-page", "photo-modal")));
+// Internal query keys (nxtP*, nxtI*) sent by a client are not params of
+// the full page or of the intercepting route (basePath in the base-path
+// build).
+const onlyId = (o, id) => is(o.body.ids.length > 0 && o.body.ids.every((x) => x === id), `data-id ${o.body.ids}, expected only ${id}`);
+add("internal-param-hard-photo", "/photo/3?nxtPid=1&nxtIid=1", (o) => all(status(o, 200), shows(o, "photo-page"), onlyId(o, "3")));
+add("internal-param-soft-photo", soft("/photo/3?nxtPid=1&nxtIid=1", "/"), (o) => all(rsc(o), shows(o, "photo-modal"), onlyId(o, "3")));
+add("internal-param-soft-panel", soft("/feed/item/2?nxtPid=1&nxtIid=1", "/feed"), (o) => all(rsc(o), onlyId(o, "2")));
+add("internal-param-catch-all", "/docs/a/b?nxtPslug=evil&nxtIslug=evil", (o) => all(status(o, 200), shows(o, "docs-page"), is(!o.body.slugs.some((x) => x.includes("evil")), `slugs ${o.body.slugs}`)));
 add("hard-docs-catch-all", "/docs/a/b/c", (o) => all(status(o, 200), shows(o, "docs-page"), hides(o, "docs-modal")));
 add("hard-feed-item", "/feed/item/2", (o) => all(status(o, 200), shows(o, "item-page", "panel-default"), hides(o, "panel-item")));
 add("hard-feed", { path: "/feed", headers: { "x-feed-user": "u-hard" } }, (o) => all(status(o, 200), shows(o, "feed", "panel-default")));

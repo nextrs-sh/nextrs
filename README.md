@@ -22,6 +22,7 @@
   <a href="#why-nextrs"><b>Why NextRS?</b></a> ·
   <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="docs/compatibility.md"><b>Compatibility</b></a> ·
+  <a href="#security-model"><b>Security</b></a> ·
   <a href="#documentation"><b>Docs</b></a> ·
   <a href="https://github.com/nextrs-sh/nextrs/releases"><b>Releases</b></a> ·
   <a href="#roadmap"><b>Roadmap</b></a>
@@ -191,8 +192,8 @@ on the test applications, with the gaps the matrix lists.
 | **Images** | `/_next/image` in Rust, without `sharp`, within a memory budget | Experimental |
 | **HTTP** | gzip compression with a cache, byte ranges, conditional requests, `deploymentId` | Experimental |
 | **Operations** | Multi-isolate pool with supervision, outbound network policy, health and readiness probes, Prometheus metrics, JSON logs | Experimental |
-| **Memory and resources** | Container-sized V8 heaps, memory reclamation and the `balanced` and `low-memory` profiles (opt-in); memory-aware admission, buffer budgets and file-backed prerendering (off by default) | Opt-in; experimental |
-| **Diagnostics** | `nextrs doctor`: read-only checks of the project, build, Node.js API use and runtime options | Experimental |
+| **Memory and resources** | V8 heaps sized from a container's memory limit by default, and a refusal to start when the limit cannot hold the isolates; memory reclamation and the `balanced` and `low-memory` profiles (opt-in); memory-aware admission, buffer budgets and file-backed prerendering (off by default) | Experimental |
+| **Diagnostics** | `nextrs doctor`: read-only checks of the project, build, Node.js API use and the planned `nextrs start` options, including memory sizing against a container limit | Experimental |
 
 **Not supported:** the edge runtime and WebSockets through external
 rewrites.
@@ -202,6 +203,35 @@ TLS client sockets (`net`, `tls`, `dns.lookup`) reach only destinations
 `--net-allow tcp://host:port` names, so some database drivers do not work
 in server code yet. The [known gaps](docs/compatibility.md#known-gaps) list every
 difference from `next start`.
+
+## Security model
+
+NextRS serves one application, built by its owner, to untrusted network
+clients. The application and its dependencies are trusted code that may
+still contain ordinary vulnerabilities, so NextRS limits what server code
+can reach. By default:
+
+- it listens on `127.0.0.1` only;
+- outbound `fetch` and TCP sockets are denied unless `--net-allow` names
+  the destination, and private, loopback and cloud metadata addresses need
+  `--net-allow-addr` as well;
+- JavaScript reads only `.next` and `node_modules`, writes no files,
+  starts no processes, and sees only the environment variables passed
+  with `--js-env` (or `--load-env`) and the few `next start` sets;
+- forwarded headers (`X-Forwarded-*` and the like) are removed unless the
+  connection comes from a proxy listed with `--trusted-proxy`;
+- a build that uses a feature NextRS cannot apply is refused at startup
+  rather than served without it;
+- metrics are off unless `--metrics-addr` is given.
+
+A V8 isolate separates memory and failures, not trust: NextRS is **not a
+sandbox for hostile code**. Its heap limits and budgets do not make a hard
+process memory limit; the container's limit does. For production-like
+deployments, put a reverse proxy in front, give the container a memory
+limit, and check the plan with `nextrs doctor` before starting. Read the
+[security notice](docs/security.md) and the
+[deployment guide](docs/deployment.md); report vulnerabilities privately
+([SECURITY.md](SECURITY.md)).
 
 ## Performance
 
@@ -272,6 +302,7 @@ The [roadmap](docs/roadmap.md) describes each direction in more detail.
 | Know whether my app will work | [Compatibility](docs/compatibility.md) |
 | Tune limits, caching, networking and images | [Configuration](docs/configuration.md) |
 | Deploy and operate it | [Deployment](docs/deployment.md) · [Security](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) · [Release guide](release/README.md) |
+| Upgrade from an earlier release | [Upgrading](docs/upgrading.md) |
 | Understand the design | [Architecture](docs/architecture.md) · [Distribution](docs/distribution.md) |
 | Check the numbers | [Performance](docs/performance.md) · [Benchmarks and methodology](benchmarks/README.md) |
 | Contribute | [Contributing guide](CONTRIBUTING.md) · [Development](docs/contributing/development.md) · [Testing](docs/contributing/testing.md) |

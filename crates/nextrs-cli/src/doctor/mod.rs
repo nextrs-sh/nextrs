@@ -13,6 +13,10 @@
 //! - `compat`: framework features, classified with the capability matrix;
 //! - `node`: Node.js APIs, from Next's file traces;
 //! - `config`: runtime flags;
+//! - `memory`: the memory sizing nextrs start would apply, and what the
+//!   configured budgets add up to;
+//! - `security`: V8 flags, the metrics address, network exceptions and
+//!   unsupported-feature acknowledgments;
 //! - `report`: findings, status and exit code; `render`: text and JSON;
 //! - `fsread`: reading project files without leaving the project.
 
@@ -22,9 +26,11 @@ mod config;
 mod environment;
 pub(crate) use environment::{ENV_FILES, env_file_names};
 mod fsread;
+mod memory;
 mod node;
 mod render;
 mod report;
+mod security;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -72,10 +78,20 @@ pub struct DoctorArgs {
     pub ignore_adapter_output: bool,
     #[command(flatten)]
     pub runtime: RuntimeArgs,
+    // `nextrs start`'s own option groups, parsed by the same code, so a
+    // start command line's options can be checked as they are.
+    #[command(flatten)]
+    pub limits: crate::LimitArgs,
+    #[command(flatten)]
+    pub resources: crate::ResourceArgs,
     #[command(flatten)]
     pub net: crate::NetArgs,
     #[command(flatten)]
+    pub cache: crate::CacheArgs,
+    #[command(flatten)]
     pub proxy: crate::ProxyArgs,
+    #[command(flatten)]
+    pub images: crate::ImageArgs,
 }
 
 /// The `nextrs start` options Doctor can check without starting anything.
@@ -87,12 +103,13 @@ pub struct RuntimeArgs {
     /// embedded-v8 for compatibility and tells you when the build needs it.
     #[arg(long, value_enum)]
     pub js_runtime: Option<crate::JsRuntime>,
-    /// The --host you will bind.
+    /// The --host you will bind (nextrs start's default: 127.0.0.1).
     #[arg(long)]
     pub host: Option<IpAddr>,
-    /// The --isolates you will start with (default 1).
-    #[arg(long, value_name = "N")]
-    pub isolates: Option<usize>,
+    /// The --port you will listen on. Accepted so that a start command
+    /// line can be checked as it is; not checked.
+    #[arg(long, short, value_name = "PORT")]
+    pub port: Option<u16>,
     /// A --js-env name you will pass (repeatable). Doctor checks that it is
     /// set here; values are never read into the report.
     #[arg(long = "js-env", value_name = "NAME")]
@@ -101,18 +118,24 @@ pub struct RuntimeArgs {
     /// be loaded; values are never read into the report.
     #[arg(long)]
     pub load_env: bool,
-    /// The --max-request-body you will start with (default 10).
-    #[arg(long, value_name = "MIB")]
-    pub max_request_body: Option<u64>,
-    /// The --cache-dir you will start with. Checked, never created.
-    #[arg(long, value_name = "DIR")]
-    pub cache_dir: Option<PathBuf>,
-    /// You will start with --no-shared-cache.
-    #[arg(long, conflicts_with = "cache_dir")]
-    pub no_shared_cache: bool,
-    /// The --image-cache-dir you will start with. Checked, never created.
-    #[arg(long, value_name = "DIR")]
-    pub image_cache_dir: Option<PathBuf>,
+    /// You will start with --allow-traced-files. Accepted so that a start
+    /// command line can be checked as it is; not checked.
+    #[arg(long)]
+    pub allow_traced_files: bool,
+    /// You will start with --allow-unsupported.
+    #[arg(long)]
+    pub allow_unsupported: bool,
+    /// You will start with --skip-middleware.
+    #[arg(long, requires = "allow_unsupported")]
+    pub skip_middleware: bool,
+    /// You will start with --ignore-skip-proxy-url-normalize.
+    #[arg(long, requires = "allow_unsupported")]
+    pub ignore_skip_proxy_url_normalize: bool,
+    /// The memory limit of the container nextrs start will run in, when
+    /// Doctor runs elsewhere. Without it, Doctor reads the limit of the
+    /// cgroup it runs in, as nextrs start does.
+    #[arg(long, value_name = "MIB", value_parser = clap::value_parser!(u64).range(1..))]
+    pub container_memory: Option<u64>,
 }
 
 /// Whether some route or feature runs JavaScript.
@@ -173,6 +196,16 @@ pub enum EnvVar {
 
 /// Runs every check. `Err` is an invocation error (exit 2).
 pub fn diagnose(args: &DoctorArgs, env: &dyn Fn(&str) -> EnvVar) -> Result<Report, String> {
+    diagnose_with(args, env, &memory::Probe::detect(args))
+}
+
+/// [`diagnose`] with the memory figures given (tests: independent of the
+/// machine's memory and cgroup).
+pub(crate) fn diagnose_with(
+    args: &DoctorArgs,
+    env: &dyn Fn(&str) -> EnvVar,
+    probe: &memory::Probe,
+) -> Result<Report, String> {
     let given = args.path.display().to_string();
     let path = args
         .path
@@ -248,7 +281,14 @@ pub fn diagnose(args: &DoctorArgs, env: &dyn Fn(&str) -> EnvVar) -> Result<Repor
             Err(reason) => build::preflight_skipped(&reason),
         });
         findings.extend(info.diagnostics.iter().filter_map(build::passthrough));
-        findings.extend(compat::findings(info));
+        findings.extend(compat::findings(
+            info,
+            &compat::Acknowledged {
+                allow_unsupported: args.runtime.allow_unsupported,
+                skip_middleware: args.runtime.skip_middleware,
+                ignore_skip_proxy_url_normalize: args.runtime.ignore_skip_proxy_url_normalize,
+            },
+        ));
         findings.extend(node::findings(info));
     }
     findings.extend(config::findings(&config::Inputs {
@@ -258,6 +298,8 @@ pub fn diagnose(args: &DoctorArgs, env: &dyn Fn(&str) -> EnvVar) -> Result<Repor
         network: &network,
         env,
     }));
+    findings.extend(memory::findings(args, info.as_ref(), probe));
+    findings.extend(security::findings(args, info.as_ref(), &network));
 
     let sanitizer = Sanitizer::new(&project_dir, workspace.as_deref());
     let findings = findings.into_iter().map(|f| sanitizer.finding(f)).collect();

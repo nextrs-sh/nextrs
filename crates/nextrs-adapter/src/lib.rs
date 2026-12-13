@@ -197,7 +197,9 @@ pub fn inspect_with(path: &Path, options: &InspectOptions) -> Result<BuildInfo, 
                 i18n: None,
                 powered_by_header: output.config.powered_by_header,
                 generate_etags: output.config.generate_etags,
-                skip_proxy_url_normalize: config_flag(required.as_ref(), "skipProxyUrlNormalize"),
+                // As the internal manifests path: the former name counts too.
+                skip_proxy_url_normalize: config_flag(required.as_ref(), "skipProxyUrlNormalize")
+                    || config_flag(required.as_ref(), "skipMiddlewareUrlNormalize"),
                 compress: compress_flag(required.as_ref()),
                 deployment: DeploymentConfig::from_config(required.as_ref().map(|r| &r.config)),
                 skip_rsc_header_validation: skip_rsc_header_validation(required.as_ref()),

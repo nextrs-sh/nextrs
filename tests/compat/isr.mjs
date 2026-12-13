@@ -131,6 +131,93 @@ const scenarios = {};
 const compare = (name, fn) => (scenarios[name] = { kind: "compare", fn });
 const candidateOnly = (name, fn) => (scenarios[name] = { kind: "candidate", fn });
 
+// --- Cache poisoning (CVE-2026-94484 class) -----------------------------------
+// NextRS picks prerendered and regenerated App Router entries natively. A
+// crafted first request for a fresh param (internal-param injection, the
+// route template spelled out, an RSC request without _rsc, HEAD) must not
+// store or serve another param's page: clean requests afterwards show
+// their own slug. Fresh slugs per form; compared with next start.
+compare("isr-poisoning-dynamic-param", async (base, tag) => {
+  const title = async (path, init = {}) => {
+    let response = await fetch(`${base}${path}`, { redirect: "manual", ...init });
+    // An RSC request without _rsc is redirected to the URL with it: follow
+    // it once with the same headers, so the request reaches the cache.
+    const location = response.headers.get("location");
+    if (init.headers?.rsc && response.status === 307 && location && /[?&]_rsc/.test(location)) {
+      await response.text();
+      response = await fetch(new URL(location, base), { redirect: "manual", ...init });
+    }
+    const text = await response.text();
+    return { status: response.status, title: /id="title">([^<]*)</.exec(text)?.[1] ?? null };
+  };
+  const forms = {
+    "internal-param": (a, b) => [`/isr/${a}?nxtPslug=${b}`],
+    "encoded-template": (a, b) => [`/isr/%5Bslug%5D?nxtPslug=${b}&slug=${a}`],
+    "rsc-without-hash": (a) => [`/isr/${a}`, { headers: { rsc: "1" } }],
+    "rsc-prefetch": (a, b) => [`/isr/${a}?nxtPslug=${b}`, { headers: { rsc: "1", "next-router-prefetch": "1" } }],
+    head: (a) => [`/isr/${a}`, { method: "HEAD" }],
+  };
+  const out = {};
+  for (const [form, craft] of Object.entries(forms)) {
+    const a = `pz-${form}-a-${tag}`;
+    const b = `pz-${form}-b-${tag}`;
+    const [path, init] = craft(a, b);
+    const crafted = await title(path, init);
+    out[form] = {
+      craftedStatus: crafted.status,
+      // What the crafted request rendered, with the fresh names replaced:
+      // compared with next start, so a param taken from the query differs.
+      crafted: crafted.title?.replaceAll(a, "A").replaceAll(b, "B") ?? null,
+      a: (await title(`/isr/${a}`)).title === `slug ${a}`,
+      b: (await title(`/isr/${b}`)).title === `slug ${b}`,
+      prerendered: (await title("/isr/one")).title === "slug one",
+    };
+  }
+  return out;
+});
+
+// The same for an optional catch-all (app/isr-all/[[...slug]]): its root
+// (no segments) and a nested path are prerendered. Crafted first requests
+// (internal params, the template spelled out, an internal param on the
+// root, RSC without _rsc, HEAD) must not store another path's page.
+compare("isr-poisoning-root-catch-all", async (base, tag) => {
+  const title = async (path, init = {}) => {
+    let response = await fetch(`${base}${path}`, { redirect: "manual", ...init });
+    const location = response.headers.get("location");
+    if (init.headers?.rsc && response.status === 307 && location && /[?&]_rsc/.test(location)) {
+      await response.text();
+      response = await fetch(new URL(location, base), { redirect: "manual", ...init });
+    }
+    const text = await response.text();
+    return { status: response.status, title: /id="title">([^<]*)</.exec(text)?.[1] ?? null };
+  };
+  const forms = {
+    "internal-param": (a, b) => [`/isr-all/${a}?nxtPslug=${b}`],
+    "encoded-template": (a, b) => [`/isr-all/%5B%5B...slug%5D%5D?slug=${a}&nxtPslug=${b}`],
+    "root-internal-param": (a) => [`/isr-all?nxtPslug=${a}&slug=${a}`],
+    "rsc-without-hash": (a) => [`/isr-all/${a}/x`, { headers: { rsc: "1" } }],
+    head: (a) => [`/isr-all/${a}`, { method: "HEAD" }],
+  };
+  const out = {};
+  for (const [form, craft] of Object.entries(forms)) {
+    const a = `pz-${form}-a-${tag}`;
+    const b = `pz-${form}-b-${tag}`;
+    const [path, init] = craft(a, b);
+    const crafted = await title(path, init);
+    out[form] = {
+      craftedStatus: crafted.status,
+      // What the crafted request rendered, with the fresh names replaced:
+      // compared with next start, so a param taken from the query differs.
+      crafted: crafted.title?.replaceAll(a, "A").replaceAll(b, "B") ?? null,
+      a: (await title(`/isr-all/${a}`)).title === `all ${a}`,
+      b: (await title(`/isr-all/${b}`)).title === `all ${b}`,
+      root: (await title("/isr-all")).title === "all (root)",
+      prerendered: (await title("/isr-all/one/two")).title === "all one/two",
+    };
+  }
+  return out;
+});
+
 // --- Serving and regeneration ------------------------------------------------
 compare("fresh-prerender", async (base) => {
   const before = await hits("isr-slug-two");
@@ -376,6 +463,8 @@ const EXPECT = {
   "authorization-dependent-route-not-shared": (o) => why(o.eachOwn === true && !/s-maxage|public/.test(o.cacheControl ?? ""), o),
   "poisoning-query-and-headers": (o) => why(o.attempts?.every((a) => a.status === 200 && a.sameGeneration && !a.setCookie) && o.renders === 0 && o.unchanged === true, o),
   "rsc-and-html-entries-not-confused": (o) => why(o.htmlType === "text/html" && o.flightType === "text/x-component" && o.afterType === "text/html" && o.afterIsHtml === true, o),
+  "isr-poisoning-dynamic-param": (o) => why(Object.keys(o).length === 5 && Object.values(o).every((r) => r.a && r.b && r.prerendered), o),
+  "isr-poisoning-root-catch-all": (o) => why(Object.keys(o).length === 5 && Object.values(o).every((r) => r.a && r.b && r.root && r.prerendered), o),
 };
 const DEFECTS = {
   "fresh-prerender": (o) => ({ ...o, renders: 1 }),
@@ -389,6 +478,8 @@ const DEFECTS = {
   "authorization-dependent-route-not-shared": (o) => ({ ...o, cacheControl: "s-maxage=3600" }),
   "poisoning-query-and-headers": (o) => ({ ...o, unchanged: false }),
   "rsc-and-html-entries-not-confused": (o) => ({ ...o, afterType: "text/x-component", afterIsHtml: false }),
+  "isr-poisoning-dynamic-param": (o) => ({ ...o, "internal-param": { ...o["internal-param"], a: false } }),
+  "isr-poisoning-root-catch-all": (o) => ({ ...o, "root-internal-param": { ...o["root-internal-param"], root: false } }),
 };
 for (const name of Object.keys(EXPECT)) if (!scenarios[name]) throw new Error(`no scenario ${name}`);
 const control = process.env.NEXTRS_NEGATIVE_CONTROL === "isr-defects";

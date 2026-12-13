@@ -535,7 +535,7 @@ fn merge(response: &mut Response, keep: Vec<(HeaderName, HeaderValue)>) {
         if name == header::CACHE_CONTROL {
             headers.insert(name, value);
         } else {
-            headers.append(name, value);
+            let _ = headers.try_append(name, value);
         }
     }
 }
@@ -787,7 +787,7 @@ pub(crate) async fn serve(
                     HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_str(&value),
                 ) {
-                    response.headers_mut().append(name, value);
+                    let _ = response.headers_mut().try_append(name, value);
                 }
             }
             return Next::Done(response);

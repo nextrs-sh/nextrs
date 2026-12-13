@@ -8,20 +8,34 @@ use percent_encoding::percent_decode_str;
 /// to a regular file inside `root`, which must already be canonical.
 ///
 /// Rejected: invalid UTF-8 after decoding, NUL, backslashes, `.`/`..`
-/// segments (encoded or not), and anything whose canonical path (after
-/// following symlinks) is outside `root`.
+/// segments (encoded or not), a file whose name starts with `.`, and
+/// anything whose canonical path (after following symlinks) is outside
+/// `root`.
+///
+/// Dotfiles: next start serves these directories with `send` and no
+/// `dotfiles` option, which ignores a path whose last segment starts with
+/// `.` (`.env`, `.npmrc`, `.git-credentials` copied into `public/` by
+/// mistake) and allows dot directories (`.well-known/…`). The same rule
+/// here; such a path is not a file, so the request goes on to routing.
 pub(crate) async fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode_str(url_path).decode_utf8().ok()?;
     if decoded.contains('\0') || decoded.contains('\\') {
         return None;
     }
     let mut path = root.to_path_buf();
+    let mut last = "";
     for segment in decoded.split('/') {
         match segment {
             "" => {}
             "." | ".." => return None,
-            segment => path.push(segment),
+            segment => {
+                path.push(segment);
+                last = segment;
+            }
         }
+    }
+    if last.starts_with('.') {
+        return None;
     }
     // Canonicalisation, the containment check and the file check in one
     // blocking task (not one hop to the blocking pool each).
@@ -107,6 +121,38 @@ mod tests {
         ] {
             assert_eq!(resolve(&static_root, attempt).await, None, "{attempt}");
         }
+    }
+
+    // next start (send without `dotfiles`) never serves a file
+    // whose name starts with a dot; dot directories stay served.
+    #[tokio::test]
+    async fn dotfiles_are_not_served_but_dot_directories_are() {
+        let root = temp_root("dotfiles");
+        std::fs::create_dir_all(root.join(".well-known")).unwrap();
+        std::fs::write(root.join(".well-known/security.txt"), "ok").unwrap();
+        std::fs::write(root.join(".well-known/.secret"), "no").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join("static/.npmrc"), "token").unwrap();
+        for attempt in [
+            ".env",
+            "%2eenv",
+            "%2Eenv",
+            "/.env",
+            ".env/",
+            "static/.npmrc",
+            "static/%2enpmrc",
+            ".well-known/.secret",
+        ] {
+            assert_eq!(resolve(&root, attempt).await, None, "{attempt}");
+        }
+        assert_eq!(
+            resolve(&root, ".well-known/security.txt").await,
+            Some(root.join(".well-known/security.txt"))
+        );
+        assert_eq!(
+            resolve(&root, "%2ewell-known/security.txt").await,
+            Some(root.join(".well-known/security.txt"))
+        );
     }
 
     #[cfg(unix)]

@@ -71,6 +71,10 @@ const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const PUBLIC_FILE: &str = "public, max-age=0";
 const HTML: &str = "text/html; charset=utf-8";
 const UNSUPPORTED_HEADER: &str = "x-nextrs-unsupported";
+/// The diagnostic for edge-runtime middleware (`nextrs_adapter`).
+const MIDDLEWARE_CODE: &str = "middleware";
+/// The diagnostic for `skipProxyUrlNormalize` with a proxy.
+const SKIP_URL_NORMALIZE_CODE: &str = "skip-proxy-url-normalize";
 /// Headers in stored prerenders that `next start` does not send to clients.
 const INTERNAL_HEADERS: &[&str] = &["x-next-cache-tags"];
 
@@ -88,19 +92,60 @@ pub enum ForwardedHeaders {
     TrustedProxies(Vec<nextrs_runtime::AddrRange>),
     /// Removed from every request (no proxy in front).
     Strip,
+    /// No policy configured (`nextrs start` without `--trusted-proxy` or
+    /// `--strip-forwarded-headers`): removed from every request, as
+    /// `Strip`, and the first request that had any logs a warning, so a
+    /// deployment behind a proxy that needs them notices.
+    Unconfigured,
 }
 
 /// Headers a client could use to claim another host, scheme, port or
-/// address.
+/// address. Next reads only `X-Forwarded-Host`, `-Proto` and `-Port`;
+/// the others are the ones application libraries (rate limiters, geo
+/// lookup, `request-ip`, auth audit logs) commonly trust for the client's
+/// address or the original host, set by CDNs and load balancers.
 const FORWARDED_HEADERS: &[&str] = &[
     "x-forwarded-host",
     "x-forwarded-proto",
     "x-forwarded-port",
     "x-forwarded-for",
     "x-forwarded-ssl",
+    "x-forwarded-server",
     "x-real-ip",
     "forwarded",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "cf-connecting-ipv6",
+    "fastly-client-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-original-host",
+    "x-host",
+    "x-forwarded",
+    "forwarded-for",
+    "client-ip",
+    "fly-client-ip",
+    "x-appengine-user-ip",
+    "cf-pseudo-ipv4",
+    "x-forwarded-scheme",
+    "x-forwarded-protocol",
+    "x-url-scheme",
+    "front-end-https",
 ];
+
+/// Removes every header of [`FORWARDED_HEADERS`] (all values); whether
+/// there was any.
+fn strip_forwarded(headers: &mut HeaderMap) -> bool {
+    let mut removed = false;
+    for name in FORWARDED_HEADERS {
+        removed |= headers.remove(*name).is_some();
+    }
+    removed
+}
+
+/// Set once [`ForwardedHeaders::Unconfigured`] has removed a header.
+static UNCONFIGURED_STRIP_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 impl ForwardedHeaders {
     /// Whether a request from `peer` keeps its forwarded headers. Requests
@@ -108,7 +153,7 @@ impl ForwardedHeaders {
     fn trusts(&self, peer: Option<std::net::SocketAddr>, internal: bool) -> bool {
         match self {
             Self::Pass => true,
-            Self::Strip => internal,
+            Self::Strip | Self::Unconfigured => internal,
             Self::TrustedProxies(ranges) => {
                 internal || peer.is_some_and(|peer| ranges.iter().any(|r| r.contains(peer.ip())))
             }
@@ -129,6 +174,18 @@ struct ImageSubrequest;
 pub struct ServerOptions {
     /// Start even when the build uses features NextRS cannot serve.
     pub allow_unsupported: bool,
+    /// With `allow_unsupported`: also start when the build has edge-runtime
+    /// middleware, which then does not run for any request. An explicit
+    /// acknowledgment of its own, because skipping middleware skips the
+    /// access checks it makes.
+    pub skip_middleware: bool,
+    /// With `allow_unsupported`: also start when the build sets
+    /// `skipProxyUrlNormalize` with a proxy. NextRS then gives the proxy
+    /// normalized URLs, so a matcher written for the raw form (such as
+    /// `/_next/data/...`) does not run for them. An explicit acknowledgment
+    /// of its own, because the proxy's access checks are skipped for those
+    /// requests.
+    pub ignore_skip_proxy_url_normalize: bool,
     /// Renders dynamic App Router routes. Without it they get a 501.
     pub executor: Option<Arc<Executor>>,
     /// Request bodies for dynamic routes above this many bytes get a 413,
@@ -162,6 +219,8 @@ impl Default for ServerOptions {
     fn default() -> Self {
         Self {
             allow_unsupported: false,
+            skip_middleware: false,
+            ignore_skip_proxy_url_normalize: false,
             executor: None,
             max_request_body: DEFAULT_MAX_REQUEST_BODY,
             forwarded: ForwardedHeaders::Pass,
@@ -193,6 +252,13 @@ pub enum StartError {
         rule: String,
         error: String,
     },
+    /// `--allow-unsupported` would serve the build without its edge-runtime
+    /// middleware, and `--skip-middleware` was not given.
+    MiddlewareSkipped(Vec<Diagnostic>),
+    /// `--allow-unsupported` would serve a build that sets
+    /// `skipProxyUrlNormalize` with normalized proxy URLs, and
+    /// `--ignore-skip-proxy-url-normalize` was not given.
+    ProxyUrlNormalizeIgnored(Vec<Diagnostic>),
     /// The image optimizer could not start (a pattern, the cache directory
     /// or the network client).
     Images(String),
@@ -210,6 +276,29 @@ impl fmt::Display for StartError {
                     writeln!(f, "  - [{}] {}", d.code, d.message)?;
                 }
                 write!(f, "pass --allow-unsupported to start anyway")
+            }
+            Self::MiddlewareSkipped(diagnostics) => {
+                for d in diagnostics {
+                    writeln!(f, "[{}] {}", d.code, d.message)?;
+                }
+                write!(
+                    f,
+                    "--allow-unsupported would serve every request without this middleware, \
+                     skipping any authorization it performs; pass --skip-middleware as well to \
+                     start anyway"
+                )
+            }
+            Self::ProxyUrlNormalizeIgnored(diagnostics) => {
+                for d in diagnostics {
+                    writeln!(f, "[{}] {}", d.code, d.message)?;
+                }
+                write!(
+                    f,
+                    "--allow-unsupported would give the proxy normalized URLs although the build \
+                     sets skipProxyUrlNormalize, so a matcher written for the raw URL form does \
+                     not run for those requests, skipping any authorization it performs; pass \
+                     --ignore-skip-proxy-url-normalize as well to start anyway"
+                )
             }
             Self::Io { path, source } => write!(f, "cannot read {}: {source}", path.display()),
             Self::RouteRegex { page, error } => write!(f, "route {page}: {error}"),
@@ -258,6 +347,37 @@ pub async fn app_with_stats(
     if !unsupported.is_empty() && !options.allow_unsupported {
         return Err(StartError::Unsupported(unsupported));
     }
+    // Edge middleware does not run at all when skipped (a Node.js proxy
+    // without the executor answers 501 instead): that needs its own
+    // acknowledgment.
+    let middleware: Vec<Diagnostic> = unsupported
+        .iter()
+        .filter(|d| d.code == MIDDLEWARE_CODE)
+        .cloned()
+        .collect();
+    if !middleware.is_empty() && !options.skip_middleware {
+        return Err(StartError::MiddlewareSkipped(middleware));
+    }
+    // So does a proxy that would see normalized URLs although the build
+    // asked for the raw ones: its matchers may then not run.
+    let url_normalize: Vec<Diagnostic> = unsupported
+        .iter()
+        .filter(|d| d.code == SKIP_URL_NORMALIZE_CODE)
+        .cloned()
+        .collect();
+    if !url_normalize.is_empty() && !options.ignore_skip_proxy_url_normalize {
+        return Err(StartError::ProxyUrlNormalizeIgnored(url_normalize));
+    }
+    // Started anyway: each feature that will not run is said loudly, once.
+    // Edge middleware and a proxy without the executor are not run at all,
+    // so their access checks do not apply to any request.
+    for d in &unsupported {
+        tracing::error!(
+            code = %d.code,
+            message = %d.message,
+            "--allow-unsupported: serving without this feature"
+        );
+    }
     let state = AppState::load(info, options.prerender_store.is_some()).await?;
     let images = match &info.images {
         Some(images) => Some(Arc::new(
@@ -280,6 +400,10 @@ pub async fn app_with_stats(
         compression_cache: options.compression_cache.clone(),
         metrics: options.metrics.clone(),
         native_buffer_budget: options.native_buffer_budget.clone(),
+        proxy_body_budget: match (&options.native_buffer_budget, &state.proxy) {
+            (None, Some(_)) => Some(proxy_body_budget(options.max_request_body)),
+            _ => None,
+        },
         prerender_store: options.prerender_store.clone(),
         ..state
     });
@@ -492,6 +616,9 @@ struct AppState {
     compress: bool,
     compression_cache: Arc<CompressionCache>,
     native_buffer_budget: Option<Arc<NativeBufferBudget>>,
+    /// Without a native buffer budget, the bound on request bodies buffered
+    /// whole for the proxy (middleware) at once ([`proxy_body_budget`]).
+    proxy_body_budget: Option<Arc<NativeBufferBudget>>,
     /// Where file-backed prerendered bodies are read through (RE-5B).
     prerender_store: Option<Arc<PrerenderStore>>,
     /// Serving-stage timings (`HttpMetrics::stages`).
@@ -937,6 +1064,7 @@ impl AppState {
             compress: info.config.compress,
             compression_cache: Arc::new(CompressionCache::disabled()),
             native_buffer_budget: None,
+            proxy_body_budget: None,
             prerender_store: None,
             metrics: HttpMetrics::new(),
             needs_node_headers: proxy.is_some()
@@ -1075,6 +1203,27 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request) -> Respons
     let (parts, body) = request.into_parts();
     let client = parts.extensions.get::<ClientAddr>().map(|c| c.0);
     let internal = parts.extensions.get::<SelfDispatched>().is_some();
+    // Node's parser refuses a request target with bytes outside ASCII (400
+    // and the connection closes), so next start never routes one. hyper
+    // accepts UTF-8 there; routing it would let Rust's Unicode-aware
+    // matching (case folding) decide on input Next never sees.
+    if !internal
+        && !parts
+            .uri
+            .path_and_query()
+            .is_none_or(|pq| pq.as_str().is_ascii())
+    {
+        drop(body);
+        let mut response = dynamic::error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid-request-target",
+            "the request target must be ASCII (percent-encode other characters)",
+        );
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        return response;
+    }
     let revalidation = internal && parts.extensions.get::<Revalidation>().is_some();
     let image_source = parts.extensions.get::<ImageSubrequest>().is_some();
     let axum::http::request::Parts {
@@ -1084,10 +1233,19 @@ async fn handle(State(state): State<Arc<AppState>>, request: Request) -> Respons
         mut headers,
         ..
     } = parts;
-    if !state.forwarded.trusts(client, internal) {
-        for name in FORWARDED_HEADERS {
-            headers.remove(*name);
-        }
+    if !state.forwarded.trusts(client, internal)
+        && strip_forwarded(&mut headers)
+        && matches!(state.forwarded, ForwardedHeaders::Unconfigured)
+        // A plain load first: after the warning, requests only read the flag.
+        && !UNCONFIGURED_STRIP_WARNED.load(std::sync::atomic::Ordering::Relaxed)
+        && !UNCONFIGURED_STRIP_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        tracing::warn!(
+            peer = ?client,
+            "X-Forwarded-* headers were removed from a request (no forwarded-header policy, \
+             so none is trusted): behind a reverse proxy that sets them, pass \
+             --trusted-proxy <its address or CIDR>; this is logged once"
+        );
     }
     // router-server deletes Next's internal headers from every request
     // (filterInternalHeaders), its own self-requests included: a client
@@ -1190,7 +1348,7 @@ fn with_routing_headers(mut response: Response, res_headers: &routing::query::Js
         }
         for item in value.values() {
             if let Ok(value) = HeaderValue::from_bytes(&resolve::latin1_bytes(item)) {
-                headers.append(name.clone(), value);
+                let _ = headers.try_append(name.clone(), value);
             }
         }
     }
@@ -1214,16 +1372,51 @@ fn invocation_for(
                 .unwrap_or(item_path)
                 .to_owned()
         },
-        query_json: query_json(&resolved.query),
+        // Without the client's internal keys, as for the request URL
+        // (dynamic.rs): Next would read them as the route's params.
+        query_json: query_json(&without_internal_keys(&resolved.query)),
     });
     let locale = resolved.locale.as_ref().map(locale_meta);
-    if rewrite.is_none() && resolved.middleware_cookies.is_empty() && locale.is_none() {
+    let template = template_params(resolved, page, item_path);
+    if rewrite.is_none()
+        && resolved.middleware_cookies.is_empty()
+        && locale.is_none()
+        && template.is_none()
+    {
         return nextrs_runtime::Invocation::Handler;
     }
     nextrs_runtime::Invocation::Routed(nextrs_runtime::RouteMeta {
         middleware_cookies: resolved.middleware_cookies.clone(),
         rewrite,
         locale,
+        template,
+    })
+}
+
+/// A dynamic route requested by its own template path (a segment spelled
+/// `[slug]` or `%5Bslug%5D`), not rewritten: next start's router passes the
+/// params its matcher reads from that path (the placeholders themselves),
+/// so Next's handler never takes them from the query. Without them it
+/// rendered a same-named query parameter (ADV-06-b). Other requests are
+/// left to Next's own matching, as before.
+fn template_params(
+    resolved: &resolve::Resolved,
+    page: &str,
+    item_path: &str,
+) -> Option<nextrs_runtime::TemplateParams> {
+    if resolved.did_rewrite || !page.contains('[') {
+        return None;
+    }
+    // `item_path` is already the matched pathname: without basePath, locale
+    // and trailing slash (fsChecker's), which Next's matcher expects.
+    let spelled_out = item_path.contains('[')
+        || item_path
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0] == b'%' && w[1] == b'5' && w[2].eq_ignore_ascii_case(&b'b'));
+    spelled_out.then(|| nextrs_runtime::TemplateParams {
+        page: page.to_owned(),
+        pathname: item_path.to_owned(),
     })
 }
 
@@ -1234,6 +1427,15 @@ pub(crate) fn locale_meta(locale: &resolve::RouteLocale) -> nextrs_runtime::Loca
         default_locale: locale.default_locale.clone(),
         locale_domain: locale.locale_domain,
     }
+}
+
+/// `query` without the keys Next's `filterInternalQuery` removes.
+fn without_internal_keys(query: &routing::query::JsMap) -> routing::query::JsMap {
+    query
+        .iter()
+        .filter(|(key, _)| !routing::query::is_internal_query_key(key))
+        .map(|(key, value)| (key.to_owned(), value.clone()))
+        .collect()
 }
 
 /// A query object as JSON (JavaScript reads it back with its own key order).
@@ -1311,7 +1513,14 @@ async fn serve_resolved(
     // The route sees the headers as the proxy left them.
     let routed_headers;
     let headers: &HeaderMap = if resolved.headers_modified {
-        routed_headers = resolve::header_map(&resolved.headers);
+        let Some(map) = resolve::header_map(&resolved.headers) else {
+            return dynamic::error_response(
+                StatusCode::BAD_GATEWAY,
+                "too-many-response-headers",
+                "the proxy produced more headers than the server passes on",
+            );
+        };
+        routed_headers = map;
         &routed_headers
     } else {
         original_headers
@@ -1355,6 +1564,10 @@ async fn serve_resolved(
                     body,
                     max_body: state.max_request_body,
                     timeout: state.proxy_timeout,
+                    body_deadline: state
+                        .executor
+                        .as_ref()
+                        .and_then(|e| e.limits().request_timeout),
                 },
             )
             .await;
@@ -2187,6 +2400,54 @@ pub fn metrics_app(sources: MetricsSources) -> Router {
         )
 }
 
+/// The metrics listener's connection limits: the main listener's hyper
+/// settings (a header deadline, which is also the idle keep-alive limit, a
+/// write deadline and a small buffer), with a low connection cap. A scrape
+/// is one short request, so 16 connections serve several collectors and
+/// probes at once, while idle or slow clients of a reachable metrics port
+/// can hold neither file descriptors the main listener needs nor a
+/// connection open indefinitely. Beyond the cap, connections wait in the
+/// kernel's accept backlog. The listener's own requests are counted in a
+/// separate, unexported set of counters: scrapes and probes never appear in
+/// the application's HTTP metrics.
+pub fn metrics_serve_options() -> ServeOptions {
+    use std::time::Duration;
+    ServeOptions {
+        max_connections: 16,
+        write_timeout: Some(Duration::from_secs(10)),
+        header_read_timeout: Duration::from_secs(10),
+        // Scrapes have no body; a request that sends one is still bounded.
+        body_idle_timeout: Some(Duration::from_secs(10)),
+        max_buf_size: 16 * 1024,
+        shutdown_grace: Duration::ZERO,
+        metrics: HttpMetrics::new(),
+    }
+}
+
+/// Serves [`metrics_app`] on `listener` with [`metrics_serve_options`]
+/// until the process ends.
+pub async fn serve_metrics(
+    listener: tokio::net::TcpListener,
+    sources: MetricsSources,
+) -> std::io::Result<()> {
+    serve_metrics_with(listener, sources, metrics_serve_options()).await
+}
+
+/// [`serve_metrics`] with other limits (tests use short deadlines).
+pub async fn serve_metrics_with(
+    listener: tokio::net::TcpListener,
+    sources: MetricsSources,
+    options: ServeOptions,
+) -> std::io::Result<()> {
+    serve::serve(
+        listener,
+        metrics_app(sources),
+        options,
+        std::future::pending(),
+    )
+    .await
+}
+
 /// Next's `getIsPossibleServerAction` (server-action-request-meta.ts): a POST
 /// with a `Next-Action` header, or a multipart or URL-encoded form POST
 /// (a progressively enhanced form submission). The comparisons are Next's:
@@ -2334,7 +2595,7 @@ fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_re
                 .first()
                 .is_some_and(|has| has.key.as_deref() == Some(rsc::NEXT_URL_HEADER))
         })
-        .filter_map(|rule| match fancy_regex::Regex::new(&rule.regex) {
+        .filter_map(|rule| match routing::js_regex(&rule.regex, false) {
             Ok(regex) => Some(regex),
             Err(error) => {
                 tracing::warn!(source = %rule.source, %error, "interception rewrite regex not usable");
@@ -2357,11 +2618,19 @@ fn interception_patterns(routing: &nextrs_adapter::RoutingRules) -> Vec<fancy_re
 /// and gives doctor's advice (NEXTRS-DOC-217).
 pub(crate) fn edge_route_unsupported(route: &CompiledRoute) -> Option<Response> {
     (route.runtime == Runtime::Edge).then(|| {
+        // The Pages Router declares the runtime in the page's `config`
+        // export, the App Router in its own `runtime` export (#80).
+        let declaration = match route.kind {
+            RouteKind::PagesPage | RouteKind::PagesApi => {
+                "`runtime: 'edge'` from the page's `export const config`"
+            }
+            _ => "`export const runtime = 'edge'`",
+        };
         unsupported(
             "javascript-required",
             &format!(
                 "route {} uses the edge runtime, which NextRS does not support; remove \
-                 `export const runtime = 'edge'` to build it for the Node.js runtime",
+                 {declaration} to build it for the Node.js runtime",
                 route.page
             ),
         )
@@ -2435,7 +2704,8 @@ async fn serve_rsc(
     // without one.
     let segment = router
         .segment_prefetch
-        .filter(|_| router.prefetch == Some("1") && !page.segments.is_empty());
+        .as_deref()
+        .filter(|_| router.prefetch.as_deref() == Some("1") && !page.segments.is_empty());
     let stored = match segment {
         Some(segment) => match page.segments.get(segment) {
             Some(cached) => Some(cached),
@@ -2481,7 +2751,7 @@ fn segment_miss(page: &Page, vary: Option<&HeaderValue>) -> Response {
     // Every segment of a page is stored with the same headers.
     if let Some(stored) = page.segments.values().next() {
         for (name, value) in &stored.headers {
-            headers.append(name.clone(), value.clone());
+            let _ = headers.try_append(name.clone(), value.clone());
         }
     }
     headers.insert(
@@ -2514,7 +2784,7 @@ async fn prerendered(
     }
     headers.insert("x-nextjs-cache", HeaderValue::from_static("HIT"));
     for (name, value) in &cached.headers {
-        headers.append(name.clone(), value.clone());
+        let _ = headers.try_append(name.clone(), value.clone());
     }
     if is_html && state.config.powered_by_header {
         headers.insert("x-powered-by", HeaderValue::from_static("Next.js"));
@@ -2774,9 +3044,10 @@ async fn file_response(
         (None, None, _) => loaded.len,
     };
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    if let (Some((file, length)), Some(budget)) = (loaded.stream, budget) {
-        // Above the whole-read limit: streamed in budgeted chunks (no
-        // compression cache entry; gzip, if negotiated, streams too).
+    if let Some((file, length)) = loaded.stream {
+        // Above the whole-read limit: streamed in chunks, budgeted when
+        // there is a budget (no compression cache entry; gzip, if
+        // negotiated, streams too).
         *response.body_mut() = native_budget::FileStream::body(budget, file, length, loaded.permit);
     } else if let Some(body) = loaded.body {
         // With a budget, the bytes own their reservation: it is held until
@@ -2938,7 +3209,15 @@ fn load_file(
         range::Selection::Partial { start, end } => Some(end - start + 1),
         range::Selection::Full => Some(len),
     };
-    let streamed = matches!((budget, wanted), (Some(b), Some(w)) if w > b.whole_read_limit());
+    // Without a budget, files above the compression cache's entry limit
+    // (4 MiB) are streamed too, a 64 KiB chunk at a time: a whole read
+    // per request made resident memory grow with concurrent requests times
+    // the file's size (RES-02).
+    let streamed = match (budget, wanted) {
+        (Some(b), Some(w)) => w > b.whole_read_limit(),
+        (None, Some(w)) => w > native_budget::WHOLE_READ_MAX,
+        _ => false,
+    };
     if let (Some(budget), Some(wanted)) = (budget, wanted) {
         let (kind, reserve) = if streamed {
             (
@@ -3007,12 +3286,9 @@ fn load_file(
         }
         range::Selection::Full => {
             let mut bytes = Vec::with_capacity(len as usize);
-            if budget.is_some() {
-                // No more than was reserved, if the file grew since the stat.
-                (&mut handle).take(len).read_to_end(&mut bytes).ok()?;
-            } else {
-                handle.read_to_end(&mut bytes).ok()?;
-            }
+            // No more than the stat said (and was reserved, with a budget),
+            // if the file grew since: Content-Length is the stat's.
+            (&mut handle).take(len).read_to_end(&mut bytes).ok()?;
             Some(budgeted(bytes, permit.take()))
         }
     };
@@ -3081,6 +3357,20 @@ fn method_not_allowed(state: &AppState) -> Response {
         headers.insert(header::VARY, vary);
     }
     response
+}
+
+/// The bound on proxy request bodies buffered at once when no native
+/// buffer budget is configured: four bodies of the largest size allowed,
+/// at least 64 MiB (RES-02). Bodies are reserved as they arrive, so small
+/// ones never wait; past it, a body waits up to 2 s for room, then gets a
+/// 503 with Retry-After. Without it, 1,024 connections could each hold a
+/// buffered 10 MiB body.
+fn proxy_body_budget(max_request_body: u64) -> Arc<NativeBufferBudget> {
+    const MIB: u64 = 1024 * 1024;
+    NativeBufferBudget::new(
+        max_request_body.saturating_mul(4).max(64 * MIB),
+        std::time::Duration::from_secs(2),
+    )
 }
 
 /// The native buffer budget stayed full for its whole wait.
@@ -3173,5 +3463,64 @@ mod interception_vary_tests {
         assert!(may_match(&regex, &runaway));
         assert!(may_match(&regex, "/aab"));
         assert!(!may_match(&regex, "/x"));
+    }
+}
+
+#[cfg(test)]
+mod forwarded_tests {
+    use super::*;
+
+    // The client-address and original-host headers CDNs and load
+    // balancers set are removed with the X-Forwarded-* set, every value.
+    #[test]
+    fn untrusted_forwarded_and_client_address_headers_are_removed() {
+        let mut headers = HeaderMap::new();
+        for name in [
+            "X-Forwarded-Host",
+            "x-forwarded-proto",
+            "x-forwarded-for",
+            "x-forwarded-for",
+            "Forwarded",
+            "x-real-ip",
+            "True-Client-IP",
+            "CF-Connecting-IP",
+            "cf-connecting-ipv6",
+            "Fastly-Client-IP",
+            "X-Client-IP",
+            "X-Cluster-Client-IP",
+            "X-Original-Host",
+            "X-Host",
+            "X-Forwarded-Server",
+            "x-forwarded-ssl",
+            "x-forwarded-port",
+            "Fly-Client-IP",
+            "X-Forwarded-Scheme",
+            "Front-End-Https",
+            "host",
+            "cookie",
+            "x-forwarded-prefix-not-listed",
+        ] {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_static("203.0.113.9"),
+            );
+        }
+        assert!(strip_forwarded(&mut headers));
+        assert!(!strip_forwarded(&mut headers), "nothing left to remove");
+        let mut left: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["cookie", "host", "x-forwarded-prefix-not-listed"]);
+    }
+
+    // HTTP-04 (defaults): with no policy configured nobody's forwarded
+    // headers are trusted; Next's own self-requests keep theirs.
+    #[test]
+    fn an_unconfigured_policy_trusts_no_client() {
+        let peer: std::net::SocketAddr = "10.0.0.1:4000".parse().unwrap();
+        let policy = ForwardedHeaders::Unconfigured;
+        assert!(!policy.trusts(Some(peer), false));
+        assert!(!policy.trusts(None, false));
+        assert!(policy.trusts(Some(peer), true));
+        assert!(ForwardedHeaders::Pass.trusts(Some(peer), false));
     }
 }

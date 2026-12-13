@@ -169,7 +169,10 @@ async fn queue_deadline_and_queue_bound_are_enforced() {
     for _ in 0..2 {
         held.push(
             executor
-                .render(request("faults.js", &[("x-mode", "never")]))
+                .render(request(
+                    "faults.js",
+                    &[("x-mode", "slow"), ("x-delay", "1500")],
+                ))
                 .await
                 .unwrap(),
         );
@@ -205,9 +208,20 @@ async fn queue_deadline_and_queue_bound_are_enforced() {
     assert_eq!(metrics.rejected_overloaded, 1);
     assert_eq!(metrics.rejected_queue_timeout, 2);
     drop(held);
+    // Their clients left while their handlers still run: the slots come
+    // back at once, and the work counts against the isolate until it
+    // settles (RC6-05, RES-03); then the isolate serves again.
     assert!(
         eventually(Duration::from_secs(1), async || executor.metrics().active()
             == 0)
+        .await
+    );
+    assert!(
+        eventually(Duration::from_secs(3), async || executor
+            .metrics()
+            .executors
+            .iter()
+            .all(|e| e.abandoned == 0))
         .await
     );
     assert_eq!(
