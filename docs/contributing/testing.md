@@ -176,6 +176,37 @@ never enable the feature.
 - The Redis suites (`redis-clients.mjs`, `redis-cache-handlers.mjs`) against
   Redis servers in docker: plain, `requirepass`, TLS with a CA made in the job
 
+## Security monitoring
+
+- [`security-audit.yml`](../../.github/workflows/security-audit.yml) runs
+  `cargo audit` against the RustSec database every Monday, and on demand,
+  so that an advisory published for a crate in `Cargo.lock` is noticed
+  without a new commit. Pull requests and pushes to `main` run the same
+  audit in `ci.yml`.
+- [Dependabot](../../.github/dependabot.yml) proposes updates of the
+  GitHub Actions the workflows use, weekly, as one grouped pull request.
+  Review what each update changes before merging, as for any dependency;
+  an action referenced by commit is updated to the new commit.
+
+**When the audit fails:**
+
+1. Read the advisory. Decide whether the vulnerable code is in what
+   NextRS ships (`cargo tree -i <crate>` from the workspace) or only in a
+   development or optional dependency.
+2. Update the smallest set of crates that fixes it (`cargo update -p
+   <crate>`), and let the whole CI run on the pull request. A
+   vulnerability in a shipped crate blocks a release until it is fixed or
+   a documented exception is accepted.
+3. If no fixed version exists, record the assessment, and the reason any
+   exception is safe, in the pull request that adds the exception.
+4. A vulnerability in NextRS itself is reported privately, as
+   [SECURITY.md](../../SECURITY.md) describes, never in a public issue.
+
+**Engine updates.** `v8`, `deno_core` and the Next.js baseline of the
+fixtures are pinned exactly. They move deliberately, one at a time, each
+with the whole CI and the comparison suites. A security fix in V8 reaches
+NextRS users only through a NextRS release.
+
 ## Benchmarks and soaks
 
 Published benchmark results and their limitations are in
