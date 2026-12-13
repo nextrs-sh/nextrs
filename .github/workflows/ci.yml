@@ -26,7 +26,7 @@ jobs:
     name: repository governance
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Internal artifacts, credentials, large files
@@ -44,7 +44,7 @@ jobs:
     name: fmt, clippy, tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Pinned: a new stable release can add clippy lints that fail
       # -D warnings without any change here. Bump deliberately.
       - uses: dtolnay/rust-toolchain@master
@@ -77,7 +77,7 @@ jobs:
     name: dependency audit (RustSec)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -102,12 +102,12 @@ jobs:
           - { next: pinned, isolates: 4 }
           - { next: "16.4.5", isolates: 1 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.0"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.20.0"
           cache: npm
@@ -185,7 +185,7 @@ jobs:
             --nextrs target/release/nextrs --platform fixtures/next-platform-proxy --proxy fixtures/next-proxy \
             --upstream http://127.0.0.1:5602 --json realworld-out/proxy-shutdown.json
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: compat-${{ matrix.next }}-i${{ matrix.isolates }}
           path: |
@@ -223,12 +223,12 @@ jobs:
         --native-buffer-budget 64
         --prerender-cache 8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.0"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.20.0"
           cache: npm
@@ -283,7 +283,7 @@ jobs:
           scripts/compat-suite.sh --isolates ${{ matrix.isolates }} --out resource-out \
             --cache-components --proxy --images --pages
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: resource-controls-i${{ matrix.isolates }}
           path: resource-out
@@ -303,12 +303,12 @@ jobs:
     needs: rust
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.0"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.20.0"
           cache: npm
@@ -344,7 +344,7 @@ jobs:
         if: failure()
         run: for c in ecodb-postgres ecodb-mysql ecodb-mongo; do echo "== $c"; docker logs --tail 100 "$c" 2>&1; done
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ecosystem-db
           path: ecosystem-db-out
@@ -374,12 +374,12 @@ jobs:
       REDIS_UNLISTED_URL: redis://127.0.0.1:6385
       REDIS_CLOSED_URL: redis://127.0.0.1:6389
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.0"
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22.20.0"
           cache: npm
@@ -454,7 +454,7 @@ jobs:
       - if: always()
         run: docker ps -a && for c in redis-plain redis-auth redis-tls redis-restart redis-cache redis-unlisted; do docker logs --tail 20 $c; done
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: redis
           path: redis-out
